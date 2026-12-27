@@ -82,6 +82,7 @@ pub fn build(b: *std.Build) void {
         .target = target,
         .optimize = optimize,
         .link_libc = true,
+        .stack_check = false,
         .imports = &.{
             .{ .name = "shared", .module = shared },
             .{ .name = "args", .module = args_mod },

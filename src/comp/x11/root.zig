@@ -4,6 +4,7 @@ const model = @import("model");
 const logic = @import("logic");
 
 const c = @cImport({
+    @cDefine("_FORTIFY_SOURCE", "0");
     @cInclude("xcb/xcb.h");
     @cInclude("xcb/composite.h");
     @cInclude("xcb/damage.h");
