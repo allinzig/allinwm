@@ -64,6 +64,10 @@ const WinAnim = struct {
 var g_owner_win: c.xcb_window_t = 0;
 var g_overlay_win: c.xcb_window_t = 0;
 var g_has_dri3: bool = false;
+var g_no_blur: bool = false;
+var g_no_unredirect: bool = false;
+var g_no_shadow: bool = false;
+var g_no_animations: bool = false;
 
 fn internAtomAny(conn: *c.xcb_connection_t, name: [:0]const u8) c.xcb_atom_t {
     const cookie = c.xcb_intern_atom(conn, 0, @intCast(name.len), name.ptr);
@@ -970,8 +974,15 @@ fn stepAnims(stack: *model.Stack, dt: f32) bool {
         var w = &stack.items[i];
         var a: logic.Spring = .{ .value = w.anim_alpha, .velocity = w.anim_alpha_vel, .target = if (w.anim_closing) 0 else 1 };
         var s: logic.Spring = .{ .value = w.anim_scale, .velocity = w.anim_scale_vel, .target = if (w.anim_closing) 0.92 else 1 };
-        a.step(dt);
-        s.step(dt);
+        if (g_no_animations) {
+            a.value = a.target;
+            a.velocity = 0;
+            s.value = s.target;
+            s.velocity = 0;
+        } else {
+            a.step(dt);
+            s.step(dt);
+        }
         w.anim_alpha = a.value;
         w.anim_alpha_vel = a.velocity;
         w.anim_scale = s.value;
@@ -1055,6 +1066,7 @@ fn runKawaseBlur(gl: *GlCtx, sw: c_int, sh: c_int) void {
 }
 
 fn paintScene(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, stack: *model.Stack, gl: *GlCtx, root: c.xcb_window_t, atoms: Atoms, draw_shadows: bool, skip_blur_windows: bool) void {
+    const draw_shadows_effective = draw_shadows and !g_no_shadow;
     const sw: f32 = @floatFromInt(screen.width_in_pixels);
     const sh: f32 = @floatFromInt(screen.height_in_pixels);
     c.glViewport(0, 0, screen.width_in_pixels, screen.height_in_pixels);
@@ -1068,7 +1080,7 @@ fn paintScene(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, stack: *model.
 
     const active = getActiveWindow(conn, root, atoms.net_active_window);
 
-    if (draw_shadows) {
+    if (draw_shadows_effective) {
         for (stack.items[0..stack.len]) |*w| {
             if (!w.mapped and !w.anim_closing) continue;
             if (skip_blur_windows and w.blur) continue;
@@ -1125,8 +1137,10 @@ fn paintAll(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, stack: *model.St
 
     // detect if any blur window is visible (COMP-11)
     var need_blur = false;
-    for (stack.items[0..stack.len]) |w| {
-        if ((w.mapped or w.anim_closing) and w.blur and !w.unredirected) { need_blur = true; break; }
+    if (!g_no_blur) {
+        for (stack.items[0..stack.len]) |w| {
+            if ((w.mapped or w.anim_closing) and w.blur and !w.unredirected) { need_blur = true; break; }
+        }
     }
 
     if (need_blur) {
@@ -1166,24 +1180,26 @@ fn paintAll(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, stack: *model.St
         // redraw scene windows (no clear) so windows appear sharp on top
         // shadows
         const active = getActiveWindow(conn, root, atoms.net_active_window);
-        for (stack.items[0..stack.len]) |*w| {
-            if (!w.mapped and !w.anim_closing) continue;
-            if (w.is_desktop or w.is_dock) continue;
-            if (w.unredirected) continue;
-            if (w.w == 0 or w.h == 0) continue;
-            const alpha = logic.clamp01(w.anim_alpha) * (@as(f32, @floatFromInt(w.opacity >> 16)) / 65535.0);
-            if (alpha <= 0.01) continue;
-            const ww: f32 = @floatFromInt(@as(u32, w.w) + @as(u32, w.border_w) * 2);
-            const wh: f32 = @floatFromInt(@as(u32, w.h) + @as(u32, w.border_w) * 2);
-            const sc = w.anim_scale;
-            const cx2 = @as(f32, @floatFromInt(w.x)) + ww / 2.0;
-            const cy2 = @as(f32, @floatFromInt(w.y)) + wh / 2.0;
-            const dw = ww * sc;
-            const dh = wh * sc;
-            const dx = cx2 - dw / 2.0;
-            const dy = cy2 - dh / 2.0;
-            const lift: f32 = if (active == w.id) 14.0 else 8.0;
-            drawQuad(gl, 0, dx - lift, dy - lift + 4.0, dw + lift * 2.0, dh + lift * 2.0, sw, sh, w.corner_radius + lift, alpha, true);
+        if (!g_no_shadow) {
+            for (stack.items[0..stack.len]) |*w| {
+                if (!w.mapped and !w.anim_closing) continue;
+                if (w.is_desktop or w.is_dock) continue;
+                if (w.unredirected) continue;
+                if (w.w == 0 or w.h == 0) continue;
+                const alpha = logic.clamp01(w.anim_alpha) * (@as(f32, @floatFromInt(w.opacity >> 16)) / 65535.0);
+                if (alpha <= 0.01) continue;
+                const ww: f32 = @floatFromInt(@as(u32, w.w) + @as(u32, w.border_w) * 2);
+                const wh: f32 = @floatFromInt(@as(u32, w.h) + @as(u32, w.border_w) * 2);
+                const sc = w.anim_scale;
+                const cx2 = @as(f32, @floatFromInt(w.x)) + ww / 2.0;
+                const cy2 = @as(f32, @floatFromInt(w.y)) + wh / 2.0;
+                const dw = ww * sc;
+                const dh = wh * sc;
+                const dx = cx2 - dw / 2.0;
+                const dy = cy2 - dh / 2.0;
+                const lift: f32 = if (active == w.id) 14.0 else 8.0;
+                drawQuad(gl, 0, dx - lift, dy - lift + 4.0, dw + lift * 2.0, dh + lift * 2.0, sw, sh, w.corner_radius + lift, alpha, true);
+            }
         }
         for (stack.items[0..stack.len]) |*w| {
             if (!w.mapped and !w.anim_closing) continue;
@@ -1215,6 +1231,7 @@ fn paintAll(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, stack: *model.St
 
 fn updateFullscreenUnredirect(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, stack: *model.Stack) void {
     // COMP-12: unredirect one fullscreen opaque window covering screen, if any.
+    if (g_no_unredirect) return;
     var found: ?*model.Win = null;
     for (stack.items[0..stack.len]) |*w| {
         if (!w.mapped or w.is_dock or w.is_desktop) continue;
@@ -1417,7 +1434,11 @@ fn eventLoop(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, stack: *model.S
     }
 }
 
-pub fn run(replace: bool) Error!void {
+pub fn run(replace: bool, no_blur: bool, no_unredirect: bool, no_shadow: bool, no_animations: bool) Error!void {
+    g_no_blur = no_blur;
+    g_no_unredirect = no_unredirect;
+    g_no_shadow = no_shadow;
+    g_no_animations = no_animations;
     const conn = c.xcb_connect(null, null) orelse return error.ConnectFailed;
     defer c.xcb_disconnect(conn);
     if (c.xcb_connection_has_error(conn) != 0) return error.ConnectFailed;

@@ -16,8 +16,12 @@ fn runWm(ctx: *args.Context) !u8 {
 
 fn runComp(ctx: *args.Context) !u8 {
     const replace = ctx.flagBool("replace");
+    const no_blur = ctx.flagBool("no-blur");
+    const no_unredirect = ctx.flagBool("no-unredirect");
+    const no_shadow = ctx.flagBool("no-shadow");
+    const no_animations = ctx.flagBool("no-animations");
     std.log.info("{s} comp {s} - {s}", .{ shared.brand.name, shared.brand.version, shared.brand.tagline });
-    comp_x11.run(replace) catch |err| {
+    comp_x11.run(replace, no_blur, no_unredirect, no_shadow, no_animations) catch |err| {
         std.log.err("comp exiting: {s}", .{@errorName(err)});
         return 1;
     };
@@ -29,6 +33,10 @@ const comp_cmd = args.Command{
     .about = "Run the X11 compositor",
     .flags = &.{
         .{ .name = "replace", .kind = .bool, .about = "Replace existing compositor on _NET_WM_CM_S0" },
+        .{ .name = "no-blur", .kind = .bool, .about = "Disable blur effect" },
+        .{ .name = "no-unredirect", .kind = .bool, .about = "Disable fullscreen unredirect" },
+        .{ .name = "no-shadow", .kind = .bool, .about = "Disable window shadows" },
+        .{ .name = "no-animations", .kind = .bool, .about = "Disable window animations" },
     },
     .run = runComp,
 };
@@ -53,6 +61,10 @@ pub fn main(init: std.process.Init) !void {
     var cmd: ?[]const u8 = null;
     for (raw) |a| {
         const s: []const u8 = a;
+        if (std.mem.eql(u8, s, "--version") or std.mem.eql(u8, s, "-V")) {
+            std.debug.print("{s} {s}\n", .{ shared.brand.name, shared.brand.version });
+            return;
+        }
         if (std.mem.eql(u8, s, "--help") or std.mem.eql(u8, s, "-h")) {
             help = true;
             continue;

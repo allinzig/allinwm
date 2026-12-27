@@ -187,6 +187,22 @@ pub const ClientList = struct {
         return null;
     }
 
+    pub fn mruPrev(self: *const ClientList, focused: u32, current_desktop: u32) ?u32 {
+        if (self.len == 0) return null;
+        const idx = self.indexOf(focused) orelse return self.mruTop(current_desktop);
+        var i: usize = idx + 1;
+        while (i < self.len) : (i += 1) {
+            const d = self.desktops[i];
+            if (d == current_desktop or d == 0xFFFFFFFF) return self.items[i];
+        }
+        i = 0;
+        while (i < idx) : (i += 1) {
+            const d = self.desktops[i];
+            if (d == current_desktop or d == 0xFFFFFFFF) return self.items[i];
+        }
+        return null;
+    }
+
     pub fn mruTop(self: *const ClientList, current_desktop: u32) ?u32 {
         var i: usize = self.len;
         while (i > 0) {
@@ -260,5 +276,16 @@ test "MRU bump and next" {
     try std.testing.expectEqual(@as(?u32, 3), c.mruNext(2, 0));
     try std.testing.expectEqual(@as(?u32, 1), c.mruNext(3, 0));
     try std.testing.expectEqual(@as(?u32, 2), c.mruNext(1, 0)); // wrap
+}
+
+test "MRU prev wraps" {
+    var c: ClientList = .{};
+    c.add(1, 10, 0);
+    c.add(2, 20, 0);
+    c.add(3, 30, 0);
+    c.mruBump(2); // order becomes 1,3,2
+    try std.testing.expectEqual(@as(?u32, 1), c.mruPrev(2, 0));
+    try std.testing.expectEqual(@as(?u32, 3), c.mruPrev(1, 0));
+    try std.testing.expectEqual(@as(?u32, 2), c.mruPrev(3, 0)); // wrap
 }
 

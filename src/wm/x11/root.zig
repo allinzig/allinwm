@@ -22,10 +22,16 @@ const XK_Return: c.xcb_keysym_t = 0xff0d;
 const XK_Tab: c.xcb_keysym_t = 0xff09;
 const XK_q: c.xcb_keysym_t = 0x0071;
 const XK_m: c.xcb_keysym_t = 0x006d;
+const XK_f: c.xcb_keysym_t = 0x0066;
 const XK_1: c.xcb_keysym_t = 0x0031;
 const XK_2: c.xcb_keysym_t = 0x0032;
 const XK_3: c.xcb_keysym_t = 0x0033;
 const XK_4: c.xcb_keysym_t = 0x0034;
+const XK_5: c.xcb_keysym_t = 0x0035;
+const XK_6: c.xcb_keysym_t = 0x0036;
+const XK_7: c.xcb_keysym_t = 0x0037;
+const XK_8: c.xcb_keysym_t = 0x0038;
+const XK_9: c.xcb_keysym_t = 0x0039;
 const XK_F1: c.xcb_keysym_t = 0xffbe;
 const XK_c: c.xcb_keysym_t = 0x0063;
 
@@ -137,13 +143,17 @@ fn grabKeys(conn: *c.xcb_connection_t, root: c.xcb_window_t) void {
     grabKeySym(conn, root, syms, XK_q, c.XCB_MOD_MASK_4);
     grabKeySym(conn, root, syms, XK_q, c.XCB_MOD_MASK_4 | c.XCB_MOD_MASK_SHIFT);
     grabKeySym(conn, root, syms, XK_m, c.XCB_MOD_MASK_4);
+    grabKeySym(conn, root, syms, XK_m, c.XCB_MOD_MASK_4 | c.XCB_MOD_MASK_SHIFT);
+    grabKeySym(conn, root, syms, XK_f, c.XCB_MOD_MASK_4);
     grabKeySym(conn, root, syms, XK_Tab, c.XCB_MOD_MASK_4);
+    grabKeySym(conn, root, syms, XK_Tab, c.XCB_MOD_MASK_4 | c.XCB_MOD_MASK_SHIFT);
     grabKeySym(conn, root, syms, XK_F1, c.XCB_MOD_MASK_4);
     grabKeySym(conn, root, syms, XK_c, c.XCB_MOD_MASK_4 | c.XCB_MOD_MASK_SHIFT);
-    grabKeySym(conn, root, syms, XK_1, c.XCB_MOD_MASK_4);
-    grabKeySym(conn, root, syms, XK_2, c.XCB_MOD_MASK_4);
-    grabKeySym(conn, root, syms, XK_3, c.XCB_MOD_MASK_4);
-    grabKeySym(conn, root, syms, XK_4, c.XCB_MOD_MASK_4);
+    const desktop_keys = [_]c.xcb_keysym_t{ XK_1, XK_2, XK_3, XK_4, XK_5, XK_6, XK_7, XK_8, XK_9 };
+    for (desktop_keys[0..g_config.desktops]) |k| {
+        grabKeySym(conn, root, syms, k, c.XCB_MOD_MASK_4);
+        grabKeySym(conn, root, syms, k, c.XCB_MOD_MASK_4 | c.XCB_MOD_MASK_SHIFT);
+    }
 }
 
 fn grabKeySym(
@@ -255,8 +265,7 @@ fn setupEwmh(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t) void {
     const wa = [_]u32{ 0, 0, screen.width_in_pixels, screen.height_in_pixels };
     _ = c.xcb_change_property(conn, c.XCB_PROP_MODE_REPLACE, screen.root, net_workarea, c.XCB_ATOM_CARDINAL, 32, wa.len, &wa);
 
-    // shortcut: fixed 4 desktops; upgrade to configurable count.
-    const desktops: u32 = 4;
+    const desktops: u32 = g_config.desktops;
     const current: u32 = 0;
     _ = c.xcb_change_property(conn, c.XCB_PROP_MODE_REPLACE, screen.root, net_num_desktops, c.XCB_ATOM_CARDINAL, 32, 1, &desktops);
     _ = c.xcb_change_property(conn, c.XCB_PROP_MODE_REPLACE, screen.root, net_cur_desktop, c.XCB_ATOM_CARDINAL, 32, 1, &current);
@@ -286,7 +295,7 @@ fn eventLoop(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, wm_s_atom: c.xc
     var clients: model.ClientList = .{};
     var focused: c.xcb_window_t = 0;
     var current_desktop: u32 = 0;
-    const desktop_count: u32 = 4;
+    const desktop_count: u32 = g_config.desktops;
     var drag_win: c.xcb_window_t = 0;
     var drag_frame: c.xcb_window_t = 0;
     var drag_start_rx: i16 = 0;
@@ -385,6 +394,18 @@ fn eventLoop(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, wm_s_atom: c.xc
                     drag_win = 0;
                     _ = c.xcb_flush(conn);
                 }
+            },
+            c.XCB_ENTER_NOTIFY => {
+                if (!g_config.focus_follows_mouse) continue;
+                const e: *c.xcb_enter_notify_event_t = @ptrCast(@alignCast(ev));
+                if (e.mode != c.XCB_NOTIFY_MODE_NORMAL) continue;
+                var win = e.event;
+                if (clients.findByFrame(win)) |w| win = w;
+                if (!clients.contains(win) or win == focused) continue;
+                focusWindow(conn, &clients, focused, win);
+                publishActiveWindow(conn, root, win);
+                clients.mruBump(win);
+                focused = win;
             },
             else => {},
         }
@@ -531,7 +552,7 @@ fn handleClientMessage(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, clien
     if (e.type == net_cur) {
         const target = e.data.data32[0];
         if (target >= desktop_count or target == current_desktop) return current_desktop;
-        focused.* = switchDesktop(conn, screen, clients, target);
+        focused.* = switchDesktop(conn, screen, clients, focused.*, target);
         return target;
     }
 
@@ -541,13 +562,23 @@ fn handleClientMessage(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, clien
         var new_desktop = current_desktop;
         if (clients.desktopOf(win)) |d| {
             if (d != 0xFFFFFFFF and d != current_desktop) {
-                focused.* = switchDesktop(conn, screen, clients, d);
+                focused.* = switchDesktop(conn, screen, clients, focused.*, d);
                 new_desktop = d;
             }
         }
+        var st = clients.state(win) orelse model.StateFlags{};
+        if (st.hidden) {
+            st.hidden = false;
+            clients.setState(win, st);
+            const target = if (clients.frameOf(win)) |f| (if (f != 0) f else win) else win;
+            _ = c.xcb_map_window(conn, target);
+            _ = c.xcb_map_window(conn, win);
+            publishWindowState(conn, win, st);
+        }
+        const stack_target = if (clients.frameOf(win)) |f| (if (f != 0) f else win) else win;
         const stack = [_]u32{c.XCB_STACK_MODE_ABOVE};
-        _ = c.xcb_configure_window(conn, win, c.XCB_CONFIG_WINDOW_STACK_MODE, &stack);
-        focusWindow(conn, win);
+        _ = c.xcb_configure_window(conn, stack_target, c.XCB_CONFIG_WINDOW_STACK_MODE, &stack);
+        focusWindow(conn, clients, focused.*, win);
         publishActiveWindow(conn, screen.root, win);
         clients.mruBump(win);
         _ = c.xcb_flush(conn);
@@ -774,22 +805,31 @@ fn publishWindowState(conn: *c.xcb_connection_t, win: c.xcb_window_t, st: model.
     _ = c.xcb_change_property(conn, c.XCB_PROP_MODE_REPLACE, win, net_wm_state, c.XCB_ATOM_ATOM, 32, n, &atoms);
 }
 
-fn switchDesktop(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, clients: *model.ClientList, target: u32) c.xcb_window_t {
+fn switchDesktop(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, clients: *model.ClientList, prev: c.xcb_window_t, target: u32) c.xcb_window_t {
     var next_focus: c.xcb_window_t = screen.root;
     for (clients.items[0..clients.len], 0..) |win, i| {
         const d = clients.desktops[i];
         if (d == 0xFFFFFFFF) continue; // sticky
+        const target_win = if (clients.frameOf(win)) |f| (if (f != 0) f else win) else win;
+        var st = clients.state(win) orelse model.StateFlags{};
         if (d == target) {
-            _ = c.xcb_map_window(conn, win);
-            next_focus = win;
+            if (!st.hidden) {
+                _ = c.xcb_map_window(conn, target_win);
+                _ = c.xcb_map_window(conn, win);
+                next_focus = win;
+            }
         } else {
-            _ = c.xcb_unmap_window(conn, win);
+            if (!st.hidden) {
+                st.ignore_unmap = true;
+                clients.setState(win, st);
+                _ = c.xcb_unmap_window(conn, target_win);
+            }
         }
     }
     const net_cur = internAtom(conn, shared.atoms.net_current_desktop) orelse return next_focus;
     _ = c.xcb_change_property(conn, c.XCB_PROP_MODE_REPLACE, screen.root, net_cur, c.XCB_ATOM_CARDINAL, 32, 1, &target);
     if (next_focus != screen.root) clients.mruBump(next_focus);
-    focusWindow(conn, next_focus);
+    focusWindow(conn, clients, prev, next_focus);
     publishActiveWindow(conn, screen.root, next_focus);
     _ = c.xcb_flush(conn);
     std.log.info("switched to desktop {d}", .{target});
@@ -803,6 +843,10 @@ var g_sync_tfd: c_int = -1;
 const Config = struct {
     terminal: [256]u8 = [_]u8{0} ** 256,
     terminal_len: usize = 0,
+    desktops: u32 = 4,
+    focus_color: u32 = 0x4a90d9,
+    normal_color: u32 = 0x2d2d2d,
+    focus_follows_mouse: bool = false,
 
     fn terminalCmd(self: *const Config) []const u8 {
         if (self.terminal_len == 0) return "xterm -fa Monospace -fs 10";
@@ -856,7 +900,7 @@ fn manageWindow(conn: *c.xcb_connection_t, clients: *model.ClientList, win: c.xc
 
         frame = c.xcb_generate_id(conn);
         const frame_mask: u32 = c.XCB_CW_BACK_PIXEL | c.XCB_CW_EVENT_MASK;
-        const frame_vals = [_]u32{ 0x2d2d2d, c.XCB_EVENT_MASK_SUBSTRUCTURE_REDIRECT | c.XCB_EVENT_MASK_SUBSTRUCTURE_NOTIFY | c.XCB_EVENT_MASK_BUTTON_PRESS | c.XCB_EVENT_MASK_EXPOSURE };
+        const frame_vals = [_]u32{ g_config.normal_color, c.XCB_EVENT_MASK_SUBSTRUCTURE_REDIRECT | c.XCB_EVENT_MASK_SUBSTRUCTURE_NOTIFY | c.XCB_EVENT_MASK_BUTTON_PRESS | c.XCB_EVENT_MASK_EXPOSURE | c.XCB_EVENT_MASK_ENTER_WINDOW };
         _ = c.xcb_create_window(conn, c.XCB_COPY_FROM_PARENT, frame, screen.root, x, y, w, h + @as(u16, @intCast(TITLE_H)), 0, c.XCB_WINDOW_CLASS_INPUT_OUTPUT, screen.root_visual, frame_mask, &frame_vals);
 
         btn_close = createButton(conn, frame, screen, 0xcc4444, @as(i16, @intCast(w - BTN_W)), 0);
@@ -885,6 +929,8 @@ fn manageWindow(conn: *c.xcb_connection_t, clients: *model.ClientList, win: c.xc
         _ = c.xcb_configure_window(conn, win, c.XCB_CONFIG_WINDOW_WIDTH, &cw);
         _ = c.xcb_configure_window(conn, win, c.XCB_CONFIG_WINDOW_HEIGHT, &ch);
     } else {
+        const evmask = [_]u32{c.XCB_EVENT_MASK_ENTER_WINDOW};
+        _ = c.xcb_change_window_attributes(conn, win, c.XCB_CW_EVENT_MASK, &evmask);
         _ = c.xcb_map_window(conn, win);
         clients.add(win, frame, desktop);
         clients.setButtons(win, btn_close, btn_min, btn_max);
@@ -892,7 +938,7 @@ fn manageWindow(conn: *c.xcb_connection_t, clients: *model.ClientList, win: c.xc
     }
 
     if (!skip_focus) {
-        focusWindow(conn, win);
+        focusWindow(conn, clients, 0, win);
         clients.mruBump(win);
     } else {
         _ = c.xcb_flush(conn);
@@ -984,7 +1030,7 @@ fn unmanageWindow(conn: *c.xcb_connection_t, clients: *model.ClientList, win: c.
                 break;
             }
         }
-        focusWindow(conn, next);
+        focusWindow(conn, clients, focused, next);
     } else {
         _ = c.xcb_flush(conn);
     }
@@ -1034,7 +1080,19 @@ fn closeWindow(conn: *c.xcb_connection_t, win: c.xcb_window_t) void {
     }
 }
 
-fn focusWindow(conn: *c.xcb_connection_t, win: c.xcb_window_t) void {
+fn setFrameColor(conn: *c.xcb_connection_t, clients: *const model.ClientList, win: c.xcb_window_t, color: u32) void {
+    if (clients.frameOf(win)) |frame| {
+        if (frame != 0) {
+            const v = [_]u32{color};
+            _ = c.xcb_change_window_attributes(conn, frame, c.XCB_CW_BACK_PIXEL, &v);
+            _ = c.xcb_clear_area(conn, 0, frame, 0, 0, 0, 0);
+        }
+    }
+}
+
+fn focusWindow(conn: *c.xcb_connection_t, clients: *const model.ClientList, prev: c.xcb_window_t, win: c.xcb_window_t) void {
+    if (prev != 0 and prev != win) setFrameColor(conn, clients, prev, g_config.normal_color);
+    setFrameColor(conn, clients, win, g_config.focus_color);
     _ = c.xcb_set_input_focus(conn, c.XCB_INPUT_FOCUS_POINTER_ROOT, win, c.XCB_CURRENT_TIME);
     const wm_protocols = internAtom(conn, shared.atoms.wm_protocols) orelse {
         _ = c.xcb_flush(conn);
@@ -1062,12 +1120,15 @@ fn toggleMinimize(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, clients: *
     _ = monitors;
     var st = clients.state(win) orelse return;
     st.hidden = !st.hidden;
+    st.ignore_unmap = st.hidden;
     clients.setState(win, st);
+    const target = if (clients.frameOf(win)) |f| (if (f != 0) f else win) else win;
     if (st.hidden) {
-        _ = c.xcb_unmap_window(conn, win);
+        _ = c.xcb_unmap_window(conn, target);
     } else {
+        _ = c.xcb_map_window(conn, target);
         _ = c.xcb_map_window(conn, win);
-        focusWindow(conn, win);
+        focusWindow(conn, clients, 0, win);
     }
     publishWindowState(conn, win, st);
     _ = c.xcb_flush(conn);
@@ -1085,6 +1146,30 @@ fn toggleMaximize(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, clients: *
     if (is_tiled) {
         const wa = computeWorkArea(conn, screen, clients, monitors);
         applyRectToClient(conn, clients, win, wa);
+    } else if (was_tiled) {
+        if (clients.savedRect(win)) |r| applyRectToClient(conn, clients, win, r);
+    }
+    clients.setState(win, st);
+    publishWindowState(conn, win, st);
+    _ = c.xcb_flush(conn);
+}
+
+fn toggleFullscreen(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, clients: *model.ClientList, monitors: *const model.MonitorList, win: c.xcb_window_t) void {
+    var st = clients.state(win) orelse return;
+    const was_tiled = st.maximized_h or st.maximized_v or st.fullscreen;
+    st.fullscreen = !st.fullscreen;
+    if (st.fullscreen) {
+        st.maximized_h = false;
+        st.maximized_v = false;
+    }
+    const is_tiled = st.maximized_h or st.maximized_v or st.fullscreen;
+    if (!was_tiled and is_tiled) clients.setSavedRect(win, getWindowRect(conn, win));
+    if (st.fullscreen) {
+        const bounds = monitors.primary() orelse model.Rect{ .x = 0, .y = 0, .w = screen.width_in_pixels, .h = screen.height_in_pixels };
+        applyRectToClient(conn, clients, win, bounds);
+        const target = if (clients.frameOf(win)) |f| (if (f != 0) f else win) else win;
+        const stack = [_]u32{c.XCB_STACK_MODE_ABOVE};
+        _ = c.xcb_configure_window(conn, target, c.XCB_CONFIG_WINDOW_STACK_MODE, &stack);
     } else if (was_tiled) {
         if (clients.savedRect(win)) |r| applyRectToClient(conn, clients, win, r);
     }
@@ -1139,7 +1224,7 @@ fn handleButtonPress(
 
     // Frame/titlebar drag
     if (clients.findByFrame(target)) |win| {
-        focusWindow(conn, win);
+        focusWindow(conn, clients, focused.*, win);
         publishActiveWindow(conn, screen.root, win);
         clients.mruBump(win);
         focused.* = win;
@@ -1166,13 +1251,13 @@ fn handleButtonPress(
 }
 
 fn printShortcuts() void {
-    std.log.info("keybinds: Mod4+Return terminal | Mod4+Q close | Mod4+M minimize | Mod4+Tab cycle | Mod4+1..4 workspace | Mod4+Shift+Q quit | Mod4+F1 shortcuts | Mod4+Shift+C reload config", .{});
+    std.log.info("keybinds: Mod4+Return terminal | Mod4+Q close | Mod4+M minimize | Mod4+Shift+M maximize | Mod4+F fullscreen | Mod4+Tab cycle | Mod4+Shift+Tab cycle-back | Mod4+1..{d} workspace | Mod4+Shift+1..{d} move-to-workspace | Mod4+Shift+Q quit | Mod4+F1 shortcuts | Mod4+Shift+C reload config", .{ g_config.desktops, g_config.desktops });
 }
 
 fn reloadConfig() void {
     g_config = .{};
     loadConfig();
-    std.log.info("config reloaded (terminal={s})", .{g_config.terminalCmd()});
+    std.log.info("config reloaded (terminal={s}, desktops={d}; desktop count applies on restart)", .{ g_config.terminalCmd(), g_config.desktops });
 }
 
 fn handleKeyPress(
@@ -1224,9 +1309,30 @@ fn handleKeyPress(
         }
         return false;
     }
+    if (keysym == XK_m and shift) {
+        if (focused.* != 0 and focused.* != screen.root and clients.contains(focused.*)) {
+            toggleMaximize(conn, screen, clients, monitors, focused.*);
+        }
+        return false;
+    }
+    if (keysym == XK_f and !shift) {
+        if (focused.* != 0 and focused.* != screen.root and clients.contains(focused.*)) {
+            toggleFullscreen(conn, screen, clients, monitors, focused.*);
+        }
+        return false;
+    }
     if (keysym == XK_Tab and !shift) {
         if (clients.mruNext(focused.*, current_desktop.*)) |next| {
-            focusWindow(conn, next);
+            focusWindow(conn, clients, focused.*, next);
+            publishActiveWindow(conn, screen.root, next);
+            clients.mruBump(next);
+            focused.* = next;
+        }
+        return false;
+    }
+    if (keysym == XK_Tab and shift) {
+        if (clients.mruPrev(focused.*, current_desktop.*)) |next| {
+            focusWindow(conn, clients, focused.*, next);
             publishActiveWindow(conn, screen.root, next);
             clients.mruBump(next);
             focused.* = next;
@@ -1238,16 +1344,60 @@ fn handleKeyPress(
         XK_2 => 1,
         XK_3 => 2,
         XK_4 => 3,
+        XK_5 => 4,
+        XK_6 => 5,
+        XK_7 => 6,
+        XK_8 => 7,
+        XK_9 => 8,
         else => null,
     };
     if (desk) |d| {
-        if (d < desktop_count and d != current_desktop.*) {
-            focused.* = switchDesktop(conn, screen, clients, d);
-            current_desktop.* = d;
+        if (d < desktop_count) {
+            if (shift) {
+                const win = focused.*;
+                if (win != 0 and win != screen.root and clients.contains(win)) {
+                    const cur_d = clients.desktopOf(win) orelse current_desktop.*;
+                    if (cur_d == 0xFFFFFFFF) return false; // sticky
+                    clients.setDesktop(win, d);
+                    setWindowDesktop(conn, win, d);
+                    if (d != current_desktop.*) {
+                        const target = if (clients.frameOf(win)) |f| (if (f != 0) f else win) else win;
+                        var st = clients.state(win) orelse model.StateFlags{};
+                        st.ignore_unmap = true;
+                        clients.setState(win, st);
+                        _ = c.xcb_unmap_window(conn, target);
+                        // focus next on current desktop
+                        focused.* = screen.root;
+                        var i: usize = clients.len;
+                        while (i > 0) {
+                            i -= 1;
+                            const cd = clients.desktops[i];
+                            if ((cd == current_desktop.* or cd == 0xFFFFFFFF) and clients.items[i] != win) {
+                                focused.* = clients.items[i];
+                                break;
+                            }
+                        }
+                        focusWindow(conn, clients, win, focused.*);
+                        publishActiveWindow(conn, screen.root, focused.*);
+                        _ = c.xcb_flush(conn);
+                    }
+                }
+            } else if (d != current_desktop.*) {
+                focused.* = switchDesktop(conn, screen, clients, focused.*, d);
+                current_desktop.* = d;
+            }
         }
         return false;
     }
     return false;
+}
+
+fn parseColor(s: []const u8) ?u32 {
+    var v = s;
+    if (v.len > 0 and v[0] == '#') v = v[1..];
+    if (v.len > 2 and v[0] == '0' and (v[1] == 'x' or v[1] == 'X')) v = v[2..];
+    if (v.len != 6) return null;
+    return std.fmt.parseInt(u32, v, 16) catch null;
 }
 
 fn loadConfigFile(path: []const u8) void {
@@ -1278,8 +1428,40 @@ fn loadConfigFile(path: []const u8) void {
             const len = @min(val.len, g_config.terminal.len);
             @memcpy(g_config.terminal[0..len], val[0..len]);
             g_config.terminal_len = len;
+        } else if (std.mem.startsWith(u8, l, "desktops=")) {
+            const val = l["desktops=".len..];
+            const n_desktops = std.fmt.parseInt(u32, val, 10) catch {
+                std.log.warn("config {s}:{d}: desktops must be 1-9, using default", .{ path, line_no });
+                continue;
+            };
+            if (n_desktops < 1 or n_desktops > 9) {
+                std.log.warn("config {s}:{d}: desktops must be 1-9, using default", .{ path, line_no });
+                continue;
+            }
+            g_config.desktops = n_desktops;
+        } else if (std.mem.startsWith(u8, l, "focus_color=")) {
+            const val = parseColor(l["focus_color=".len..]) orelse {
+                std.log.warn("config {s}:{d}: focus_color must be hex (e.g. 4a90d9), using default", .{ path, line_no });
+                continue;
+            };
+            g_config.focus_color = val;
+        } else if (std.mem.startsWith(u8, l, "normal_color=")) {
+            const val = parseColor(l["normal_color=".len..]) orelse {
+                std.log.warn("config {s}:{d}: normal_color must be hex (e.g. 2d2d2d), using default", .{ path, line_no });
+                continue;
+            };
+            g_config.normal_color = val;
+        } else if (std.mem.startsWith(u8, l, "focus_follows_mouse=")) {
+            const val = l["focus_follows_mouse=".len..];
+            if (std.mem.eql(u8, val, "1") or std.mem.eql(u8, val, "true") or std.mem.eql(u8, val, "yes")) {
+                g_config.focus_follows_mouse = true;
+            } else if (std.mem.eql(u8, val, "0") or std.mem.eql(u8, val, "false") or std.mem.eql(u8, val, "no")) {
+                g_config.focus_follows_mouse = false;
+            } else {
+                std.log.warn("config {s}:{d}: focus_follows_mouse must be 0/1/true/false, using default", .{ path, line_no });
+            }
         } else {
-            std.log.warn("config {s}:{d}: unknown key (supported: terminal=): {s}", .{ path, line_no, l });
+            std.log.warn("config {s}:{d}: unknown key (supported: terminal=, desktops=, focus_color=, normal_color=, focus_follows_mouse=): {s}", .{ path, line_no, l });
         }
     }
 }

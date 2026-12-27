@@ -106,7 +106,7 @@ AllinWM does not manage autostart apps itself. Use your session method:
 
 - **.xinitrc:** add commands before/around `exec allinwm` (background them with `&`), e.g. `picom &` or `allinwm comp &`.
 - **Xfce/MATE/LXQt session:** use the desktop’s “Startup Applications” / autostart settings.
-- **Compositor:** start `allinwm comp --replace &` if you want the built-in compositor.
+- **Compositor:** start `allinwm comp --replace &` if you want the built-in compositor. Add `--no-blur`, `--no-shadow`, `--no-animations`, or `--no-unredirect` to disable effects.
 
 ## Switch back
 
@@ -126,8 +126,12 @@ Works out of the box with no config file. Defaults:
 | `Mod4+Return` | open terminal |
 | `Mod4+Q` | close focused window |
 | `Mod4+M` | minimize focused window |
+| `Mod4+Shift+M` | toggle maximize |
+| `Mod4+F` | toggle fullscreen |
 | `Mod4+Tab` | cycle windows (MRU) |
-| `Mod4+1..4` | switch workspace |
+| `Mod4+Shift+Tab` | cycle windows backward (MRU) |
+| `Mod4+1..N` | switch workspace |
+| `Mod4+Shift+1..N` | move focused window to workspace |
 | `Mod4+Shift+Q` | quit window manager |
 | `Mod4+F1` | show shortcuts in log |
 | `Mod4+Shift+C` | reload config |
@@ -149,6 +153,8 @@ Mod4 = Super/Windows key.
 | `Mod4+Return` | Open terminal | Runs configured `terminal` command (`xterm -fa Monospace -fs 10` by default) |
 | `Mod4+Q` | Close focused window | Sends `WM_DELETE_WINDOW` when supported, else kills client |
 | `Mod4+M` | Minimize focused window | Toggles hidden state |
+| `Mod4+Shift+M` | Maximize focused window | Toggle maximized state |
+| `Mod4+F` | Toggle fullscreen | Fullscreen on/off for focused window |
 | `Mod4+Tab` | Cycle windows | MRU (most-recently-used) on current desktop |
 | `Mod4+1` | Switch to workspace 1 | 4 workspaces total |
 | `Mod4+2` | Switch to workspace 2 |  |
@@ -175,8 +181,11 @@ AllinWM shortcuts (Mod4 = Super)
 Mod4+Return      Open terminal
 Mod4+Q           Close focused window
 Mod4+M           Minimize focused window
+Mod4+Shift+M     Maximize focused window
+Mod4+F           Toggle fullscreen
 Mod4+Tab         Cycle windows (MRU)
-Mod4+1..4        Switch workspace 1..4
+Mod4+1..N        Switch workspace 1..N
+Mod4+Shift+1..N  Move focused window to workspace 1..N
 Mod4+Shift+Q     Quit window manager
 Mod4+F1          Show shortcuts in log
 Mod4+Shift+C     Reload config
@@ -191,7 +200,7 @@ Press `Mod4+F1` while AllinWM is running. The shortcut list is printed to the wm
 
 ### Current shortcut limitations
 
-- No configurable keybinds yet (config supports `terminal=` only).
+- No configurable keybinds yet (config supports `terminal=` and `desktops=` only).
 - No keybind for move/resize by keyboard.
 - No keybind for moving a window to another workspace.
 - Focus follows the managed focus model (click/focus handling is basic; MRU cycle available).
@@ -220,6 +229,10 @@ Missing file is OK — built-in defaults are used.
 | Key | Default | Description | Example |
 |---|---|---|---|
 | `terminal` | `xterm -fa Monospace -fs 10` | Command launched by `Mod4+Return`. Runs via shell as `<terminal> &`. | `terminal=alacritty` |
+| `desktops` | `4` | Number of workspaces (1-9). Applied at startup. | `desktops=6` |
+| `focus_color` | `4a90d9` | Focused frame color (hex RGB). | `focus_color=#4a90d9` |
+| `normal_color` | `2d2d2d` | Unfocused frame color (hex RGB). | `normal_color=#2d2d2d` |
+| `focus_follows_mouse` | `false` | Focus window on mouse enter (`true/false`). | `focus_follows_mouse=true` |
 
 ### Defaults (when omitted)
 
@@ -294,7 +307,7 @@ Or generate one interactively:
 
 On startup, config problems are reported in the wm log with location:
 
-- unknown key: `config /path/config:LINE: unknown key (supported: terminal=): ...`
+- unknown key: `config /path/config:LINE: unknown key (supported: terminal=, desktops=, focus_color=, normal_color=, focus_follows_mouse=): ...`
 - empty terminal value: `config /path/config:LINE: terminal is empty, using default`
 
 Startup continues with defaults for invalid/missing values.
@@ -434,7 +447,7 @@ Or remove `~/.config/allinwm/config` manually. Then reload (`Mod4+Shift+C`) or r
 - Basic focus model; no full focus-policy configuration.
 - No window rules.
 - Frame/titlebar is minimal (no title text/font rendering).
-- Config supports `terminal=` only.
+- Config supports `terminal=` and `desktops=` only.
 
 ### Compositor
 - No user config for animation/blur/shadow/corner tuning.
