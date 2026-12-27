@@ -63,6 +63,7 @@ const WinAnim = struct {
 
 var g_owner_win: c.xcb_window_t = 0;
 var g_overlay_win: c.xcb_window_t = 0;
+var g_has_dri3: bool = false;
 
 fn internAtomAny(conn: *c.xcb_connection_t, name: [:0]const u8) c.xcb_atom_t {
     const cookie = c.xcb_intern_atom(conn, 0, @intCast(name.len), name.ptr);
@@ -104,6 +105,7 @@ fn initAtoms(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t) Atoms {
 }
 
 fn becomeCompositor(conn: *c.xcb_connection_t, root: c.xcb_window_t, wm_cm_s: c.xcb_atom_t, replace: bool) Error!void {
+    std.log.info("cm selection atom=0x{x}", .{wm_cm_s});
     const get_cookie = c.xcb_get_selection_owner(conn, wm_cm_s);
     const get_reply = c.xcb_get_selection_owner_reply(conn, get_cookie, null);
     var existing: c.xcb_window_t = 0;
@@ -111,6 +113,7 @@ fn becomeCompositor(conn: *c.xcb_connection_t, root: c.xcb_window_t, wm_cm_s: c.
         existing = get_reply.*.owner;
         c.free(get_reply);
     }
+    std.log.info("cm existing owner=0x{x}", .{existing});
     if (existing != 0 and !replace) {
         std.log.err("_NET_WM_CM_S already owned by 0x{x}; use --replace", .{existing});
         return error.AnotherCompositorRunning;
@@ -162,6 +165,14 @@ fn extensionFirstEvent(conn: *c.xcb_connection_t, name: [:0]const u8) u8 {
     return reply.*.first_event;
 }
 
+fn hasExtension(conn: *c.xcb_connection_t, name: [:0]const u8) bool {
+    const cookie = c.xcb_query_extension(conn, @intCast(name.len), name.ptr);
+    const reply = c.xcb_query_extension_reply(conn, cookie, null);
+    if (reply == null) return false;
+    defer c.free(reply);
+    return reply.*.present != 0;
+}
+
 fn ensureExtensions(conn: *c.xcb_connection_t) Error!void {
     const comp_ver = c.xcb_composite_query_version_reply(conn, c.xcb_composite_query_version(conn, 0, 4), null);
     if (comp_ver == null) return error.CompositeMissing;
@@ -172,15 +183,23 @@ fn ensureExtensions(conn: *c.xcb_connection_t) Error!void {
     const fix_ver = c.xcb_xfixes_query_version_reply(conn, c.xcb_xfixes_query_version(conn, 5, 0), null);
     if (fix_ver == null) return error.FixesMissing;
     c.free(fix_ver);
-    const dri3_cookie = c.xcb_dri3_query_version(conn, 1, 2);
-    const dri3 = c.xcb_dri3_query_version_reply(conn, dri3_cookie, null);
-    if (dri3 == null) return error.Dri3Missing;
-    c.free(dri3);
-    const pres = c.xcb_present_query_version_reply(conn, c.xcb_present_query_version(conn, 1, 2), null);
-    if (pres == null) {
-        // not fatal; vsync fallback to eglSwapInterval
+    if (hasExtension(conn, "DRI3")) {
+        const dri3_cookie = c.xcb_dri3_query_version(conn, 1, 2);
+        const dri3 = c.xcb_dri3_query_version_reply(conn, dri3_cookie, null);
+        if (dri3 == null) {
+            std.log.warn("DRI3 version query failed; using xcb_get_image texture upload fallback", .{});
+            g_has_dri3 = false;
+        } else {
+            g_has_dri3 = true;
+            c.free(dri3);
+        }
     } else {
-        c.free(pres);
+        std.log.warn("DRI3 missing; using xcb_get_image texture upload fallback", .{});
+        g_has_dri3 = false;
+    }
+    if (hasExtension(conn, "Present")) {
+        const pres = c.xcb_present_query_version_reply(conn, c.xcb_present_query_version(conn, 1, 2), null);
+        if (pres != null) c.free(pres);
     }
 }
 
@@ -299,15 +318,30 @@ fn initGl(overlay: c.xcb_window_t) Error!GlCtx {
     };
     var config: c.EGLConfig = null;
     var ncfg: c.EGLint = 0;
-    if (c.eglChooseConfig(ctx.display, &cfg_attribs, &config, 1, &ncfg) == c.EGL_FALSE or ncfg < 1) return error.EglInitFailed;
+    if (c.eglChooseConfig(ctx.display, &cfg_attribs, &config, 1, &ncfg) == c.EGL_FALSE or ncfg < 1) {
+        _ = c.eglTerminate(ctx.display);
+        return error.EglInitFailed;
+    }
 
     const ctx_attribs = [_]c.EGLint{ c.EGL_CONTEXT_CLIENT_VERSION, 2, c.EGL_NONE };
     ctx.context = c.eglCreateContext(ctx.display, config, c.EGL_NO_CONTEXT, &ctx_attribs);
-    if (ctx.context == c.EGL_NO_CONTEXT) return error.EglInitFailed;
+    if (ctx.context == c.EGL_NO_CONTEXT) {
+        _ = c.eglTerminate(ctx.display);
+        return error.EglInitFailed;
+    }
 
     ctx.surface = c.eglCreateWindowSurface(ctx.display, config, @intCast(overlay), null);
-    if (ctx.surface == c.EGL_NO_SURFACE) return error.EglInitFailed;
-    if (c.eglMakeCurrent(ctx.display, ctx.surface, ctx.surface, ctx.context) == c.EGL_FALSE) return error.EglInitFailed;
+    if (ctx.surface == c.EGL_NO_SURFACE) {
+        _ = c.eglDestroyContext(ctx.display, ctx.context);
+        _ = c.eglTerminate(ctx.display);
+        return error.EglInitFailed;
+    }
+    if (c.eglMakeCurrent(ctx.display, ctx.surface, ctx.surface, ctx.context) == c.EGL_FALSE) {
+        _ = c.eglDestroySurface(ctx.display, ctx.surface);
+        _ = c.eglDestroyContext(ctx.display, ctx.context);
+        _ = c.eglTerminate(ctx.display);
+        return error.EglInitFailed;
+    }
 
     // vsync (COMP-08)
     _ = c.eglSwapInterval(ctx.display, 1);
@@ -357,11 +391,19 @@ fn initGl(overlay: c.xcb_window_t) Error!GlCtx {
         \\  }
         \\  float edge = 1.0 - smoothstep(-aa, aa, d);
         \\  vec4 tex = texture2D(u_tex, v_uv);
-        \\  gl_FragColor = vec4(tex.rgb, tex.a * u_alpha * edge);
+        \\  // premultiplied-alpha texture (X11 ARGB / forced-opaque fallback)
+        \\  gl_FragColor = tex * (u_alpha * edge);
         \\}
     ;
-    const vso = compileShader(c.GL_VERTEX_SHADER, vs) orelse return error.GlProgramFailed;
-    const fso = compileShader(c.GL_FRAGMENT_SHADER, fs) orelse return error.GlProgramFailed;
+    const vso = compileShader(c.GL_VERTEX_SHADER, vs) orelse {
+        deinitGl(&ctx);
+        return error.GlProgramFailed;
+    };
+    const fso = compileShader(c.GL_FRAGMENT_SHADER, fs) orelse {
+        c.glDeleteShader(vso);
+        deinitGl(&ctx);
+        return error.GlProgramFailed;
+    };
     ctx.prog = c.glCreateProgram();
     c.glAttachShader(ctx.prog, vso);
     c.glAttachShader(ctx.prog, fso);
@@ -370,12 +412,14 @@ fn initGl(overlay: c.xcb_window_t) Error!GlCtx {
     c.glLinkProgram(ctx.prog);
     var linked: c.GLint = 0;
     c.glGetProgramiv(ctx.prog, c.GL_LINK_STATUS, &linked);
-    if (linked == 0) {
-        c.glDeleteProgram(ctx.prog);
-        return error.GlProgramFailed;
-    }
     c.glDeleteShader(vso);
     c.glDeleteShader(fso);
+    if (linked == 0) {
+        c.glDeleteProgram(ctx.prog);
+        ctx.prog = 0;
+        deinitGl(&ctx);
+        return error.GlProgramFailed;
+    }
 
     ctx.a_pos = c.glGetAttribLocation(ctx.prog, "a_pos");
     ctx.a_uv = c.glGetAttribLocation(ctx.prog, "a_uv");
@@ -432,17 +476,46 @@ fn makeFbo(tex: c.GLuint) c.GLuint {
     return f;
 }
 
+fn destroyBlur(gl: *GlCtx) void {
+    if (gl.tex_scene != 0) { c.glDeleteTextures(1, &gl.tex_scene); gl.tex_scene = 0; }
+    if (gl.tex_a != 0) { c.glDeleteTextures(1, &gl.tex_a); gl.tex_a = 0; }
+    if (gl.tex_b != 0) { c.glDeleteTextures(1, &gl.tex_b); gl.tex_b = 0; }
+    if (gl.fbo_scene != 0) { c.glDeleteFramebuffers(1, &gl.fbo_scene); gl.fbo_scene = 0; }
+    if (gl.fbo_a != 0) { c.glDeleteFramebuffers(1, &gl.fbo_a); gl.fbo_a = 0; }
+    if (gl.fbo_b != 0) { c.glDeleteFramebuffers(1, &gl.fbo_b); gl.fbo_b = 0; }
+    if (gl.blur_prog_down != 0) { c.glDeleteProgram(gl.blur_prog_down); gl.blur_prog_down = 0; }
+    if (gl.blur_prog_up != 0) { c.glDeleteProgram(gl.blur_prog_up); gl.blur_prog_up = 0; }
+    gl.blur_w = 0;
+    gl.blur_h = 0;
+}
+
+fn deinitGl(gl: *GlCtx) void {
+    destroyBlur(gl);
+    if (gl.root_tex != 0) { c.glDeleteTextures(1, &gl.root_tex); gl.root_tex = 0; }
+    if (gl.vbo != 0) { c.glDeleteBuffers(1, &gl.vbo); gl.vbo = 0; }
+    if (gl.prog != 0) { c.glDeleteProgram(gl.prog); gl.prog = 0; }
+    if (gl.display != null) {
+        _ = c.eglMakeCurrent(gl.display, c.EGL_NO_SURFACE, c.EGL_NO_SURFACE, c.EGL_NO_CONTEXT);
+        if (gl.surface != null) _ = c.eglDestroySurface(gl.display, gl.surface);
+        if (gl.context != null) _ = c.eglDestroyContext(gl.display, gl.context);
+        _ = c.eglTerminate(gl.display);
+    }
+    gl.surface = null;
+    gl.context = null;
+    gl.display = null;
+}
+
 fn initBlur(gl: *GlCtx, sw: c_int, sh: c_int) void {
     const w = @max(@divTrunc(sw, 2), 1);
     const h = @max(@divTrunc(sh, 2), 1);
     if (gl.blur_w == w and gl.blur_h == h and gl.fbo_scene != 0) return;
 
-    if (gl.tex_scene != 0) c.glDeleteTextures(1, &gl.tex_scene);
-    if (gl.tex_a != 0) c.glDeleteTextures(1, &gl.tex_a);
-    if (gl.tex_b != 0) c.glDeleteTextures(1, &gl.tex_b);
-    if (gl.fbo_scene != 0) c.glDeleteFramebuffers(1, &gl.fbo_scene);
-    if (gl.fbo_a != 0) c.glDeleteFramebuffers(1, &gl.fbo_a);
-    if (gl.fbo_b != 0) c.glDeleteFramebuffers(1, &gl.fbo_b);
+    if (gl.tex_scene != 0) { c.glDeleteTextures(1, &gl.tex_scene); gl.tex_scene = 0; }
+    if (gl.tex_a != 0) { c.glDeleteTextures(1, &gl.tex_a); gl.tex_a = 0; }
+    if (gl.tex_b != 0) { c.glDeleteTextures(1, &gl.tex_b); gl.tex_b = 0; }
+    if (gl.fbo_scene != 0) { c.glDeleteFramebuffers(1, &gl.fbo_scene); gl.fbo_scene = 0; }
+    if (gl.fbo_a != 0) { c.glDeleteFramebuffers(1, &gl.fbo_a); gl.fbo_a = 0; }
+    if (gl.fbo_b != 0) { c.glDeleteFramebuffers(1, &gl.fbo_b); gl.fbo_b = 0; }
 
     gl.blur_w = w;
     gl.blur_h = h;
@@ -496,9 +569,21 @@ fn initBlur(gl: *GlCtx, sw: c_int, sh: c_int) void {
         \\  gl_FragColor = sum / 12.0;
         \\}
     ;
-    const vso = compileShader(c.GL_VERTEX_SHADER, vs) orelse return;
-    const fso_d = compileShader(c.GL_FRAGMENT_SHADER, fs_down) orelse { c.glDeleteShader(vso); return; };
-    const fso_u = compileShader(c.GL_FRAGMENT_SHADER, fs_up) orelse { c.glDeleteShader(vso); c.glDeleteShader(fso_d); return; };
+    const vso = compileShader(c.GL_VERTEX_SHADER, vs) orelse {
+        destroyBlur(gl);
+        return;
+    };
+    const fso_d = compileShader(c.GL_FRAGMENT_SHADER, fs_down) orelse {
+        c.glDeleteShader(vso);
+        destroyBlur(gl);
+        return;
+    };
+    const fso_u = compileShader(c.GL_FRAGMENT_SHADER, fs_up) orelse {
+        c.glDeleteShader(vso);
+        c.glDeleteShader(fso_d);
+        destroyBlur(gl);
+        return;
+    };
 
     gl.blur_prog_down = c.glCreateProgram();
     c.glAttachShader(gl.blur_prog_down, vso);
@@ -506,6 +591,8 @@ fn initBlur(gl: *GlCtx, sw: c_int, sh: c_int) void {
     c.glBindAttribLocation(gl.blur_prog_down, 0, "a_pos");
     c.glBindAttribLocation(gl.blur_prog_down, 1, "a_uv");
     c.glLinkProgram(gl.blur_prog_down);
+    var linked_down: c.GLint = 0;
+    c.glGetProgramiv(gl.blur_prog_down, c.GL_LINK_STATUS, &linked_down);
 
     gl.blur_prog_up = c.glCreateProgram();
     c.glAttachShader(gl.blur_prog_up, vso);
@@ -513,6 +600,17 @@ fn initBlur(gl: *GlCtx, sw: c_int, sh: c_int) void {
     c.glBindAttribLocation(gl.blur_prog_up, 0, "a_pos");
     c.glBindAttribLocation(gl.blur_prog_up, 1, "a_uv");
     c.glLinkProgram(gl.blur_prog_up);
+    var linked_up: c.GLint = 0;
+    c.glGetProgramiv(gl.blur_prog_up, c.GL_LINK_STATUS, &linked_up);
+
+    c.glDeleteShader(vso);
+    c.glDeleteShader(fso_d);
+    c.glDeleteShader(fso_u);
+
+    if (linked_down == 0 or linked_up == 0) {
+        destroyBlur(gl);
+        return;
+    }
 
     gl.blur_a_pos = c.glGetAttribLocation(gl.blur_prog_down, "a_pos");
     gl.blur_a_uv = c.glGetAttribLocation(gl.blur_prog_down, "a_uv");
@@ -522,9 +620,6 @@ fn initBlur(gl: *GlCtx, sw: c_int, sh: c_int) void {
     gl.blur_u_tex_up = c.glGetUniformLocation(gl.blur_prog_up, "u_tex");
     gl.blur_u_halfpixel_up = c.glGetUniformLocation(gl.blur_prog_up, "u_halfpixel");
     gl.blur_u_offset_up = c.glGetUniformLocation(gl.blur_prog_up, "u_offset");
-    c.glDeleteShader(vso);
-    c.glDeleteShader(fso_d);
-    c.glDeleteShader(fso_u);
 }
 
 fn updateRootPixmap(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, gl: *GlCtx, atoms: Atoms) void {
@@ -539,7 +634,7 @@ fn updateRootPixmap(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, gl: *GlC
     if (pm == 0 or pm == gl.root_pixmap) return;
     gl.root_pixmap = pm;
 
-    if (gl.eglCreateImageKHR == null or gl.glEGLImageTargetTexture2DOES == null) return;
+    if (!g_has_dri3 or gl.eglCreateImageKHR == null or gl.glEGLImageTargetTexture2DOES == null) return;
     const bcookie = c.xcb_dri3_buffers_from_pixmap(conn, pm);
     const breply = c.xcb_dri3_buffers_from_pixmap_reply(conn, bcookie, null);
     if (breply == null) return;
@@ -580,46 +675,29 @@ fn updateRootPixmap(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, gl: *GlC
     _ = gl.eglDestroyImageKHR.?(gl.display, image);
 }
 
-fn importPixmapTexture(conn: *c.xcb_connection_t, gl: *GlCtx, win: *model.Win) bool {
-    glDestroyTexture(&win.tex);
-    if (win.pixmap == 0) return false;
-    if (gl.eglCreateImageKHR == null or gl.glEGLImageTargetTexture2DOES == null) return false;
-
-    const cookie = c.xcb_dri3_buffers_from_pixmap(conn, win.pixmap);
-    const reply = c.xcb_dri3_buffers_from_pixmap_reply(conn, cookie, null);
+fn importPixmapTextureFallback(conn: *c.xcb_connection_t, win: *model.Win) bool {
+    const wpx: u16 = win.w + win.border_w * 2;
+    const hpx: u16 = win.h + win.border_w * 2;
+    if (wpx == 0 or hpx == 0) return false;
+    const cookie = c.xcb_get_image(conn, c.XCB_IMAGE_FORMAT_Z_PIXMAP, win.pixmap, 0, 0, wpx, hpx, 0xFFFFFFFF);
+    const reply = c.xcb_get_image_reply(conn, cookie, null);
     if (reply == null) return false;
     defer c.free(reply);
+    const len: usize = @intCast(c.xcb_get_image_data_length(reply));
+    const data: [*]const u8 = @ptrCast(c.xcb_get_image_data(reply));
+    if (len < @as(usize, wpx) * @as(usize, hpx) * 4) return false;
 
-    const n = reply.*.nfd;
-    if (n < 1) return false;
-    const fds: [*]c_int = c.xcb_dri3_buffers_from_pixmap_reply_fds(conn, reply);
-    const strides: [*]u32 = c.xcb_dri3_buffers_from_pixmap_strides(reply);
-    const offsets: [*]u32 = c.xcb_dri3_buffers_from_pixmap_offsets(reply);
-    const fd = fds[0];
-    // close extra fds if any
-    var i: usize = 1;
-    while (i < n) : (i += 1) _ = c.close(fds[i]);
-
-    const width: c.EGLint = @intCast(reply.*.width);
-    const height: c.EGLint = @intCast(reply.*.height);
-    const stride: c.EGLint = @intCast(strides[0]);
-    const offset: c.EGLint = @intCast(offsets[0]);
-    // fourcc DRM_FORMAT_ARGB8888 / XRGB8888
-    const fourcc: c.EGLint = @intCast(@as(u32, 0x34325241)); // DRM_FORMAT_ARGB8888 'AR24' little-endian constant
-
-    const attribs = [_]c.EGLint{
-        c.EGL_WIDTH,                     width,
-        c.EGL_HEIGHT,                    height,
-        c.EGL_LINUX_DRM_FOURCC_EXT,      fourcc,
-        c.EGL_DMA_BUF_PLANE0_FD_EXT,     fd,
-        c.EGL_DMA_BUF_PLANE0_OFFSET_EXT, offset,
-        c.EGL_DMA_BUF_PLANE0_PITCH_EXT,  stride,
-        c.EGL_NONE,
-    };
-
-    const image = gl.eglCreateImageKHR.?(gl.display, c.EGL_NO_CONTEXT, c.EGL_LINUX_DMA_BUF_EXT, null, &attribs);
-    _ = c.close(fd);
-    if (image == c.EGL_NO_IMAGE_KHR) return false;
+    const buf = c.malloc(len) orelse return false;
+    defer c.free(buf);
+    const dst: [*]u8 = @ptrCast(buf);
+    @memcpy(dst[0..len], data[0..len]);
+    var i: usize = 0;
+    while (i + 3 < len) : (i += 4) {
+        const b = dst[i];
+        dst[i] = dst[i + 2];
+        dst[i + 2] = b;
+        if (!win.argb) dst[i + 3] = 255;
+    }
 
     c.glGenTextures(1, &win.tex);
     c.glBindTexture(c.GL_TEXTURE_2D, win.tex);
@@ -627,10 +705,64 @@ fn importPixmapTexture(conn: *c.xcb_connection_t, gl: *GlCtx, win: *model.Win) b
     c.glTexParameteri(c.GL_TEXTURE_2D, c.GL_TEXTURE_MAG_FILTER, c.GL_LINEAR);
     c.glTexParameteri(c.GL_TEXTURE_2D, c.GL_TEXTURE_WRAP_S, c.GL_CLAMP_TO_EDGE);
     c.glTexParameteri(c.GL_TEXTURE_2D, c.GL_TEXTURE_WRAP_T, c.GL_CLAMP_TO_EDGE);
-    gl.glEGLImageTargetTexture2DOES.?(c.GL_TEXTURE_2D, image);
-    _ = gl.eglDestroyImageKHR.?(gl.display, image);
-
+    c.glTexImage2D(c.GL_TEXTURE_2D, 0, c.GL_RGBA, wpx, hpx, 0, c.GL_RGBA, c.GL_UNSIGNED_BYTE, dst);
     return true;
+}
+
+fn importPixmapTexture(conn: *c.xcb_connection_t, gl: *GlCtx, win: *model.Win) bool {
+    glDestroyTexture(&win.tex);
+    if (win.pixmap == 0) return false;
+    if (g_has_dri3 and gl.eglCreateImageKHR != null and gl.glEGLImageTargetTexture2DOES != null) {
+        const cookie = c.xcb_dri3_buffers_from_pixmap(conn, win.pixmap);
+        const reply = c.xcb_dri3_buffers_from_pixmap_reply(conn, cookie, null);
+        if (reply != null) {
+            defer c.free(reply);
+            const n = reply.*.nfd;
+            if (n >= 1) {
+                const fds: [*]c_int = c.xcb_dri3_buffers_from_pixmap_reply_fds(conn, reply);
+                const strides: [*]u32 = c.xcb_dri3_buffers_from_pixmap_strides(reply);
+                const offsets: [*]u32 = c.xcb_dri3_buffers_from_pixmap_offsets(reply);
+                const fd = fds[0];
+                var i: usize = 1;
+                while (i < n) : (i += 1) _ = c.close(fds[i]);
+
+                const width: c.EGLint = @intCast(reply.*.width);
+                const height: c.EGLint = @intCast(reply.*.height);
+                const stride: c.EGLint = @intCast(strides[0]);
+                const offset: c.EGLint = @intCast(offsets[0]);
+                const fourcc: c.EGLint = @intCast(@as(u32, 0x34325241)); // DRM_FORMAT_ARGB8888 'AR24'
+
+                const attribs = [_]c.EGLint{
+                    c.EGL_WIDTH,                     width,
+                    c.EGL_HEIGHT,                    height,
+                    c.EGL_LINUX_DRM_FOURCC_EXT,      fourcc,
+                    c.EGL_DMA_BUF_PLANE0_FD_EXT,     fd,
+                    c.EGL_DMA_BUF_PLANE0_OFFSET_EXT, offset,
+                    c.EGL_DMA_BUF_PLANE0_PITCH_EXT,  stride,
+                    c.EGL_NONE,
+                };
+
+                const image = gl.eglCreateImageKHR.?(gl.display, c.EGL_NO_CONTEXT, c.EGL_LINUX_DMA_BUF_EXT, null, &attribs);
+                _ = c.close(fd);
+                if (image != c.EGL_NO_IMAGE_KHR) {
+                    c.glGenTextures(1, &win.tex);
+                    c.glBindTexture(c.GL_TEXTURE_2D, win.tex);
+                    c.glTexParameteri(c.GL_TEXTURE_2D, c.GL_TEXTURE_MIN_FILTER, c.GL_LINEAR);
+                    c.glTexParameteri(c.GL_TEXTURE_2D, c.GL_TEXTURE_MAG_FILTER, c.GL_LINEAR);
+                    c.glTexParameteri(c.GL_TEXTURE_2D, c.GL_TEXTURE_WRAP_S, c.GL_CLAMP_TO_EDGE);
+                    c.glTexParameteri(c.GL_TEXTURE_2D, c.GL_TEXTURE_WRAP_T, c.GL_CLAMP_TO_EDGE);
+                    gl.glEGLImageTargetTexture2DOES.?(c.GL_TEXTURE_2D, image);
+                    _ = gl.eglDestroyImageKHR.?(gl.display, image);
+                    return true;
+                }
+            } else {
+                // close fds? n < 1
+            }
+        }
+    }
+
+    // Fallback: xcb_get_image upload (works without DRI3, slower).
+    return importPixmapTextureFallback(conn, win);
 }
 
 fn ensurePixmap(conn: *c.xcb_connection_t, w: *model.Win) bool {
@@ -845,7 +977,8 @@ fn stepAnims(stack: *model.Stack, dt: f32) bool {
         w.anim_scale = s.value;
         w.anim_scale_vel = s.velocity;
         if (w.anim_closing and a.done()) {
-            // remove closed window
+            // remove closed window; release retained GL texture (pixmap/damage already freed on unmap).
+            glDestroyTexture(&w.tex);
             _ = stack.remove(w.id);
             continue;
         }
@@ -921,7 +1054,7 @@ fn runKawaseBlur(gl: *GlCtx, sw: c_int, sh: c_int) void {
     c.glBindFramebuffer(c.GL_FRAMEBUFFER, 0);
 }
 
-fn paintScene(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, stack: *model.Stack, gl: *GlCtx, root: c.xcb_window_t, atoms: Atoms, draw_shadows: bool) void {
+fn paintScene(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, stack: *model.Stack, gl: *GlCtx, root: c.xcb_window_t, atoms: Atoms, draw_shadows: bool, skip_blur_windows: bool) void {
     const sw: f32 = @floatFromInt(screen.width_in_pixels);
     const sh: f32 = @floatFromInt(screen.height_in_pixels);
     c.glViewport(0, 0, screen.width_in_pixels, screen.height_in_pixels);
@@ -938,6 +1071,7 @@ fn paintScene(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, stack: *model.
     if (draw_shadows) {
         for (stack.items[0..stack.len]) |*w| {
             if (!w.mapped and !w.anim_closing) continue;
+            if (skip_blur_windows and w.blur) continue;
             if (w.is_desktop or w.is_dock) continue;
             if (w.unredirected) continue;
             if (w.w == 0 or w.h == 0) continue;
@@ -959,6 +1093,7 @@ fn paintScene(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, stack: *model.
 
     for (stack.items[0..stack.len]) |*w| {
         if (!w.mapped and !w.anim_closing) continue;
+        if (skip_blur_windows and w.blur) continue;
         if (w.unredirected) continue;
         if (w.w == 0 or w.h == 0) continue;
         if (!ensurePixmap(conn, w)) continue;
@@ -998,7 +1133,8 @@ fn paintAll(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, stack: *model.St
         // Render scene to offscreen, blur it, then present blurred base + windows.
         initBlur(gl, sw_i, sh_i);
         c.glBindFramebuffer(c.GL_FRAMEBUFFER, gl.fbo_scene);
-        paintScene(conn, screen, stack, gl, root, atoms, true);
+        // skip blur windows so the blurred background doesn't contain them (avoids halo/double-draw)
+        paintScene(conn, screen, stack, gl, root, atoms, true, true);
         runKawaseBlur(gl, sw_i, sh_i);
 
         // draw blurred background to screen
@@ -1071,7 +1207,7 @@ fn paintAll(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, stack: *model.St
             drawQuad(gl, w.tex, dx, dy, dw, dh, sw, sh, w.corner_radius, alpha, false);
         }
     } else {
-        paintScene(conn, screen, stack, gl, root, atoms, true);
+        paintScene(conn, screen, stack, gl, root, atoms, true, false);
     }
 
     _ = c.eglSwapBuffers(gl.display, gl.surface);
@@ -1297,8 +1433,17 @@ pub fn run(replace: bool) Error!void {
     try ensureExtensions(conn);
 
     const overlay_cookie = c.xcb_composite_get_overlay_window(conn, root);
-    const overlay_reply = c.xcb_composite_get_overlay_window_reply(conn, overlay_cookie, null);
-    if (overlay_reply == null) return error.SelectionFailed;
+    var overlay_err: ?*c.xcb_generic_error_t = null;
+    const overlay_reply = c.xcb_composite_get_overlay_window_reply(conn, overlay_cookie, &overlay_err);
+    if (overlay_reply == null) {
+        if (overlay_err) |err| {
+            std.log.err("get_overlay_window failed: error_code={d}", .{err.*.error_code});
+            c.free(err);
+        } else {
+            std.log.err("get_overlay_window returned null reply", .{});
+        }
+        return error.SelectionFailed;
+    }
     const overlay = overlay_reply.*.overlay_win;
     c.free(overlay_reply);
     g_overlay_win = overlay;
@@ -1310,6 +1455,7 @@ pub fn run(replace: bool) Error!void {
     _ = c.xcb_change_window_attributes(conn, root, c.XCB_CW_EVENT_MASK, &root_mask);
 
     var gl = initGl(overlay) catch return error.EglInitFailed;
+    defer deinitGl(&gl);
     updateRootPixmap(conn, screen, &gl, atoms);
 
     var stack: model.Stack = .{};
@@ -1327,4 +1473,5 @@ pub fn run(replace: bool) Error!void {
 
     std.log.info("comp: claimed _NET_WM_CM_S, overlay=0x{x}, entering GL loop", .{overlay});
     eventLoop(conn, screen, &stack, &gl, atoms, overlay, sfd, efd);
+    for (stack.items[0..stack.len]) |*w| glDestroyTexture(&w.tex);
 }

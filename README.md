@@ -2,25 +2,447 @@
 
 Modular X11 window manager & compositor (single binary).
 
-- `allinwm wm` — X11 window manager (libxcb). Works standalone or alongside external compositors (picom) and DE panels (Xfce4/MATE/LXQt).
-- `allinwm comp` — X11 compositor (XComposite/XDamage/XRender/DRI3+EGL). Runs independently; works with other WMs too.
+- `allinwm` — **window manager** (default). Claims `WM_S0` / manages windows.
+- `allinwm comp` — **compositor** (separate process). Claims `_NET_WM_CM_S0` / draws effects.
 
-## Build
+Run them as **separate processes**. You can use either one without the other.
 
-Requires libxcb (+ xcb-composite/damage/xfixes/render/shape/dri3/present) and EGL/GLESv2.
+## Who it’s for
+
+Linux users on X11 who want a small, hackable WM/compositor and are comfortable building from source.
+
+## What it replaces
+
+| Role | Replaces | Can run alongside |
+|---|---|---|
+| `allinwm` (wm) | your X11 window manager (e.g. xfwm4/openbox/marco) | external compositor like `picom`, or no compositor; DE panels (Xfce4/MATE/LXQt) |
+| `allinwm comp` | your X11 compositor (e.g. picom) | other WMs (`xfwm4 --compositor=off`, `marco --no-composite`, `openbox`) or `allinwm` |
+
+X11 only (no Wayland).
+
+## Supported / tested environments
+
+- **Targeted:** X11 sessions with Xfce4, MATE, or LXQt panels; also standalone X11.
+- **Compositor fallback:** uses DRI3+EGL when available; falls back to `xcb_get_image` upload when DRI3 is missing (slower, e.g. Xephyr).
+- **Distros:** no official packages yet. Builds from source on Linux distributions that provide the X11/EGL dev libraries below (Arch, Debian/Ubuntu, Fedora tested by package names).
+
+## Prerequisites (plain language)
+
+You need:
+- the toolchain pinned by `build.zig.zon` (build tool) + `gcc` + `pkg-config`
+- X11 development libraries (xcb, keysyms, randr, composite, damage, xfixes, render, shape, dri3, present, xkbcommon)
+- EGL/GLES2/GBM/DRM development libraries (for the compositor)
+- optional: `Xephyr` for a safe test window, `xterm` for the default terminal shortcut
+
+## Install dependencies (copy-paste)
+
+**Arch Linux**
+```sh
+sudo pacman -S --needed zig gcc pkgconf libxcb xcb-util-keysyms libxkbcommon mesa libdrm xorg-server-xephyr xterm
+```
+
+**Debian / Ubuntu**
+```sh
+sudo apt install gcc pkg-config libxcb1-dev libxcb-keysyms1-dev libxcb-randr0-dev \
+  libxcb-composite0-dev libxcb-damage0-dev libxcb-xfixes0-dev libxcb-render0-dev \
+  libxcb-shape0-dev libxcb-dri3-dev libxcb-present-dev libxkbcommon-dev libxkbcommon-x11-dev \
+  libegl1-mesa-dev libgles2-mesa-dev libgbm-dev libdrm-dev xserver-xephyr xterm
+# plus the build toolchain pinned in build.zig.zon
+```
+
+**Fedora**
+```sh
+sudo dnf install gcc pkgconf-pkg-config libxcb-devel xcb-util-keysyms-devel \
+  libxcb-devel libxkbcommon-devel libxkbcommon-x11-devel mesa-libEGL-devel \
+  mesa-libGLES-devel mesa-libgbm-devel libdrm-devel xorg-x11-server-Xephyr xterm
+# plus the build toolchain pinned in build.zig.zon
+```
+
+> Package names may vary slightly by distro release. Run the preflight check to confirm.
+
+## Preflight check
 
 ```sh
-zig build test
+./scripts/preflight.sh
+```
+
+It reports missing tools/libraries and exits non-zero with a clear message.
+
+## Build and run (one command try)
+
+Safe test inside Xephyr (builds, starts Xephyr + wm + comp):
+
+```sh
+./scripts/try-xephyr.sh
+```
+
+Open a client inside it from another terminal:
+
+```sh
+DISPLAY=:1 xterm
+```
+
+Stop with `Ctrl+C` in the script terminal (closes test session).
+
+## Launch manually (temporary test)
+
+```sh
 zig build
+Xephyr :1 -screen 1280x720 &
+DISPLAY=:1 ./zig-out/bin/allinwm --replace
+DISPLAY=:1 ./zig-out/bin/allinwm comp --replace   # optional
+DISPLAY=:1 xterm
 ```
 
-## Try
+## Use in a real X11 session
+
+- **Standalone (.xinitrc):** copy `session/xinitrc.allinwm` as `~/.xinitrc` (or adapt it), then start with `startx`.
+- **With a display manager:** install `session/allinwm.desktop` to `/usr/share/xsessions/` (or your distro’s session dir) and select “AllinWM” at login.
+- **Replace WM inside Xfce:** run `allinwm --replace` (and optionally `allinwm comp --replace`).
+
+## Startup applications
+
+AllinWM does not manage autostart apps itself. Use your session method:
+
+- **.xinitrc:** add commands before/around `exec allinwm` (background them with `&`), e.g. `picom &` or `allinwm comp &`.
+- **Xfce/MATE/LXQt session:** use the desktop’s “Startup Applications” / autostart settings.
+- **Compositor:** start `allinwm comp --replace &` if you want the built-in compositor.
+
+## Switch back
+
+- **Xephyr test:** press `Ctrl+C` in the script terminal, or close the Xephyr window. Your normal desktop is unaffected.
+- **startx session:** exit/quit the WM (or end the X session) to return to the TTY.
+- **Display manager session:** log out and pick your previous session (Xfce/MATE/LXQt/etc.) at the login screen.
+
+## Safe defaults (no config required)
+
+Works out of the box with no config file. Defaults:
+- terminal: `xterm -fa Monospace -fs 10`
+- 4 workspaces
+- keybinds (Mod4 = Super/Windows key):
+
+| Key | Action |
+|---|---|
+| `Mod4+Return` | open terminal |
+| `Mod4+Q` | close focused window |
+| `Mod4+M` | minimize focused window |
+| `Mod4+Tab` | cycle windows (MRU) |
+| `Mod4+1..4` | switch workspace |
+| `Mod4+Shift+Q` | quit window manager |
+| `Mod4+F1` | show shortcuts in log |
+| `Mod4+Shift+C` | reload config |
+
+## Common actions menu
 
 ```sh
-Xephyr :1 -screen 1280x720 &
-DISPLAY=:1 ./zig-out/bin/allinwm wm --replace
-DISPLAY=:1 ./zig-out/bin/allinwm comp --replace
-DISPLAY=:1 xterm   # in another shell
+./scripts/menu.sh
 ```
 
-Keybinds: `Mod4+Return` (terminal), `Mod4+Q` (close), `Mod4+M` (minimize), `Mod4+Tab` (cycle), `Mod4+1..4` (desktops).
+## Keyboard shortcuts
+
+Mod4 = Super/Windows key.
+
+### Complete list
+
+| Shortcut | Action | Notes |
+|---|---|---|
+| `Mod4+Return` | Open terminal | Runs configured `terminal` command (`xterm -fa Monospace -fs 10` by default) |
+| `Mod4+Q` | Close focused window | Sends `WM_DELETE_WINDOW` when supported, else kills client |
+| `Mod4+M` | Minimize focused window | Toggles hidden state |
+| `Mod4+Tab` | Cycle windows | MRU (most-recently-used) on current desktop |
+| `Mod4+1` | Switch to workspace 1 | 4 workspaces total |
+| `Mod4+2` | Switch to workspace 2 |  |
+| `Mod4+3` | Switch to workspace 3 |  |
+| `Mod4+4` | Switch to workspace 4 |  |
+| `Mod4+Shift+Q` | Quit window manager | Exits `allinwm` (wm role) |
+| `Mod4+F1` | Show shortcuts in log | Prints shortcut list to wm log output |
+| `Mod4+Shift+C` | Reload config | Reloads `$XDG_CONFIG_HOME/allinwm/config` (or `~/.config/allinwm/config`) |
+
+### Mouse (frame)
+
+| Action | Result |
+|---|---|
+| Drag titlebar | Move window |
+| Click red button (right) | Close |
+| Click yellow button (middle) | Minimize |
+| Click green button (left area of buttons) | Maximize toggle |
+
+### Printable cheat sheet
+
+```text
+AllinWM shortcuts (Mod4 = Super)
+
+Mod4+Return      Open terminal
+Mod4+Q           Close focused window
+Mod4+M           Minimize focused window
+Mod4+Tab         Cycle windows (MRU)
+Mod4+1..4        Switch workspace 1..4
+Mod4+Shift+Q     Quit window manager
+Mod4+F1          Show shortcuts in log
+Mod4+Shift+C     Reload config
+
+Mouse: drag titlebar = move
+       titlebar buttons = minimize / maximize / close
+```
+
+### Discoverable inside the running environment
+
+Press `Mod4+F1` while AllinWM is running. The shortcut list is printed to the wm log (stdout/stderr where you launched it).
+
+### Current shortcut limitations
+
+- No configurable keybinds yet (config supports `terminal=` only).
+- No keybind for move/resize by keyboard.
+- No keybind for moving a window to another workspace.
+- Focus follows the managed focus model (click/focus handling is basic; MRU cycle available).
+
+## Configuration
+
+### Location
+
+AllinWM reads config on startup:
+
+1. `$XDG_CONFIG_HOME/allinwm/config` (if `XDG_CONFIG_HOME` is set)
+2. otherwise `~/.config/allinwm/config`
+
+Missing file is OK — built-in defaults are used.
+
+### Format
+
+- One setting per line: `key=value`
+- Lines starting with `#` are comments
+- Empty lines ignored
+- Unknown keys are ignored but logged with file + line number
+- Invalid/empty values fall back to defaults (logged)
+
+### Supported options
+
+| Key | Default | Description | Example |
+|---|---|---|---|
+| `terminal` | `xterm -fa Monospace -fs 10` | Command launched by `Mod4+Return`. Runs via shell as `<terminal> &`. | `terminal=alacritty` |
+
+### Defaults (when omitted)
+
+If a key is missing or config file is absent, AllinWM uses built-in defaults. You only need to set values you want to change.
+
+### Example config
+
+Full sample:
+
+```ini
+# AllinWM config
+# Location: $XDG_CONFIG_HOME/allinwm/config  (or ~/.config/allinwm/config)
+#
+# Format: key=value
+# - Lines starting with # are comments
+# - Empty lines ignored
+# - Unknown keys are ignored (logged with file:line on startup)
+# - Missing file = built-in defaults
+
+# Terminal command used by Mod4+Return.
+# Runs via shell as: <terminal> &
+# Default: xterm -fa Monospace -fs 10
+terminal=xterm -fa Monospace -fs 10
+
+# Other keys (keybinds, workspaces, gaps, colors, animation/blur tuning)
+# are not configurable yet.
+```
+
+More examples:
+
+```ini
+# Alacritty
+terminal=alacritty
+```
+
+```ini
+# Kitty
+terminal=kitty
+```
+
+```ini
+# GNOME Terminal
+terminal=gnome-terminal
+```
+
+### Template / guided setup
+
+Create the config:
+
+```sh
+mkdir -p ~/.config/allinwm
+cat > ~/.config/allinwm/config << 'CFG'
+# AllinWM config
+# Terminal command used by Mod4+Return (runs via: <terminal> &)
+terminal=xterm -fa Monospace -fs 10
+CFG
+```
+
+Or generate one interactively:
+
+```sh
+./scripts/config-init.sh
+```
+
+### Reload after editing
+
+- Press `Mod4+Shift+C` to reload config while wm is running.
+- Or restart the wm.
+- Check the wm log for `config reloaded (...)` or `config ...:LINE:` warnings.
+
+### Validation and errors
+
+On startup, config problems are reported in the wm log with location:
+
+- unknown key: `config /path/config:LINE: unknown key (supported: terminal=): ...`
+- empty terminal value: `config /path/config:LINE: terminal is empty, using default`
+
+Startup continues with defaults for invalid/missing values.
+
+## Common tasks
+
+### Move focus between windows
+- Use `Mod4+Tab` to cycle windows (MRU, current desktop).
+- Clicking a window also focuses it (basic focus handling).
+
+### Move windows between workspaces
+- Not implemented as a keybind yet. Workaround: use desktop/workspace tools that set `_NET_WM_DESKTOP` (EWMH-aware).
+
+### Resize and rearrange windows
+- Drag the titlebar to move.
+- Use titlebar maximize button to toggle maximize.
+- Keyboard resize/rearrange is not implemented yet.
+
+### Open applications and terminals
+- `Mod4+Return` opens the configured terminal.
+- Launch other apps from that terminal (e.g. `firefox &`).
+
+### Workspaces
+- 4 workspaces by default.
+- Switch with `Mod4+1..4`.
+- Creation/naming/count configuration is not implemented yet.
+
+### Monitors / multi-display
+- RandR monitors are detected at startup and screen-change events.
+- Work area uses primary monitor heuristics.
+- Manual monitor layout controls are not implemented yet.
+
+### Animations / blur (compositor)
+- The compositor (`allinwm comp`) includes animations and blur/shadow/corner effects.
+- Runtime tuning/config toggles are not exposed as user config yet.
+- `_ALLINWM_*` X11 properties exist as optional hints (advanced/integration use).
+
+## Quick first-launch walkthrough
+
+1. Run `./scripts/preflight.sh` and install anything missing.
+2. Run `./scripts/try-xephyr.sh`.
+3. In another terminal: `DISPLAY=:1 xterm`.
+4. Try `Mod4+Return` (terminal), `Mod4+Tab` (cycle), `Mod4+1..4` (workspaces), `Mod4+Q` (close).
+5. Press `Ctrl+C` in the script terminal to exit the test.
+6. When ready, create `~/.config/allinwm/config` (see Configuration) and set `terminal=`.
+
+## Troubleshooting
+
+### Logs
+
+AllinWM logs to stdout/stderr (where you launched it).
+
+- **startx / .xinitrc:** logs appear on the TTY or in your X session log (depends on setup). Redirect manually if needed:
+  ```sh
+  allinwm --replace >> ~/.local/state/allinwm.log 2>&1
+  ```
+- **Xephyr test:** logs appear in the terminal running `./scripts/try-xephyr.sh`.
+- **Display manager:** check your session logs (distro-specific), e.g. `~/.xsession-errors` or `journalctl --user -b`.
+
+Look for lines like `info: ...`, `warn: ...`, `error: ...`.
+
+### Common problems
+
+#### Blank screen / failed startup
+
+- Confirm you are on an **X11** session (not Wayland).
+- Run preflight: `./scripts/preflight.sh`
+- Test safely in Xephyr:
+  ```sh
+  ./scripts/try-xephyr.sh
+  DISPLAY=:1 xterm
+  ```
+- If using real X session, make sure no other WM owns `WM_S0`.
+- Check logs for `ConnectFailed`, `WmAlreadyRunning`, or missing library errors.
+
+#### "error: wm exiting: ConnectFailed"
+No X display. Set `DISPLAY` or run inside X/Xephyr.
+
+#### "Another WM is running" / cannot claim selection
+Another WM/compositor owns the selection. Stop it or use `--replace`.
+
+#### No terminal opens on Mod4+Return
+- Install `xterm`, or set `terminal=` in `~/.config/allinwm/config`.
+- Reload config with `Mod4+Shift+C` after editing.
+- Check log for config warnings.
+
+#### Config change not applied
+- Config is loaded at startup. After editing, press `Mod4+Shift+C` to reload.
+- Check logs for `config /path:LINE: ...` warnings.
+- Invalid/unknown values are ignored; defaults remain.
+
+#### Compositor warning: "DRI3 missing..."
+Expected on Xephyr/systems without DRI3. AllinWM comp falls back to `xcb_get_image` upload (slower).
+
+### Capture diagnostics for a bug report
+
+Include:
+1. What you expected / what happened.
+2. How you launched it (Xephyr/startx/display manager) and command used.
+3. Distro + X11/DE details:
+   ```sh
+   uname -a
+   echo "$XDG_SESSION_TYPE $DESKTOP_SESSION"
+   ```
+4. Relevant log lines (copy from terminal/session log).
+5. Config (if any): `~/.config/allinwm/config`
+6. Build info: `git rev-parse --short HEAD` and whether `zig build test` passes.
+
+Report bugs with the info above in the project issue tracker (see repository page).
+
+### Restore defaults
+
+```sh
+./scripts/restore-default-config.sh
+```
+
+Or remove `~/.config/allinwm/config` manually. Then reload (`Mod4+Shift+C`) or restart.
+
+### Exit / restart
+
+- `Mod4+Shift+Q` — quit wm.
+- In Xephyr test, `Ctrl+C` in the script terminal stops the test.
+- In a display manager session, log out to return to session chooser.
+
+## Known limitations (current)
+
+### Platform
+- X11 only (no Wayland).
+- No official distro packages; source build required.
+- Real-session behavior depends on X11/DE setup; Xephyr is the safest test.
+
+### Window manager
+- No configurable keybinds.
+- No keyboard window move/resize/rearrange.
+- No keybind to move window to another workspace.
+- 4 fixed workspaces (no create/rename/count config).
+- Basic focus model; no full focus-policy configuration.
+- No window rules.
+- Frame/titlebar is minimal (no title text/font rendering).
+- Config supports `terminal=` only.
+
+### Compositor
+- No user config for animation/blur/shadow/corner tuning.
+- DRI3 texture import path is preferred; without DRI3 falls back to `xcb_get_image` upload (slower).
+- Blur is a simple whole-scene blur path (not per-region masked).
+- Visual output may vary by GPU/driver; runtime verification is needed.
+
+### Configuration / UX
+- No GUI settings app.
+- Config reload is manual (`Mod4+Shift+C`); no file-watch auto reload.
+- No desktop notifications for config errors (errors go to logs).

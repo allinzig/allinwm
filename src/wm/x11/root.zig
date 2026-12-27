@@ -26,6 +26,8 @@ const XK_1: c.xcb_keysym_t = 0x0031;
 const XK_2: c.xcb_keysym_t = 0x0032;
 const XK_3: c.xcb_keysym_t = 0x0033;
 const XK_4: c.xcb_keysym_t = 0x0034;
+const XK_F1: c.xcb_keysym_t = 0xffbe;
+const XK_c: c.xcb_keysym_t = 0x0063;
 
 pub const Error = error{
     ConnectFailed,
@@ -136,6 +138,8 @@ fn grabKeys(conn: *c.xcb_connection_t, root: c.xcb_window_t) void {
     grabKeySym(conn, root, syms, XK_q, c.XCB_MOD_MASK_4 | c.XCB_MOD_MASK_SHIFT);
     grabKeySym(conn, root, syms, XK_m, c.XCB_MOD_MASK_4);
     grabKeySym(conn, root, syms, XK_Tab, c.XCB_MOD_MASK_4);
+    grabKeySym(conn, root, syms, XK_F1, c.XCB_MOD_MASK_4);
+    grabKeySym(conn, root, syms, XK_c, c.XCB_MOD_MASK_4 | c.XCB_MOD_MASK_SHIFT);
     grabKeySym(conn, root, syms, XK_1, c.XCB_MOD_MASK_4);
     grabKeySym(conn, root, syms, XK_2, c.XCB_MOD_MASK_4);
     grabKeySym(conn, root, syms, XK_3, c.XCB_MOD_MASK_4);
@@ -1161,6 +1165,16 @@ fn handleButtonPress(
     }
 }
 
+fn printShortcuts() void {
+    std.log.info("keybinds: Mod4+Return terminal | Mod4+Q close | Mod4+M minimize | Mod4+Tab cycle | Mod4+1..4 workspace | Mod4+Shift+Q quit | Mod4+F1 shortcuts | Mod4+Shift+C reload config", .{});
+}
+
+fn reloadConfig() void {
+    g_config = .{};
+    loadConfig();
+    std.log.info("config reloaded (terminal={s})", .{g_config.terminalCmd()});
+}
+
 fn handleKeyPress(
     conn: *c.xcb_connection_t,
     screen: *c.xcb_screen_t,
@@ -1183,6 +1197,14 @@ fn handleKeyPress(
 
     if (keysym == XK_Return and !shift) {
         spawnTerminal();
+        return false;
+    }
+    if (keysym == XK_F1) {
+        printShortcuts();
+        return false;
+    }
+    if (keysym == XK_c and shift) {
+        reloadConfig();
         return false;
     }
     if (keysym == XK_q and shift) {
@@ -1230,7 +1252,10 @@ fn handleKeyPress(
 
 fn loadConfigFile(path: []const u8) void {
     var path_z: [512]u8 = undefined;
-    if (path.len >= path_z.len) return;
+    if (path.len >= path_z.len) {
+        std.log.warn("config path too long: {s}", .{path});
+        return;
+    }
     @memcpy(path_z[0..path.len], path);
     path_z[path.len] = 0;
     const f = c.fopen(@ptrCast(path_z[0..path.len :0].ptr), "r") orelse return;
@@ -1238,15 +1263,23 @@ fn loadConfigFile(path: []const u8) void {
     var buf: [1024]u8 = undefined;
     const n = c.fread(&buf, 1, buf.len, f);
     if (n <= 0) return;
+    var line_no: usize = 0;
     var it = std.mem.splitScalar(u8, buf[0..n], '\n');
     while (it.next()) |line| {
+        line_no += 1;
         const l = std.mem.trim(u8, line, " \t\r");
         if (l.len == 0 or l[0] == '#') continue;
         if (std.mem.startsWith(u8, l, "terminal=")) {
             const val = l["terminal=".len..];
+            if (val.len == 0) {
+                std.log.warn("config {s}:{d}: terminal is empty, using default", .{ path, line_no });
+                continue;
+            }
             const len = @min(val.len, g_config.terminal.len);
             @memcpy(g_config.terminal[0..len], val[0..len]);
             g_config.terminal_len = len;
+        } else {
+            std.log.warn("config {s}:{d}: unknown key (supported: terminal=): {s}", .{ path, line_no, l });
         }
     }
 }

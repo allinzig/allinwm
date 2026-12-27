@@ -24,15 +24,6 @@ fn runComp(ctx: *args.Context) !u8 {
     return 0;
 }
 
-const wm_cmd = args.Command{
-    .name = "wm",
-    .about = "Run the X11 window manager",
-    .flags = &.{
-        .{ .name = "replace", .kind = .bool, .about = "Replace existing WM on WM_S0" },
-    },
-    .run = runWm,
-};
-
 const comp_cmd = args.Command{
     .name = "comp",
     .about = "Run the X11 compositor",
@@ -44,8 +35,12 @@ const comp_cmd = args.Command{
 
 const root = args.Command{
     .name = "allinwm",
-    .about = "AllinWM - X11 window manager & compositor",
-    .commands = &.{ &wm_cmd, &comp_cmd },
+    .about = "AllinWM - X11 window manager & compositor (default: wm)",
+    .flags = &.{
+        .{ .name = "replace", .kind = .bool, .about = "Replace existing WM on WM_S0" },
+    },
+    .commands = &.{&comp_cmd},
+    .run = runWm,
 };
 
 pub fn main(init: std.process.Init) !void {
@@ -62,7 +57,7 @@ pub fn main(init: std.process.Init) !void {
             help = true;
             continue;
         }
-        if (cmd == null and (std.mem.eql(u8, s, "wm") or std.mem.eql(u8, s, "comp"))) cmd = s;
+        if (cmd == null and std.mem.eql(u8, s, "comp")) cmd = s;
         if (n < buf.len) {
             buf[n] = s;
             n += 1;
