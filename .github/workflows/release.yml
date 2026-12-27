@@ -12,9 +12,18 @@ jobs:
   release:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
+      - name: Checkout
+        env:
+          REPO: ${{ github.repository }}
+          REF: ${{ github.ref }}
+          TOKEN: ${{ github.token }}
+        run: |
+          set -euxo pipefail
+          git init
+          git config extensions.objectformat sha256
+          git remote add origin "https://x-access-token:${TOKEN}@github.com/${REPO}.git"
+          git -c protocol.version=2 fetch --depth=1 origin "$REF"
+          git checkout --detach FETCH_HEAD
 
       - uses: mlugg/setup-zig@v2
         with:
