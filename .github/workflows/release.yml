@@ -1,0 +1,44 @@
+name: release
+
+on:
+  push:
+    tags:
+      - "v[0-9]+.[0-9]+.[0-9]+"
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: 0.16.0
+
+      - name: Install deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libxcb1-dev libxcb-keysyms1-dev libxcb-randr0-dev \
+            libxcb-composite0-dev libxcb-damage0-dev libxcb-xfixes0-dev \
+            libxcb-render0-dev libxcb-shape0-dev libxcb-dri3-dev libxcb-present-dev \
+            libxkbcommon-dev libxkbcommon-x11-dev \
+            libegl1-mesa-dev libgles2-mesa-dev libgbm-dev libdrm-dev
+
+      - name: Build
+        run: zig build -Doptimize=ReleaseSafe
+
+      - name: Package
+        run: |
+          mkdir -p dist
+          cp zig-out/bin/allinwm README.md dist/
+          tar -C dist -czf "allinwm-${GITHUB_REF_NAME}-linux-x86_64.tar.gz" allinwm README.md
+
+      - name: Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: allinwm-${{ github.ref_name }}-linux-x86_64.tar.gz
+          generate_release_notes: true

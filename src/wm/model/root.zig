@@ -19,6 +19,7 @@ pub const StateFlags = struct {
     fullscreen: bool = false,
     hidden: bool = false,
     above: bool = false,
+    urgent: bool = false,
     ignore_unmap: bool = false,
 };
 

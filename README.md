@@ -7,6 +7,14 @@ Modular X11 window manager & compositor (single binary).
 
 Run them as **separate processes**. You can use either one without the other.
 
+## Start here
+
+1. Install deps for your distro (below) and run `./scripts/preflight.sh`.
+2. Try safely in Xephyr: `./scripts/try-xephyr.sh` (or `zig build run -- --replace` on a test display).
+3. Use `Mod4+Return` terminal, `Mod4+Tab` cycle, `Mod4+1..N` workspaces, `Mod4+F1` shortcuts, `Mod4+Shift+Q` quit.
+4. Optional config: `./scripts/config-init.sh` then edit `~/.config/allinwm/config`.
+5. For real session: log out and pick **AllinWM** (`session/allinwm.desktop`), or run `allinwm --replace` in an existing X11 session.
+
 ## Who it’s for
 
 Linux users on X11 who want a small, hackable WM/compositor and are comfortable building from source.
@@ -106,7 +114,7 @@ AllinWM does not manage autostart apps itself. Use your session method:
 
 - **.xinitrc:** add commands before/around `exec allinwm` (background them with `&`), e.g. `picom &` or `allinwm comp &`.
 - **Xfce/MATE/LXQt session:** use the desktop’s “Startup Applications” / autostart settings.
-- **Compositor:** start `allinwm comp --replace &` if you want the built-in compositor. Add `--no-blur`, `--no-shadow`, `--no-animations`, or `--no-unredirect` to disable effects.
+- **Compositor:** start `allinwm comp --replace &` if you want the built-in compositor. Add `--no-blur`, `--no-shadow`, `--no-animations`, `--no-round-corners`, or `--no-unredirect` to disable effects.
 
 ## Switch back
 
@@ -156,10 +164,9 @@ Mod4 = Super/Windows key.
 | `Mod4+Shift+M` | Maximize focused window | Toggle maximized state |
 | `Mod4+F` | Toggle fullscreen | Fullscreen on/off for focused window |
 | `Mod4+Tab` | Cycle windows | MRU (most-recently-used) on current desktop |
-| `Mod4+1` | Switch to workspace 1 | 4 workspaces total |
-| `Mod4+2` | Switch to workspace 2 |  |
-| `Mod4+3` | Switch to workspace 3 |  |
-| `Mod4+4` | Switch to workspace 4 |  |
+| `Mod4+Shift+Tab` | Cycle windows backward | MRU reverse on current desktop |
+| `Mod4+1..N` | Switch to workspace N | `N` = configured `desktops` (default 4, max 9) |
+| `Mod4+Shift+1..N` | Move focused window to workspace N | Moves window and follows normal focus rules |
 | `Mod4+Shift+Q` | Quit window manager | Exits `allinwm` (wm role) |
 | `Mod4+F1` | Show shortcuts in log | Prints shortcut list to wm log output |
 | `Mod4+Shift+C` | Reload config | Reloads `$XDG_CONFIG_HOME/allinwm/config` (or `~/.config/allinwm/config`) |
@@ -184,6 +191,7 @@ Mod4+M           Minimize focused window
 Mod4+Shift+M     Maximize focused window
 Mod4+F           Toggle fullscreen
 Mod4+Tab         Cycle windows (MRU)
+Mod4+Shift+Tab   Cycle windows backward (MRU)
 Mod4+1..N        Switch workspace 1..N
 Mod4+Shift+1..N  Move focused window to workspace 1..N
 Mod4+Shift+Q     Quit window manager
@@ -200,10 +208,9 @@ Press `Mod4+F1` while AllinWM is running. The shortcut list is printed to the wm
 
 ### Current shortcut limitations
 
-- No configurable keybinds yet (config supports `terminal=` and `desktops=` only).
+- No configurable keybinds yet (config supports `terminal=`, `desktops=`, `focus_color=`, `normal_color=`, `focus_follows_mouse=`).
 - No keybind for move/resize by keyboard.
-- No keybind for moving a window to another workspace.
-- Focus follows the managed focus model (click/focus handling is basic; MRU cycle available).
+- Focus follows the managed focus model (click/focus handling is basic; MRU cycle available; optional `focus_follows_mouse=`).
 
 ## Configuration
 
@@ -233,6 +240,7 @@ Missing file is OK — built-in defaults are used.
 | `focus_color` | `4a90d9` | Focused frame color (hex RGB). | `focus_color=#4a90d9` |
 | `normal_color` | `2d2d2d` | Unfocused frame color (hex RGB). | `normal_color=#2d2d2d` |
 | `focus_follows_mouse` | `false` | Focus window on mouse enter (`true/false`). | `focus_follows_mouse=true` |
+| `border_width` | `0` | Window/frame border width in pixels (0-32). | `border_width=2` |
 
 ### Defaults (when omitted)
 
@@ -307,7 +315,7 @@ Or generate one interactively:
 
 On startup, config problems are reported in the wm log with location:
 
-- unknown key: `config /path/config:LINE: unknown key (supported: terminal=, desktops=, focus_color=, normal_color=, focus_follows_mouse=): ...`
+- unknown key: `config /path/config:LINE: unknown key (supported: terminal=, desktops=, focus_color=, normal_color=, focus_follows_mouse=, border_width=): ...`
 - empty terminal value: `config /path/config:LINE: terminal is empty, using default`
 
 Startup continues with defaults for invalid/missing values.
@@ -315,15 +323,17 @@ Startup continues with defaults for invalid/missing values.
 ## Common tasks
 
 ### Move focus between windows
-- Use `Mod4+Tab` to cycle windows (MRU, current desktop).
+- Use `Mod4+Tab` / `Mod4+Shift+Tab` to cycle windows (MRU, current desktop).
 - Clicking a window also focuses it (basic focus handling).
+- Optional: set `focus_follows_mouse=true` in config.
 
 ### Move windows between workspaces
-- Not implemented as a keybind yet. Workaround: use desktop/workspace tools that set `_NET_WM_DESKTOP` (EWMH-aware).
+- `Mod4+Shift+1..N` moves the focused window to workspace N.
+- You can also use EWMH-aware tools that set `_NET_WM_DESKTOP`.
 
 ### Resize and rearrange windows
 - Drag the titlebar to move.
-- Use titlebar maximize button to toggle maximize.
+- Titlebar buttons / `Mod4+Shift+M` toggle maximize; `Mod4+F` toggles fullscreen.
 - Keyboard resize/rearrange is not implemented yet.
 
 ### Open applications and terminals
@@ -331,9 +341,9 @@ Startup continues with defaults for invalid/missing values.
 - Launch other apps from that terminal (e.g. `firefox &`).
 
 ### Workspaces
-- 4 workspaces by default.
-- Switch with `Mod4+1..4`.
-- Creation/naming/count configuration is not implemented yet.
+- 4 workspaces by default; set `desktops=` (1-9) in config.
+- Switch with `Mod4+1..N`, move windows with `Mod4+Shift+1..N`.
+- Workspace naming is not implemented yet.
 
 ### Monitors / multi-display
 - RandR monitors are detected at startup and screen-change events.
@@ -341,8 +351,8 @@ Startup continues with defaults for invalid/missing values.
 - Manual monitor layout controls are not implemented yet.
 
 ### Animations / blur (compositor)
-- The compositor (`allinwm comp`) includes animations and blur/shadow/corner effects.
-- Runtime tuning/config toggles are not exposed as user config yet.
+- The compositor (`allinwm comp`) includes animations, blur, shadows, and rounded corners.
+- Disable effects with `--no-animations`, `--no-blur`, `--no-shadow`, `--no-round-corners`, or `--no-unredirect`.
 - `_ALLINWM_*` X11 properties exist as optional hints (advanced/integration use).
 
 ## Quick first-launch walkthrough
@@ -350,7 +360,7 @@ Startup continues with defaults for invalid/missing values.
 1. Run `./scripts/preflight.sh` and install anything missing.
 2. Run `./scripts/try-xephyr.sh`.
 3. In another terminal: `DISPLAY=:1 xterm`.
-4. Try `Mod4+Return` (terminal), `Mod4+Tab` (cycle), `Mod4+1..4` (workspaces), `Mod4+Q` (close).
+4. Try `Mod4+Return` (terminal), `Mod4+Tab` (cycle), `Mod4+1..N` (workspaces), `Mod4+Shift+1..N` (move window), `Mod4+Q` (close).
 5. Press `Ctrl+C` in the script terminal to exit the test.
 6. When ready, create `~/.config/allinwm/config` (see Configuration) and set `terminal=`.
 
@@ -440,22 +450,22 @@ Or remove `~/.config/allinwm/config` manually. Then reload (`Mod4+Shift+C`) or r
 - Real-session behavior depends on X11/DE setup; Xephyr is the safest test.
 
 ### Window manager
-- No configurable keybinds.
+- No configurable keybinds (keybinds are fixed; some behavior is configurable).
 - No keyboard window move/resize/rearrange.
-- No keybind to move window to another workspace.
-- 4 fixed workspaces (no create/rename/count config).
-- Basic focus model; no full focus-policy configuration.
+- Workspace count is configurable (1-9) but workspaces cannot be named dynamically.
+- Basic focus model; optional `focus_follows_mouse=`.
 - No window rules.
 - Frame/titlebar is minimal (no title text/font rendering).
-- Config supports `terminal=` and `desktops=` only.
+- Config supports `terminal=`, `desktops=`, `focus_color=`, `normal_color=`, `focus_follows_mouse=`, `border_width=` only.
 
 ### Compositor
-- No user config for animation/blur/shadow/corner tuning.
+- Effect toggles are CLI flags (`--no-blur`, `--no-shadow`, `--no-animations`, `--no-round-corners`, `--no-unredirect`); no runtime config file.
 - DRI3 texture import path is preferred; without DRI3 falls back to `xcb_get_image` upload (slower).
 - Blur is a simple whole-scene blur path (not per-region masked).
 - Visual output may vary by GPU/driver; runtime verification is needed.
 
 ### Configuration / UX
-- No GUI settings app.
+- No GUI settings app (menu script provides common actions).
+- Config reload applies supported values; desktop count/key grabs are startup-time.
 - Config reload is manual (`Mod4+Shift+C`); no file-watch auto reload.
 - No desktop notifications for config errors (errors go to logs).

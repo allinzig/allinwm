@@ -18,6 +18,7 @@ pub const net_wm_state_maximized_horz = "_NET_WM_STATE_MAXIMIZED_HORZ";
 pub const net_wm_state_fullscreen = "_NET_WM_STATE_FULLSCREEN";
 pub const net_wm_state_hidden = "_NET_WM_STATE_HIDDEN";
 pub const net_wm_state_above = "_NET_WM_STATE_ABOVE";
+pub const net_wm_state_demands_attention = "_NET_WM_STATE_DEMANDS_ATTENTION";
 pub const net_wm_sync_request = "_NET_WM_SYNC_REQUEST";
 pub const net_wm_sync_request_counter = "_NET_WM_SYNC_REQUEST_COUNTER";
 pub const motif_wm_hints = "_MOTIF_WM_HINTS";
@@ -35,6 +36,7 @@ pub const net_client_list = "_NET_CLIENT_LIST";
 pub const net_client_list_stacking = "_NET_CLIENT_LIST_STACKING";
 pub const net_active_window = "_NET_ACTIVE_WINDOW";
 pub const net_close_window = "_NET_CLOSE_WINDOW";
+pub const net_wm_moveresize = "_NET_WM_MOVERESIZE";
 pub const utf8_string = "UTF8_STRING";
 
 test "atom names are non-empty" {

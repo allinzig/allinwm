@@ -20,8 +20,9 @@ fn runComp(ctx: *args.Context) !u8 {
     const no_unredirect = ctx.flagBool("no-unredirect");
     const no_shadow = ctx.flagBool("no-shadow");
     const no_animations = ctx.flagBool("no-animations");
+    const no_round_corners = ctx.flagBool("no-round-corners");
     std.log.info("{s} comp {s} - {s}", .{ shared.brand.name, shared.brand.version, shared.brand.tagline });
-    comp_x11.run(replace, no_blur, no_unredirect, no_shadow, no_animations) catch |err| {
+    comp_x11.run(replace, no_blur, no_unredirect, no_shadow, no_animations, no_round_corners) catch |err| {
         std.log.err("comp exiting: {s}", .{@errorName(err)});
         return 1;
     };
@@ -37,6 +38,7 @@ const comp_cmd = args.Command{
         .{ .name = "no-unredirect", .kind = .bool, .about = "Disable fullscreen unredirect" },
         .{ .name = "no-shadow", .kind = .bool, .about = "Disable window shadows" },
         .{ .name = "no-animations", .kind = .bool, .about = "Disable window animations" },
+        .{ .name = "no-round-corners", .kind = .bool, .about = "Disable rounded corners" },
     },
     .run = runComp,
 };
