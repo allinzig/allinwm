@@ -1,0 +1,264 @@
+const std = @import("std");
+
+pub const Rect = struct {
+    x: i16 = 0,
+    y: i16 = 0,
+    w: u16 = 0,
+    h: u16 = 0,
+
+    pub fn contains(self: Rect, px: i16, py: i16) bool {
+        return px >= self.x and py >= self.y and
+            px < self.x + @as(i16, @intCast(self.w)) and
+            py < self.y + @as(i16, @intCast(self.h));
+    }
+};
+
+pub const StateFlags = struct {
+    maximized_h: bool = false,
+    maximized_v: bool = false,
+    fullscreen: bool = false,
+    hidden: bool = false,
+    above: bool = false,
+    ignore_unmap: bool = false,
+};
+
+pub const ClientList = struct {
+    // shortcut: fixed cap; upgrade to dynamic list if >256 clients is a real case.
+    items: [256]u32 = undefined, // client windows
+    frames: [256]u32 = undefined, // frame windows (0 = no frame)
+    btn_close: [256]u32 = undefined,
+    btn_min: [256]u32 = undefined,
+    btn_max: [256]u32 = undefined,
+    desktops: [256]u32 = undefined,
+    saved: [256]Rect = undefined,
+    states: [256]StateFlags = undefined,
+    len: usize = 0,
+
+    pub fn add(self: *ClientList, win: u32, frame: u32, desktop: u32) void {
+        if (self.contains(win)) return;
+        if (self.len >= self.items.len) return;
+        self.items[self.len] = win;
+        self.frames[self.len] = frame;
+        self.btn_close[self.len] = 0;
+        self.btn_min[self.len] = 0;
+        self.btn_max[self.len] = 0;
+        self.desktops[self.len] = desktop;
+        self.saved[self.len] = .{};
+        self.states[self.len] = .{};
+        self.len += 1;
+    }
+
+    pub fn remove(self: *ClientList, win: u32) void {
+        var i: usize = 0;
+        while (i < self.len) {
+            if (self.items[i] == win) {
+                self.items[i] = self.items[self.len - 1];
+                self.frames[i] = self.frames[self.len - 1];
+                self.btn_close[i] = self.btn_close[self.len - 1];
+                self.btn_min[i] = self.btn_min[self.len - 1];
+                self.btn_max[i] = self.btn_max[self.len - 1];
+                self.desktops[i] = self.desktops[self.len - 1];
+                self.saved[i] = self.saved[self.len - 1];
+                self.states[i] = self.states[self.len - 1];
+                self.len -= 1;
+                return;
+            }
+            i += 1;
+        }
+    }
+
+    pub fn contains(self: *const ClientList, win: u32) bool {
+        return self.indexOf(win) != null;
+    }
+
+    pub fn indexOf(self: *const ClientList, win: u32) ?usize {
+        for (self.items[0..self.len], 0..) |w, i| {
+            if (w == win) return i;
+        }
+        return null;
+    }
+
+    pub fn desktopOf(self: *const ClientList, win: u32) ?u32 {
+        const i = self.indexOf(win) orelse return null;
+        return self.desktops[i];
+    }
+
+    pub fn setDesktop(self: *ClientList, win: u32, desktop: u32) void {
+        const i = self.indexOf(win) orelse return;
+        self.desktops[i] = desktop;
+    }
+
+    pub fn state(self: *const ClientList, win: u32) ?StateFlags {
+        const i = self.indexOf(win) orelse return null;
+        return self.states[i];
+    }
+
+    pub fn setState(self: *ClientList, win: u32, s: StateFlags) void {
+        const i = self.indexOf(win) orelse return;
+        self.states[i] = s;
+    }
+
+    pub fn savedRect(self: *const ClientList, win: u32) ?Rect {
+        const i = self.indexOf(win) orelse return null;
+        return self.saved[i];
+    }
+
+    pub fn setSavedRect(self: *ClientList, win: u32, r: Rect) void {
+        const i = self.indexOf(win) orelse return;
+        self.saved[i] = r;
+    }
+
+    pub fn frameOf(self: *const ClientList, win: u32) ?u32 {
+        const i = self.indexOf(win) orelse return null;
+        return self.frames[i];
+    }
+
+    pub fn findByFrame(self: *const ClientList, frame: u32) ?u32 {
+        for (self.frames[0..self.len], 0..) |f, i| {
+            if (f == frame and f != 0) return self.items[i];
+        }
+        return null;
+    }
+
+    pub fn setButtons(self: *ClientList, win: u32, close: u32, min: u32, max: u32) void {
+        const i = self.indexOf(win) orelse return;
+        self.btn_close[i] = close;
+        self.btn_min[i] = min;
+        self.btn_max[i] = max;
+    }
+
+    pub fn findByButton(self: *const ClientList, btn: u32) ?struct { win: u32, action: enum { close, min, max } } {
+        for (0..self.len) |i| {
+            if (self.btn_close[i] == btn and btn != 0) return .{ .win = self.items[i], .action = .close };
+            if (self.btn_min[i] == btn and btn != 0) return .{ .win = self.items[i], .action = .min };
+            if (self.btn_max[i] == btn and btn != 0) return .{ .win = self.items[i], .action = .max };
+        }
+        return null;
+    }
+
+    pub fn mruBump(self: *ClientList, win: u32) void {
+        const i = self.indexOf(win) orelse return;
+        const w = self.items[i];
+        const f = self.frames[i];
+        const bc = self.btn_close[i];
+        const bm = self.btn_min[i];
+        const bx = self.btn_max[i];
+        const d = self.desktops[i];
+        const s = self.saved[i];
+        const st = self.states[i];
+        var j: usize = i;
+        while (j + 1 < self.len) : (j += 1) {
+            self.items[j] = self.items[j + 1];
+            self.frames[j] = self.frames[j + 1];
+            self.btn_close[j] = self.btn_close[j + 1];
+            self.btn_min[j] = self.btn_min[j + 1];
+            self.btn_max[j] = self.btn_max[j + 1];
+            self.desktops[j] = self.desktops[j + 1];
+            self.saved[j] = self.saved[j + 1];
+            self.states[j] = self.states[j + 1];
+        }
+        self.items[self.len - 1] = w;
+        self.frames[self.len - 1] = f;
+        self.btn_close[self.len - 1] = bc;
+        self.btn_min[self.len - 1] = bm;
+        self.btn_max[self.len - 1] = bx;
+        self.desktops[self.len - 1] = d;
+        self.saved[self.len - 1] = s;
+        self.states[self.len - 1] = st;
+    }
+
+    pub fn mruNext(self: *const ClientList, focused: u32, current_desktop: u32) ?u32 {
+        if (self.len == 0) return null;
+        // MRU is end of list. Find focused, then walk backward for next on same desktop.
+        const idx = self.indexOf(focused) orelse return self.mruTop(current_desktop);
+        var i: usize = idx;
+        while (i > 0) {
+            i -= 1;
+            const d = self.desktops[i];
+            if (d == current_desktop or d == 0xFFFFFFFF) return self.items[i];
+        }
+        // wrap
+        i = self.len;
+        while (i > idx + 1) {
+            i -= 1;
+            const d = self.desktops[i];
+            if (d == current_desktop or d == 0xFFFFFFFF) return self.items[i];
+        }
+        return null;
+    }
+
+    pub fn mruTop(self: *const ClientList, current_desktop: u32) ?u32 {
+        var i: usize = self.len;
+        while (i > 0) {
+            i -= 1;
+            const d = self.desktops[i];
+            if (d == current_desktop or d == 0xFFFFFFFF) return self.items[i];
+        }
+        return null;
+    }
+};
+
+pub const MonitorList = struct {
+    // shortcut: fixed cap; upgrade when >8 monitors is real.
+    items: [8]Rect = undefined,
+    len: usize = 0,
+
+    pub fn set(self: *MonitorList, monitors: []const Rect) void {
+        self.len = @min(monitors.len, self.items.len);
+        for (monitors[0..self.len], 0..) |m, i| self.items[i] = m;
+    }
+
+    pub fn primary(self: *const MonitorList) ?Rect {
+        if (self.len == 0) return null;
+        return self.items[0];
+    }
+};
+
+test "Rect.contains" {
+    const r: Rect = .{ .x = 10, .y = 20, .w = 100, .h = 50 };
+    try std.testing.expect(r.contains(10, 20));
+    try std.testing.expect(r.contains(109, 69));
+    try std.testing.expect(!r.contains(9, 20));
+    try std.testing.expect(!r.contains(110, 20));
+}
+
+test "ClientList add/remove/contains" {
+    var c: ClientList = .{};
+    c.add(10, 100, 0);
+    c.add(20, 200, 1);
+    c.add(10, 100, 0); // dup
+    try std.testing.expect(c.len == 2);
+    try std.testing.expect(c.contains(10));
+    try std.testing.expectEqual(@as(?u32, 1), c.desktopOf(20));
+    c.setDesktop(20, 2);
+    try std.testing.expectEqual(@as(?u32, 2), c.desktopOf(20));
+    c.setSavedRect(20, .{ .x = 1, .y = 2, .w = 3, .h = 4 });
+    try std.testing.expectEqual(@as(?Rect, .{ .x = 1, .y = 2, .w = 3, .h = 4 }), c.savedRect(20));
+    c.remove(10);
+    try std.testing.expect(!c.contains(10));
+    try std.testing.expect(c.contains(20));
+}
+
+test "MonitorList stores rects" {
+    var m: MonitorList = .{};
+    m.set(&.{
+        .{ .x = 0, .y = 0, .w = 1920, .h = 1080 },
+        .{ .x = 1920, .y = 0, .w = 1280, .h = 1024 },
+    });
+    try std.testing.expectEqual(@as(usize, 2), m.len);
+    try std.testing.expectEqual(@as(i16, 1920), m.items[1].x);
+    try std.testing.expect(m.primary() != null);
+}
+
+test "MRU bump and next" {
+    var c: ClientList = .{};
+    c.add(1, 10, 0);
+    c.add(2, 20, 0);
+    c.add(3, 30, 0);
+    c.mruBump(2); // order becomes 1,3,2
+    try std.testing.expectEqual(@as(?u32, 2), c.mruTop(0));
+    try std.testing.expectEqual(@as(?u32, 3), c.mruNext(2, 0));
+    try std.testing.expectEqual(@as(?u32, 1), c.mruNext(3, 0));
+    try std.testing.expectEqual(@as(?u32, 2), c.mruNext(1, 0)); // wrap
+}
+

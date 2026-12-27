@@ -1,0 +1,4 @@
+#!/bin/sh
+# Example ~/.xinitrc for standalone AllinWM (X11)
+export XDG_SESSION_TYPE=x11
+exec allinwm

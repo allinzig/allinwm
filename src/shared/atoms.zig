@@ -1,0 +1,44 @@
+// X11 atom name strings shared by wm/comp. Constants only (no XCB state).
+
+pub const wm_protocols = "WM_PROTOCOLS";
+pub const wm_delete_window = "WM_DELETE_WINDOW";
+pub const wm_take_focus = "WM_TAKE_FOCUS";
+pub const net_supported = "_NET_SUPPORTED";
+pub const net_wm_name = "_NET_WM_NAME";
+pub const net_supporting_wm_check = "_NET_SUPPORTING_WM_CHECK";
+pub const net_wm_window_type = "_NET_WM_WINDOW_TYPE";
+pub const net_wm_window_type_dock = "_NET_WM_WINDOW_TYPE_DOCK";
+pub const net_wm_window_type_desktop = "_NET_WM_WINDOW_TYPE_DESKTOP";
+pub const net_wm_window_type_notification = "_NET_WM_WINDOW_TYPE_NOTIFICATION";
+pub const net_wm_window_type_splash = "_NET_WM_WINDOW_TYPE_SPLASH";
+pub const net_wm_window_type_dialog = "_NET_WM_WINDOW_TYPE_DIALOG";
+pub const net_wm_state = "_NET_WM_STATE";
+pub const net_wm_state_maximized_vert = "_NET_WM_STATE_MAXIMIZED_VERT";
+pub const net_wm_state_maximized_horz = "_NET_WM_STATE_MAXIMIZED_HORZ";
+pub const net_wm_state_fullscreen = "_NET_WM_STATE_FULLSCREEN";
+pub const net_wm_state_hidden = "_NET_WM_STATE_HIDDEN";
+pub const net_wm_state_above = "_NET_WM_STATE_ABOVE";
+pub const net_wm_sync_request = "_NET_WM_SYNC_REQUEST";
+pub const net_wm_sync_request_counter = "_NET_WM_SYNC_REQUEST_COUNTER";
+pub const motif_wm_hints = "_MOTIF_WM_HINTS";
+pub const gtk_frame_extents = "_GTK_FRAME_EXTENTS";
+pub const allinwm_corner_radius = "_ALLINWM_CORNER_RADIUS";
+pub const allinwm_blur = "_ALLINWM_BLUR";
+pub const allinwm_anim_target = "_ALLINWM_ANIM_TARGET";
+pub const net_wm_strut = "_NET_WM_STRUT";
+pub const net_wm_strut_partial = "_NET_WM_STRUT_PARTIAL";
+pub const net_workarea = "_NET_WORKAREA";
+pub const net_number_of_desktops = "_NET_NUMBER_OF_DESKTOPS";
+pub const net_current_desktop = "_NET_CURRENT_DESKTOP";
+pub const net_wm_desktop = "_NET_WM_DESKTOP";
+pub const net_client_list = "_NET_CLIENT_LIST";
+pub const net_client_list_stacking = "_NET_CLIENT_LIST_STACKING";
+pub const net_active_window = "_NET_ACTIVE_WINDOW";
+pub const net_close_window = "_NET_CLOSE_WINDOW";
+pub const utf8_string = "UTF8_STRING";
+
+test "atom names are non-empty" {
+    const std = @import("std");
+    try std.testing.expect(wm_protocols.len > 0);
+    try std.testing.expect(net_supported[0] == '_');
+}

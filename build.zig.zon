@@ -1,0 +1,17 @@
+.{
+    .name = .allinwm,
+    .version = "0.0.0",
+    .dependencies = .{
+        .args = .{
+            .url = "https://github.com/climux/args/archive/c326464aabc20b0df69a718a8254acf35ca459b22c7e044d5b54971567869d5c.tar.gz",
+            .hash = "args-0.0.1-EJm8GfiBAADeK6Z7iHIMhAifxFQhL6JZCICZDm29hw7K",
+        },
+    },
+    .fingerprint = 0xc4436135ae0259cf, // Changing this has security and trust implications.
+    .minimum_zig_version = "0.16.0",
+    .paths = .{
+        "build.zig",
+        "build.zig.zon",
+        "src",
+    },
+}
