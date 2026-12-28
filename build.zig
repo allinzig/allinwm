@@ -38,6 +38,7 @@ pub fn build(b: *std.Build) void {
     wm_x11.linkSystemLibrary("xcb", .{});
     wm_x11.linkSystemLibrary("xcb-keysyms", .{});
     wm_x11.linkSystemLibrary("xcb-randr", .{});
+    wm_x11.linkSystemLibrary("xcb-xinput", .{});
     wm_x11.linkSystemLibrary("xkbcommon", .{});
     wm_x11.linkSystemLibrary("xkbcommon-x11", .{});
 
@@ -94,6 +95,7 @@ pub fn build(b: *std.Build) void {
     main_mod.linkSystemLibrary("xcb", .{});
     main_mod.linkSystemLibrary("xcb-keysyms", .{});
     main_mod.linkSystemLibrary("xcb-randr", .{});
+    main_mod.linkSystemLibrary("xcb-xinput", .{});
     main_mod.linkSystemLibrary("xkbcommon", .{});
     main_mod.linkSystemLibrary("xkbcommon-x11", .{});
     main_mod.linkSystemLibrary("xcb-composite", .{});
@@ -119,7 +121,7 @@ pub fn build(b: *std.Build) void {
     link.addFileArg(obj.getEmittedBin());
     link.addArgs(&.{
         "-lxcb",              "-lxcb-keysyms", "-lxcb-randr",
-        "-lxkbcommon",        "-lxkbcommon-x11",
+        "-lxcb-xinput",       "-lxkbcommon", "-lxkbcommon-x11",
         "-lxcb-composite",    "-lxcb-damage",
         "-lxcb-xfixes",       "-lxcb-render",
         "-lxcb-shape",        "-lxcb-dri3",

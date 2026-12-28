@@ -8,6 +8,7 @@ const c = @cImport({
     @cInclude("xcb/xcb.h");
     @cInclude("xcb/xcb_keysyms.h");
     @cInclude("xcb/randr.h");
+    @cInclude("xcb/xinput.h");
     @cInclude("xkbcommon/xkbcommon.h");
     @cInclude("xkbcommon/xkbcommon-x11.h");
     @cInclude("stdlib.h");
@@ -18,6 +19,7 @@ const c = @cImport({
 });
 
 extern var xcb_randr_id: c.xcb_extension_t;
+extern var xcb_input_id: c.xcb_extension_t;
 
 const XK_Return: c.xcb_keysym_t = 0xff0d;
 const XK_Tab: c.xcb_keysym_t = 0xff09;
@@ -192,6 +194,139 @@ fn grabKeySym(
     }
 }
 
+const RawKeyState = struct {
+    active: bool = false,
+    major_opcode: u8 = 0,
+    mod4: bool = false,
+    shift: bool = false,
+    mod4_count: u8 = 0,
+    shift_count: u8 = 0,
+    mod4_codes: [16]u8 = [_]u8{0} ** 16,
+    shift_codes: [16]u8 = [_]u8{0} ** 16,
+
+    fn isMod4(self: *const RawKeyState, keycode: u8) bool {
+        for (self.mod4_codes[0..@as(usize, self.mod4_count)]) |kc| {
+            if (kc == keycode) return true;
+        }
+        return false;
+    }
+
+    fn isShift(self: *const RawKeyState, keycode: u8) bool {
+        for (self.shift_codes[0..@as(usize, self.shift_count)]) |kc| {
+            if (kc == keycode) return true;
+        }
+        return false;
+    }
+};
+
+fn setupRawKeys(conn: *c.xcb_connection_t, root: c.xcb_window_t) RawKeyState {
+    var raw = RawKeyState{};
+    const ext = c.xcb_get_extension_data(conn, &xcb_input_id);
+    if (ext == null or ext.*.present == 0) return raw;
+
+    const ver_cookie = c.xcb_input_xi_query_version(conn, 2, 2);
+    const ver = c.xcb_input_xi_query_version_reply(conn, ver_cookie, null);
+    if (ver == null) return raw;
+    defer std.c.free(ver);
+    if (ver.*.major_version < 2) return raw;
+
+    const em = extern struct {
+        header: c.xcb_input_event_mask_t,
+        mask: u32,
+    }{
+        .header = .{
+            .deviceid = c.XCB_INPUT_DEVICE_ALL_MASTER,
+            .mask_len = 1,
+        },
+        .mask = @intCast(c.XCB_INPUT_XI_EVENT_MASK_RAW_KEY_PRESS | c.XCB_INPUT_XI_EVENT_MASK_RAW_KEY_RELEASE),
+    };
+    const sel_cookie = c.xcb_input_xi_select_events_checked(conn, root, 1, @ptrCast(&em));
+    if (c.xcb_request_check(conn, sel_cookie)) |err| {
+        std.c.free(err);
+        return raw;
+    }
+
+    const mm_cookie = c.xcb_get_modifier_mapping(conn);
+    const mm = c.xcb_get_modifier_mapping_reply(conn, mm_cookie, null);
+    if (mm == null) return raw;
+    defer std.c.free(mm);
+    const per: usize = mm.*.keycodes_per_modifier;
+    if (per == 0) return raw;
+    const keycodes = c.xcb_get_modifier_mapping_keycodes(mm);
+    for (0..per) |i| {
+        const shift_kc = keycodes[i];
+        if (shift_kc != 0 and raw.shift_count < raw.shift_codes.len) {
+            raw.shift_codes[@as(usize, raw.shift_count)] = shift_kc;
+            raw.shift_count += 1;
+        }
+        const mod4_kc = keycodes[6 * per + i];
+        if (mod4_kc != 0 and raw.mod4_count < raw.mod4_codes.len) {
+            raw.mod4_codes[@as(usize, raw.mod4_count)] = mod4_kc;
+            raw.mod4_count += 1;
+        }
+    }
+    if (raw.mod4_count == 0) return raw;
+
+    const km_cookie = c.xcb_query_keymap(conn);
+    const km = c.xcb_query_keymap_reply(conn, km_cookie, null);
+    if (km == null) return raw;
+    defer std.c.free(km);
+    const keys = km.*.keys;
+    for (raw.mod4_codes[0..@as(usize, raw.mod4_count)]) |kc| {
+        const byte = keys[@as(usize, kc / 8)];
+        if ((byte & (@as(u8, 1) << @intCast(kc % 8))) != 0) raw.mod4 = true;
+    }
+    for (raw.shift_codes[0..@as(usize, raw.shift_count)]) |kc| {
+        const byte = keys[@as(usize, kc / 8)];
+        if ((byte & (@as(u8, 1) << @intCast(kc % 8))) != 0) raw.shift = true;
+    }
+
+    raw.major_opcode = ext.*.major_opcode;
+    raw.active = true;
+    return raw;
+}
+
+fn handleRawKeyEvent(
+    conn: *c.xcb_connection_t,
+    screen: *c.xcb_screen_t,
+    clients: *model.ClientList,
+    monitors: *const model.MonitorList,
+    focused: *c.xcb_window_t,
+    current_desktop: *u32,
+    desktop_count: u32,
+    raw: *RawKeyState,
+    keycode: u32,
+    press: bool,
+) bool {
+    if (keycode > 255) return false;
+    const kc: u8 = @intCast(keycode);
+    if (raw.isMod4(kc)) {
+        raw.mod4 = press;
+        return false;
+    }
+    if (raw.isShift(kc)) {
+        raw.shift = press;
+        return false;
+    }
+    if (!press) return false;
+    var state: u16 = 0;
+    if (raw.mod4) state |= c.XCB_MOD_MASK_4;
+    if (raw.shift) state |= c.XCB_MOD_MASK_SHIFT;
+    return handleKeyAction(conn, screen, clients, monitors, focused, current_desktop, desktop_count, kc, state);
+}
+
+fn getCardinalProperty(conn: *c.xcb_connection_t, win: c.xcb_window_t, prop: c.xcb_atom_t) ?u32 {
+    const cookie = c.xcb_get_property(conn, 0, win, prop, c.XCB_ATOM_CARDINAL, 0, 1);
+    const reply = c.xcb_get_property_reply(conn, cookie, null);
+    if (reply == null) return null;
+    defer std.c.free(reply);
+    if (reply.*.type != c.XCB_ATOM_CARDINAL) return null;
+    const len = c.xcb_get_property_value_length(reply);
+    if (len < @sizeOf(u32)) return null;
+    const ptr: *align(1) const u32 = @ptrCast(c.xcb_get_property_value(reply));
+    return ptr.*;
+}
+
 fn internAtom(conn: *c.xcb_connection_t, name: [:0]const u8) ?c.xcb_atom_t {
     const cookie = c.xcb_intern_atom(conn, 0, @intCast(name.len), name.ptr);
     const reply = c.xcb_intern_atom_reply(conn, cookie, null);
@@ -327,7 +462,10 @@ fn setupEwmh(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t) void {
     _ = c.xcb_change_property(conn, c.XCB_PROP_MODE_REPLACE, screen.root, net_workarea, c.XCB_ATOM_CARDINAL, 32, wa.len, &wa);
 
     const desktops: u32 = g_config.desktops;
-    const current: u32 = 0;
+    var current: u32 = 0;
+    if (getCardinalProperty(conn, screen.root, net_cur_desktop)) |d| {
+        if (d < desktops) current = d;
+    }
     _ = c.xcb_change_property(conn, c.XCB_PROP_MODE_REPLACE, screen.root, net_num_desktops, c.XCB_ATOM_CARDINAL, 32, 1, &desktops);
     _ = c.xcb_change_property(conn, c.XCB_PROP_MODE_REPLACE, screen.root, net_cur_desktop, c.XCB_ATOM_CARDINAL, 32, 1, &current);
 
@@ -357,6 +495,20 @@ fn eventLoop(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, screen_num: c_i
     var focused: c.xcb_window_t = 0;
     var current_desktop: u32 = 0;
     const desktop_count: u32 = g_config.desktops;
+    if (internAtom(conn, shared.atoms.net_current_desktop)) |atom| {
+        if (getCardinalProperty(conn, root, atom)) |d| {
+            if (d < desktop_count) current_desktop = d;
+        }
+    }
+    var raw_keys = setupRawKeys(conn, root);
+    const adopted_focus = adoptExistingWindows(conn, screen, &clients, current_desktop);
+    if (adopted_focus != 0) {
+        focused = adopted_focus;
+        publishActiveWindow(conn, root, focused);
+    }
+    publishClientList(conn, root, &clients);
+    updateWorkArea(conn, screen, &clients, monitors);
+    _ = c.xcb_flush(conn);
     var drag_win: c.xcb_window_t = 0;
     var drag_frame: c.xcb_window_t = 0;
     var drag_start_rx: i16 = 0;
@@ -402,6 +554,7 @@ fn eventLoop(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, screen_num: c_i
             },
             c.XCB_UNMAP_NOTIFY => {
                 const e: *c.xcb_unmap_notify_event_t = @ptrCast(@alignCast(ev));
+                if (e.event != root) continue;
                 if (clients.state(e.window)) |st| {
                     if (st.ignore_unmap) {
                         var ns = st;
@@ -410,7 +563,16 @@ fn eventLoop(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, screen_num: c_i
                         continue;
                     }
                 }
-                if (e.event != root) continue;
+                if (clients.findByFrame(e.window)) |cw| {
+                    if (clients.state(cw)) |st| {
+                        if (st.ignore_unmap) {
+                            var ns = st;
+                            ns.ignore_unmap = false;
+                            clients.setState(cw, ns);
+                        }
+                    }
+                    continue;
+                }
                 const was_managed = clients.contains(e.window);
                 focused = unmanageWindow(conn, &clients, e.window, focused, root, current_desktop, false);
                 if (was_managed) {
@@ -419,9 +581,18 @@ fn eventLoop(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, screen_num: c_i
                     updateWorkArea(conn, screen, &clients, monitors);
                 }
             },
+            c.XCB_GE_GENERIC => {
+                if (!raw_keys.active) continue;
+                const ge: *c.xcb_ge_generic_event_t = @ptrCast(@alignCast(ev));
+                if (ge.extension != raw_keys.major_opcode) continue;
+                if (ge.event_type != c.XCB_INPUT_RAW_KEY_PRESS and ge.event_type != c.XCB_INPUT_RAW_KEY_RELEASE) continue;
+                const re: *c.xcb_input_raw_key_press_event_t = @ptrCast(@alignCast(ev));
+                if (handleRawKeyEvent(conn, screen, &clients, monitors, &focused, &current_desktop, desktop_count, &raw_keys, re.detail, ge.event_type == c.XCB_INPUT_RAW_KEY_PRESS)) return;
+            },
             c.XCB_KEY_PRESS => {
+                if (raw_keys.active) continue;
                 const e: *c.xcb_key_press_event_t = @ptrCast(@alignCast(ev));
-                if (handleKeyPress(conn, screen, &clients, monitors, &focused, &current_desktop, desktop_count, e)) return;
+                if (handleKeyAction(conn, screen, &clients, monitors, &focused, &current_desktop, desktop_count, e.detail, e.state)) return;
             },
             c.XCB_CLIENT_MESSAGE => {
                 const e: *c.xcb_client_message_event_t = @ptrCast(@alignCast(ev));
@@ -1274,6 +1445,42 @@ fn setWindowDesktop(conn: *c.xcb_connection_t, win: c.xcb_window_t, desktop: u32
     _ = c.xcb_change_property(conn, c.XCB_PROP_MODE_REPLACE, win, net_wm_desktop, c.XCB_ATOM_CARDINAL, 32, 1, &desktop);
 }
 
+fn adoptExistingWindows(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, clients: *model.ClientList, current_desktop: u32) c.xcb_window_t {
+    const cookie = c.xcb_query_tree(conn, screen.root);
+    const tree = c.xcb_query_tree_reply(conn, cookie, null) orelse return 0;
+    defer std.c.free(tree);
+    const children = c.xcb_query_tree_children(tree);
+    const raw_len = c.xcb_query_tree_children_length(tree);
+    const n: usize = if (raw_len > 0) @intCast(raw_len) else 0;
+    const net_wm_desktop = internAtom(conn, shared.atoms.net_wm_desktop);
+    var last_focused: c.xcb_window_t = 0;
+    for (0..n) |i| {
+        const win = children[i];
+        if (clients.contains(win)) continue;
+        const attrs_cookie = c.xcb_get_window_attributes(conn, win);
+        const attrs = c.xcb_get_window_attributes_reply(conn, attrs_cookie, null) orelse continue;
+        defer std.c.free(attrs);
+        if (attrs.*.override_redirect != 0) continue;
+        if (attrs.*.map_state != c.XCB_MAP_STATE_VIEWABLE) continue;
+        const old_desktop: ?u32 = if (net_wm_desktop) |atom| getCardinalProperty(conn, win, atom) else null;
+        const new_focused = manageWindow(conn, clients, win, screen, current_desktop);
+        if (new_focused != 0) last_focused = new_focused;
+        if (old_desktop) |d| {
+            if (d == current_desktop or d == 0xFFFFFFFF) {
+                if (clients.contains(win)) {
+                    if (clients.desktopOf(win)) |assigned| {
+                        if (assigned != 0xFFFFFFFF or d == 0xFFFFFFFF) {
+                            clients.setDesktop(win, d);
+                            setWindowDesktop(conn, win, d);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    return last_focused;
+}
+
 fn publishClientList(conn: *c.xcb_connection_t, root: c.xcb_window_t, clients: *const model.ClientList) void {
     const net_client_list = internAtom(conn, shared.atoms.net_client_list) orelse return;
     const net_client_list_stacking = internAtom(conn, shared.atoms.net_client_list_stacking) orelse return;
@@ -1583,7 +1790,7 @@ fn reloadConfig() void {
     std.log.info("config reloaded (terminal={s}, desktops={d}; desktop count applies on restart)", .{ g_config.terminalCmd(), g_config.desktops });
 }
 
-fn handleKeyPress(
+fn handleKeyAction(
     conn: *c.xcb_connection_t,
     screen: *c.xcb_screen_t,
     clients: *model.ClientList,
@@ -1591,16 +1798,17 @@ fn handleKeyPress(
     focused: *c.xcb_window_t,
     current_desktop: *u32,
     desktop_count: u32,
-    e: *c.xcb_key_press_event_t,
+    keycode: c.xcb_keycode_t,
+    state: u16,
 ) bool {
     // shortcut: match by raw keycode via keysyms lookup each press; cheap enough and keeps grab logic simple.
     const syms = c.xcb_key_symbols_alloc(conn);
     if (syms == null) return false;
     defer c.xcb_key_symbols_free(syms);
-    const keysym = c.xcb_key_symbols_get_keysym(syms, e.detail, 0);
+    const keysym = c.xcb_key_symbols_get_keysym(syms, keycode, 0);
 
-    const mod4 = (e.state & c.XCB_MOD_MASK_4) != 0;
-    const shift = (e.state & c.XCB_MOD_MASK_SHIFT) != 0;
+    const mod4 = (state & c.XCB_MOD_MASK_4) != 0;
+    const shift = (state & c.XCB_MOD_MASK_SHIFT) != 0;
     if (!mod4) return false;
 
     if (keysym == XK_Return and !shift) {

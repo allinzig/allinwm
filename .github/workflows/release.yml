@@ -39,7 +39,7 @@ jobs:
             libegl1-mesa-dev libgles2-mesa-dev libgbm-dev libdrm-dev
 
       - name: Build
-        run: zig build -Doptimize=ReleaseSafe
+        run: zig build -Doptimize=ReleaseSafe -Dcpu=baseline
 
       - name: Package
         run: |
