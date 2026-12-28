@@ -32,7 +32,7 @@ check_cmd gcc "linker workaround used by build.zig"
 check_cmd pkg-config "library checks"
 
 echo "-- x11/compositor libs (dev) --"
-for lib in xcb xcb-keysyms xcb-randr xcb-composite xcb-damage xcb-xfixes xcb-render xcb-shape xcb-dri3 xcb-present xkbcommon xkbcommon-x11 egl glesv2 gbm libdrm; do
+for lib in xcb xcb-keysyms xcb-randr xcb-xinput xcb-composite xcb-damage xcb-xfixes xcb-render xcb-shape xcb-dri3 xcb-present xkbcommon xkbcommon-x11 egl glesv2 gbm libdrm; do
   check_lib "$lib" "install dev package for $lib"
 done
 

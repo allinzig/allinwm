@@ -71,7 +71,7 @@ Automated nested-Xephyr regression suites (`tests/xephyr/run.sh`) are the verifi
 
 You need:
 - the toolchain pinned by `build.zig.zon` (build tool) + `gcc` + `pkg-config`
-- X11 development libraries (xcb, keysyms, randr, composite, damage, xfixes, render, shape, dri3, present, xkbcommon)
+- X11 development libraries (xcb, keysyms, randr, xinput, composite, damage, xfixes, render, shape, dri3, present, xkbcommon)
 - EGL/GLES2/GBM/DRM development libraries (for the compositor)
 - optional: `Xephyr` for a safe test window, `xterm` for the default terminal shortcut
 
@@ -84,7 +84,7 @@ sudo pacman -S --needed zig gcc pkgconf libxcb xcb-util-keysyms libxkbcommon mes
 
 **Debian / Ubuntu**
 ```sh
-sudo apt install gcc pkg-config libxcb1-dev libxcb-keysyms1-dev libxcb-randr0-dev \
+sudo apt install gcc pkg-config libxcb1-dev libxcb-keysyms1-dev libxcb-randr0-dev libxcb-xinput-dev \
   libxcb-composite0-dev libxcb-damage0-dev libxcb-xfixes0-dev libxcb-render0-dev \
   libxcb-shape0-dev libxcb-dri3-dev libxcb-present-dev libxkbcommon-dev libxkbcommon-x11-dev \
   libegl1-mesa-dev libgles2-mesa-dev libgbm-dev libdrm-dev xserver-xephyr xterm
