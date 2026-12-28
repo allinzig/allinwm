@@ -152,4 +152,39 @@ sleep 0.5
 check_eq "W3 close button client gone" "$(tree_line "$W3")" ""
 check_eq "W3 close button frame gone" "$(tree_line "$F3")" ""
 
+# Mod4 + left-drag moves a framed client from client content; plain clicks still focus and replay.
+start_client LIFE_D1 100 100
+D1=$LAST_WIN
+start_client LIFE_D2 500 100
+D2=$LAST_WIN
+sleep 0.5
+FD1=$(frame_of "$D1")
+FD2=$(frame_of "$D2")
+check_eq "D1 initial frame" "$(geom_of "$FD1")" "300x180+100+100"
+check_eq "D2 initial frame" "$(geom_of "$FD2")" "300x180+500+100"
+check_eq "D2 initial active" "$(active_window)" "$D2"
+
+xdotool mousemove --sync 150 200 click 1
+sleep 0.4
+check_eq "D1 click active" "$(active_window)" "$D1"
+check_eq "D1 click frame unchanged" "$(geom_of "$FD1")" "300x180+100+100"
+check_contains "D1 click press replayed" "$(cat "$BASE/LIFE_D1.log")" "press event="
+
+xdotool keydown Super_L
+xdotool mousemove --sync 550 200
+xdotool mousedown 1
+xdotool mousemove 610 240
+xdotool mouseup 1
+xdotool keyup Super_L
+sleep 0.5
+check_eq "D2 Mod4 drag frame moved" "$(geom_of "$FD2")" "300x180+560+140"
+check_eq "D2 Mod4 drag client moved" "$(geom_at "$D2")" "560,160,300,160"
+check_eq "D2 Mod4 drag active" "$(active_window)" "$D2"
+check_not_contains "D2 Mod4 drag press not replayed" "$(cat "$BASE/LIFE_D2.log")" "press event="
+
+xdotool mousemove --sync 150 200 click 1
+sleep 0.4
+check_eq "D1 click after drag active" "$(active_window)" "$D1"
+check_eq "D1 click after drag frame unchanged" "$(geom_of "$FD1")" "300x180+100+100"
+
 common_finish

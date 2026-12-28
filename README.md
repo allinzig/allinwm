@@ -204,11 +204,12 @@ Mod4 = Super/Windows key.
 | `Mod4+F1` | Show shortcuts in log | Prints shortcut list to wm log output |
 | `Mod4+Shift+C` | Reload config | Reloads `$XDG_CONFIG_HOME/allinwm/config` (or `~/.config/allinwm/config`) |
 
-### Mouse (frame)
+### Mouse
 
 | Action | Result |
 |---|---|
 | Drag titlebar | Move window |
+| `Mod4` + drag client area | Move window |
 | Click red button (right) | Close |
 | Click yellow button (middle) | Minimize |
 | Click green button (left area of buttons) | Maximize toggle |
@@ -231,7 +232,7 @@ Mod4+Shift+Q     Quit window manager
 Mod4+F1          Show shortcuts in log
 Mod4+Shift+C     Reload config
 
-Mouse: drag titlebar = move
+Mouse: drag titlebar (or Mod4 + drag anywhere) = move
        titlebar buttons = minimize / maximize / close
 ```
 
@@ -365,7 +366,7 @@ Startup continues with defaults for invalid/missing values.
 - You can also use EWMH-aware tools that set `_NET_WM_DESKTOP`.
 
 ### Resize and rearrange windows
-- Drag the titlebar to move.
+- Drag the titlebar, or hold `Mod4` and drag anywhere in a window, to move.
 - Titlebar buttons / `Mod4+Shift+M` toggle maximize; `Mod4+F` toggles fullscreen.
 - Keyboard resize/rearrange is not implemented yet.
 

@@ -2316,6 +2316,37 @@ fn positionButtons(conn: *c.xcb_connection_t, clients: *const model.ClientList, 
     }
 }
 
+fn startFrameDrag(
+    conn: *c.xcb_connection_t,
+    screen: *c.xcb_screen_t,
+    clients: *const model.ClientList,
+    win: c.xcb_window_t,
+    root_x: i16,
+    root_y: i16,
+    drag_win: *c.xcb_window_t,
+    drag_frame: *c.xcb_window_t,
+    drag_start_rx: *i16,
+    drag_start_ry: *i16,
+    drag_start_x: *i16,
+    drag_start_y: *i16,
+) bool {
+    const frame = clients.frameOf(win) orelse return false;
+    if (frame == 0) return false;
+    const geom_cookie = c.xcb_get_geometry(conn, frame);
+    const geom = c.xcb_get_geometry_reply(conn, geom_cookie, null);
+    if (geom == null) return false;
+    defer std.c.free(geom);
+    drag_win.* = win;
+    drag_frame.* = frame;
+    drag_start_rx.* = root_x;
+    drag_start_ry.* = root_y;
+    drag_start_x.* = geom.*.x;
+    drag_start_y.* = geom.*.y;
+    _ = c.xcb_grab_pointer(conn, 0, screen.root, c.XCB_EVENT_MASK_BUTTON_RELEASE | c.XCB_EVENT_MASK_POINTER_MOTION, c.XCB_GRAB_MODE_ASYNC, c.XCB_GRAB_MODE_ASYNC, c.XCB_NONE, c.XCB_NONE, c.XCB_CURRENT_TIME);
+    _ = c.xcb_flush(conn);
+    return true;
+}
+
 fn handleButtonPress(
     conn: *c.xcb_connection_t,
     screen: *c.xcb_screen_t,
@@ -2353,26 +2384,13 @@ fn handleButtonPress(
 
         // only start drag on left button
         if (e.detail == 1) {
-            const frame = clients.frameOf(win) orelse return;
-            if (frame == 0) return;
-            const geom_cookie = c.xcb_get_geometry(conn, frame);
-            const geom = c.xcb_get_geometry_reply(conn, geom_cookie, null);
-            if (geom == null) return;
-            defer std.c.free(geom);
-            drag_win.* = win;
-            drag_frame.* = frame;
-            drag_start_rx.* = e.root_x;
-            drag_start_ry.* = e.root_y;
-            drag_start_x.* = geom.*.x;
-            drag_start_y.* = geom.*.y;
-            _ = c.xcb_grab_pointer(conn, 0, screen.root, c.XCB_EVENT_MASK_BUTTON_RELEASE | c.XCB_EVENT_MASK_POINTER_MOTION, c.XCB_GRAB_MODE_ASYNC, c.XCB_GRAB_MODE_ASYNC, c.XCB_NONE, c.XCB_NONE, c.XCB_CURRENT_TIME);
-            _ = c.xcb_flush(conn);
+            _ = startFrameDrag(conn, screen, clients, win, e.root_x, e.root_y, drag_win, drag_frame, drag_start_rx, drag_start_ry, drag_start_x, drag_start_y);
         }
         return;
     }
 
     // Click inside a managed client (captured by its passive button grab): focus normal buttons,
-    // ignore wheel buttons (4-7) for focus, then always replay and unfreeze the grab.
+    // ignore wheel buttons (4-7) for focus, or move the frame on Mod4+left drag; otherwise replay.
     if (clients.contains(target) and (e.detail < 4 or e.detail > 7)) {
         raiseWindow(conn, clients, target);
         const focus_target = focusWindow(conn, clients, current_desktop, focused.*, target);
@@ -2380,6 +2398,9 @@ fn handleButtonPress(
         publishClientList(conn, screen.root, clients);
         if (focus_target != 0) clients.mruBump(focus_target);
         focused.* = focus_target;
+        if (e.detail == 1 and (e.state & c.XCB_MOD_MASK_4) != 0) {
+            if (startFrameDrag(conn, screen, clients, target, e.root_x, e.root_y, drag_win, drag_frame, drag_start_rx, drag_start_ry, drag_start_x, drag_start_y)) return;
+        }
     }
     _ = c.xcb_allow_events(conn, c.XCB_ALLOW_REPLAY_POINTER, e.time);
     _ = c.xcb_flush(conn);
