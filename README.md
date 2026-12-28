@@ -7,6 +7,23 @@ Modular X11 window manager & compositor (single binary).
 
 Run them as **separate processes**. You can use either one without the other.
 
+## Quick install (prebuilt Linux x86_64 release)
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/allinzig/allinwm/master/install.sh | sh
+```
+
+Installs the latest `allinwm` binary to `~/.local/bin` (make sure it is on your `PATH`).
+Runtime X11/EGL libraries are still required (see prerequisites below).
+
+```sh
+# Install a specific release tag
+curl -fsSL https://raw.githubusercontent.com/allinzig/allinwm/master/install.sh | sh -s -- v0.0.5
+
+# Install to a custom directory
+curl -fsSL https://raw.githubusercontent.com/allinzig/allinwm/master/install.sh | ALLINWM_INSTALL_DIR="$HOME/bin" sh
+```
+
 ## Start here
 
 1. Install deps for your distro (below) and run `./scripts/preflight.sh`.
@@ -32,7 +49,7 @@ X11 only (no Wayland).
 
 - **Targeted:** X11 sessions with Xfce4, MATE, or LXQt panels; also standalone X11.
 - **Compositor fallback:** uses DRI3+EGL when available; falls back to `xcb_get_image` upload when DRI3 is missing (slower, e.g. Xephyr).
-- **Distros:** no official packages yet. Builds from source on Linux distributions that provide the X11/EGL dev libraries below (Arch, Debian/Ubuntu, Fedora tested by package names).
+- **Distros:** no official packages yet. Use the prebuilt Linux x86_64 release or build from source on Linux distributions that provide the X11/EGL dev libraries below (Arch, Debian/Ubuntu, Fedora tested by package names).
 
 ## Prerequisites (plain language)
 
@@ -446,7 +463,7 @@ Or remove `~/.config/allinwm/config` manually. Then reload (`Mod4+Shift+C`) or r
 
 ### Platform
 - X11 only (no Wayland).
-- No official distro packages; source build required.
+- No official distro packages; use the prebuilt Linux x86_64 release or build from source.
 - Real-session behavior depends on X11/DE setup; Xephyr is the safest test.
 
 ### Window manager
