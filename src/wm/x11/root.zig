@@ -876,11 +876,10 @@ fn handleClientMessage(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, clien
         var desired = clients.state(win) orelse model.StateFlags{};
         desired.hidden = false;
         applyWmState(conn, screen, clients, monitors, win, desired, true);
-        const stack_target = if (clients.frameOf(win)) |f| (if (f != 0) f else win) else win;
-        const stack = [_]u32{c.XCB_STACK_MODE_ABOVE};
-        _ = c.xcb_configure_window(conn, stack_target, c.XCB_CONFIG_WINDOW_STACK_MODE, &stack);
+        raiseWindow(conn, clients, win);
         focusWindow(conn, clients, focused.*, win);
         publishActiveWindow(conn, screen.root, win);
+        publishClientList(conn, screen.root, clients);
         clients.mruBump(win);
         _ = c.xcb_flush(conn);
         focused.* = win;
@@ -1278,9 +1277,13 @@ fn switchDesktop(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, clients: *m
     if (internAtom(conn, shared.atoms.net_current_desktop)) |net_cur| {
         _ = c.xcb_change_property(conn, c.XCB_PROP_MODE_REPLACE, screen.root, net_cur, c.XCB_ATOM_CARDINAL, 32, 1, &target);
     }
-    if (next_focus != 0) clients.mruBump(next_focus);
+    if (next_focus != 0) {
+        clients.mruBump(next_focus);
+        raiseWindow(conn, clients, next_focus);
+    }
     focusWindow(conn, clients, prev, next_focus);
     publishActiveWindow(conn, screen.root, next_focus);
+    if (next_focus != 0) publishClientList(conn, screen.root, clients);
     _ = c.xcb_flush(conn);
     std.log.info("switched to desktop {d}", .{target});
     return next_focus;
@@ -1590,6 +1593,7 @@ fn unmanageWindow(conn: *c.xcb_connection_t, clients: *model.ClientList, win: c.
     var next: c.xcb_window_t = focused;
     if (focused == win) {
         next = clients.mruTopOnDesktop(current_desktop) orelse 0;
+        if (next != 0) raiseWindow(conn, clients, next);
         focusWindow(conn, clients, focused, next);
     } else {
         _ = c.xcb_flush(conn);
@@ -1654,6 +1658,12 @@ fn setFrameColor(conn: *c.xcb_connection_t, clients: *const model.ClientList, wi
     _ = c.xcb_change_window_attributes(conn, win, c.XCB_CW_BORDER_PIXEL, &v);
 }
 
+fn raiseWindow(conn: *c.xcb_connection_t, clients: *const model.ClientList, win: c.xcb_window_t) void {
+    const target = if (clients.frameOf(win)) |f| (if (f != 0) f else win) else win;
+    const stack = [_]u32{c.XCB_STACK_MODE_ABOVE};
+    _ = c.xcb_configure_window(conn, target, c.XCB_CONFIG_WINDOW_STACK_MODE, &stack);
+}
+
 fn focusWindow(conn: *c.xcb_connection_t, clients: *const model.ClientList, prev: c.xcb_window_t, win: c.xcb_window_t) void {
     if (prev != 0 and prev != win and clients.contains(prev)) setFrameColor(conn, clients, prev, g_config.normal_color);
     if (win == 0 or win == c.XCB_NONE or !clients.contains(win)) {
@@ -1689,8 +1699,10 @@ fn toggleMinimize(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, clients: *
     st.hidden = !st.hidden;
     applyWmState(conn, screen, clients, monitors, win, st, true);
     if (!st.hidden) {
+        raiseWindow(conn, clients, win);
         focusWindow(conn, clients, 0, win);
         publishActiveWindow(conn, screen.root, win);
+        publishClientList(conn, screen.root, clients);
         clients.mruBump(win);
     }
 }
@@ -1760,8 +1772,10 @@ fn handleButtonPress(
 
     // Frame/titlebar drag
     if (clients.findByFrame(target)) |win| {
+        raiseWindow(conn, clients, win);
         focusWindow(conn, clients, focused.*, win);
         publishActiveWindow(conn, screen.root, win);
+        publishClientList(conn, screen.root, clients);
         clients.mruBump(win);
         focused.* = win;
 
@@ -1788,8 +1802,10 @@ fn handleButtonPress(
     // Click inside a managed client (captured by its passive button grab): focus normal buttons,
     // ignore wheel buttons (4-7) for focus, then always replay and unfreeze the grab.
     if (clients.contains(target) and (e.detail < 4 or e.detail > 7)) {
+        raiseWindow(conn, clients, target);
         focusWindow(conn, clients, focused.*, target);
         publishActiveWindow(conn, screen.root, target);
+        publishClientList(conn, screen.root, clients);
         clients.mruBump(target);
         focused.* = target;
     }
@@ -1871,8 +1887,10 @@ fn handleKeyAction(
     }
     if (keysym == XK_Tab and !shift) {
         if (clients.mruNext(focused.*, current_desktop.*)) |next| {
+            raiseWindow(conn, clients, next);
             focusWindow(conn, clients, focused.*, next);
             publishActiveWindow(conn, screen.root, next);
+            publishClientList(conn, screen.root, clients);
             clients.mruBump(next);
             focused.* = next;
         }
@@ -1880,8 +1898,10 @@ fn handleKeyAction(
     }
     if (keysym == XK_Tab and shift) {
         if (clients.mruPrev(focused.*, current_desktop.*)) |next| {
+            raiseWindow(conn, clients, next);
             focusWindow(conn, clients, focused.*, next);
             publishActiveWindow(conn, screen.root, next);
+            publishClientList(conn, screen.root, clients);
             clients.mruBump(next);
             focused.* = next;
         }
@@ -1926,8 +1946,10 @@ fn handleKeyAction(
                                 break;
                             }
                         }
+                        if (focused.* != 0) raiseWindow(conn, clients, focused.*);
                         focusWindow(conn, clients, win, focused.*);
                         publishActiveWindow(conn, screen.root, focused.*);
+                        publishClientList(conn, screen.root, clients);
                         _ = c.xcb_flush(conn);
                     }
                 }
