@@ -7,9 +7,12 @@ pub const Rect = struct {
     h: u16 = 0,
 
     pub fn contains(self: Rect, px: i16, py: i16) bool {
-        return px >= self.x and py >= self.y and
-            px < self.x + @as(i16, @intCast(self.w)) and
-            py < self.y + @as(i16, @intCast(self.h));
+        const x0: i32 = self.x;
+        const y0: i32 = self.y;
+        const x1: i32 = x0 + @as(i32, self.w);
+        const y1: i32 = y0 + @as(i32, self.h);
+        return @as(i32, px) >= x0 and @as(i32, py) >= y0 and
+            @as(i32, px) < x1 and @as(i32, py) < y1;
     }
 };
 
@@ -35,9 +38,9 @@ pub const ClientList = struct {
     states: [256]StateFlags = undefined,
     len: usize = 0,
 
-    pub fn add(self: *ClientList, win: u32, frame: u32, desktop: u32) void {
-        if (self.contains(win)) return;
-        if (self.len >= self.items.len) return;
+    pub fn add(self: *ClientList, win: u32, frame: u32, desktop: u32) bool {
+        if (self.contains(win)) return false;
+        if (self.len >= self.items.len) return false;
         self.items[self.len] = win;
         self.frames[self.len] = frame;
         self.btn_close[self.len] = 0;
@@ -47,6 +50,7 @@ pub const ClientList = struct {
         self.saved[self.len] = .{};
         self.states[self.len] = .{};
         self.len += 1;
+        return true;
     }
 
     pub fn remove(self: *ClientList, win: u32) void {
@@ -176,14 +180,14 @@ pub const ClientList = struct {
         while (i > 0) {
             i -= 1;
             const d = self.desktops[i];
-            if (d == current_desktop or d == 0xFFFFFFFF) return self.items[i];
+            if ((d == current_desktop or d == 0xFFFFFFFF) and !self.states[i].hidden) return self.items[i];
         }
         // wrap
         i = self.len;
         while (i > idx + 1) {
             i -= 1;
             const d = self.desktops[i];
-            if (d == current_desktop or d == 0xFFFFFFFF) return self.items[i];
+            if ((d == current_desktop or d == 0xFFFFFFFF) and !self.states[i].hidden) return self.items[i];
         }
         return null;
     }
@@ -194,12 +198,12 @@ pub const ClientList = struct {
         var i: usize = idx + 1;
         while (i < self.len) : (i += 1) {
             const d = self.desktops[i];
-            if (d == current_desktop or d == 0xFFFFFFFF) return self.items[i];
+            if ((d == current_desktop or d == 0xFFFFFFFF) and !self.states[i].hidden) return self.items[i];
         }
         i = 0;
         while (i < idx) : (i += 1) {
             const d = self.desktops[i];
-            if (d == current_desktop or d == 0xFFFFFFFF) return self.items[i];
+            if ((d == current_desktop or d == 0xFFFFFFFF) and !self.states[i].hidden) return self.items[i];
         }
         return null;
     }
@@ -209,7 +213,17 @@ pub const ClientList = struct {
         while (i > 0) {
             i -= 1;
             const d = self.desktops[i];
-            if (d == current_desktop or d == 0xFFFFFFFF) return self.items[i];
+            if ((d == current_desktop or d == 0xFFFFFFFF) and !self.states[i].hidden) return self.items[i];
+        }
+        return null;
+    }
+
+    pub fn mruTopOnDesktop(self: *const ClientList, desktop: u32) ?u32 {
+        var i: usize = self.len;
+        while (i > 0) {
+            i -= 1;
+            const d = self.desktops[i];
+            if ((d == desktop or d == 0xFFFFFFFF) and !self.states[i].hidden) return self.items[i];
         }
         return null;
     }
@@ -219,15 +233,21 @@ pub const MonitorList = struct {
     // shortcut: fixed cap; upgrade when >8 monitors is real.
     items: [8]Rect = undefined,
     len: usize = 0,
+    primary_index: usize = 0,
 
     pub fn set(self: *MonitorList, monitors: []const Rect) void {
         self.len = @min(monitors.len, self.items.len);
         for (monitors[0..self.len], 0..) |m, i| self.items[i] = m;
+        if (self.primary_index >= self.len) self.primary_index = 0;
+    }
+
+    pub fn setPrimary(self: *MonitorList, index: usize) void {
+        self.primary_index = if (self.len == 0) 0 else @min(index, self.len - 1);
     }
 
     pub fn primary(self: *const MonitorList) ?Rect {
         if (self.len == 0) return null;
-        return self.items[0];
+        return self.items[@min(self.primary_index, self.len - 1)];
     }
 };
 
@@ -241,9 +261,9 @@ test "Rect.contains" {
 
 test "ClientList add/remove/contains" {
     var c: ClientList = .{};
-    c.add(10, 100, 0);
-    c.add(20, 200, 1);
-    c.add(10, 100, 0); // dup
+    try std.testing.expect(c.add(10, 100, 0));
+    try std.testing.expect(c.add(20, 200, 1));
+    try std.testing.expect(!c.add(10, 100, 0)); // dup
     try std.testing.expect(c.len == 2);
     try std.testing.expect(c.contains(10));
     try std.testing.expectEqual(@as(?u32, 1), c.desktopOf(20));
@@ -269,9 +289,9 @@ test "MonitorList stores rects" {
 
 test "MRU bump and next" {
     var c: ClientList = .{};
-    c.add(1, 10, 0);
-    c.add(2, 20, 0);
-    c.add(3, 30, 0);
+    _ = c.add(1, 10, 0);
+    _ = c.add(2, 20, 0);
+    _ = c.add(3, 30, 0);
     c.mruBump(2); // order becomes 1,3,2
     try std.testing.expectEqual(@as(?u32, 2), c.mruTop(0));
     try std.testing.expectEqual(@as(?u32, 3), c.mruNext(2, 0));
@@ -281,12 +301,23 @@ test "MRU bump and next" {
 
 test "MRU prev wraps" {
     var c: ClientList = .{};
-    c.add(1, 10, 0);
-    c.add(2, 20, 0);
-    c.add(3, 30, 0);
+    _ = c.add(1, 10, 0);
+    _ = c.add(2, 20, 0);
+    _ = c.add(3, 30, 0);
     c.mruBump(2); // order becomes 1,3,2
     try std.testing.expectEqual(@as(?u32, 1), c.mruPrev(2, 0));
     try std.testing.expectEqual(@as(?u32, 3), c.mruPrev(1, 0));
     try std.testing.expectEqual(@as(?u32, 2), c.mruPrev(3, 0)); // wrap
+}
+
+test "MRU skips hidden windows" {
+    var c: ClientList = .{};
+    _ = c.add(1, 10, 0);
+    _ = c.add(2, 20, 0);
+    _ = c.add(3, 30, 0);
+    var st = c.state(3) orelse unreachable;
+    st.hidden = true;
+    c.setState(3, st);
+    try std.testing.expectEqual(@as(?u32, 2), c.mruTop(0));
 }
 

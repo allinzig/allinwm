@@ -34,15 +34,21 @@ pub fn strutFromValues(vals: []align(1) const u32) Strut {
 }
 
 pub fn workArea(screen: model.Rect, strut: Strut) model.Rect {
-    const left: u16 = @intCast(@min(strut.left, screen.w));
-    const right: u16 = @intCast(@min(strut.right, screen.w -| left));
-    const top: u16 = @intCast(@min(strut.top, screen.h));
-    const bottom: u16 = @intCast(@min(strut.bottom, screen.h -| top));
+    const sw: i32 = screen.w;
+    const sh: i32 = screen.h;
+    const left: i32 = @intCast(@min(strut.left, @as(u32, screen.w)));
+    const right: i32 = @intCast(@min(strut.right, @as(u32, @max(0, sw - left))));
+    const top: i32 = @intCast(@min(strut.top, @as(u32, screen.h)));
+    const bottom: i32 = @intCast(@min(strut.bottom, @as(u32, @max(0, sh - top))));
+    const w: i32 = @max(0, sw - left - right);
+    const h: i32 = @max(0, sh - top - bottom);
+    const x: i32 = std.math.clamp(@as(i32, screen.x) + left, std.math.minInt(i16), std.math.maxInt(i16));
+    const y: i32 = std.math.clamp(@as(i32, screen.y) + top, std.math.minInt(i16), std.math.maxInt(i16));
     return .{
-        .x = screen.x + @as(i16, @intCast(left)),
-        .y = screen.y + @as(i16, @intCast(top)),
-        .w = screen.w -| left -| right,
-        .h = screen.h -| top -| bottom,
+        .x = @intCast(x),
+        .y = @intCast(y),
+        .w = @intCast(@min(w, std.math.maxInt(u16))),
+        .h = @intCast(@min(h, std.math.maxInt(u16))),
     };
 }
 
@@ -70,6 +76,12 @@ pub fn applySizeHints(h: SizeHints, w: i32, ht: i32) struct { w: u16, h: u16 } {
     if (nh < h.min_h) nh = h.min_h;
     if (h.inc_w > 1) nw = h.base_w + @divTrunc(nw - h.base_w, h.inc_w) * h.inc_w;
     if (h.inc_h > 1) nh = h.base_h + @divTrunc(nh - h.base_h, h.inc_h) * h.inc_h;
+    if (nw < h.min_w) nw = h.min_w;
+    if (nh < h.min_h) nh = h.min_h;
+    if (h.has_max) {
+        if (h.max_w > 0 and nw > h.max_w) nw = @max(h.min_w, h.max_w);
+        if (h.max_h > 0 and nh > h.max_h) nh = @max(h.min_h, h.max_h);
+    }
     if (nw < 1) nw = 1;
     if (nh < 1) nh = 1;
     const max_u16: i32 = @intCast(std.math.maxInt(u16));
@@ -132,4 +144,11 @@ test "applySizeHints respects resize increments" {
     const r = applySizeHints(h, 800, 600);
     try std.testing.expectEqual(@as(u16, 795), r.w);
     try std.testing.expectEqual(@as(u16, 596), r.h);
+}
+
+test "applySizeHints enforces max after rounding and per axis" {
+    const h: SizeHints = .{ .base_w = 4, .base_h = 8, .inc_w = 7, .inc_h = 14, .max_w = 100, .max_h = 0, .has_max = true };
+    const r = applySizeHints(h, 500, 500);
+    try std.testing.expectEqual(@as(u16, 95), r.w);
+    try std.testing.expectEqual(@as(u16, 498), r.h);
 }

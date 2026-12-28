@@ -52,11 +52,12 @@ pub const Stack = struct {
         return &self.items[i];
     }
 
-    pub fn add(self: *Stack, w: Win) void {
-        if (self.indexOf(w.id) != null) return;
-        if (self.len >= self.items.len) return;
+    pub fn add(self: *Stack, w: Win) bool {
+        if (self.indexOf(w.id) != null) return false;
+        if (self.len >= self.items.len) return false;
         self.items[self.len] = w;
         self.len += 1;
+        return true;
     }
 
     pub fn remove(self: *Stack, id: u32) ?Win {
@@ -122,9 +123,9 @@ pub const Stack = struct {
 
 test "Stack add/remove/move" {
     var s: Stack = .{};
-    s.add(.{ .id = 1 });
-    s.add(.{ .id = 2 });
-    s.add(.{ .id = 3 });
+    try std.testing.expect(s.add(.{ .id = 1 }));
+    try std.testing.expect(s.add(.{ .id = 2 }));
+    try std.testing.expect(s.add(.{ .id = 3 }));
     try std.testing.expectEqual(@as(usize, 3), s.len);
     s.moveToTop(1);
     try std.testing.expectEqual(@as(u32, 2), s.items[0].id);

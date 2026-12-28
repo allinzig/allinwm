@@ -300,7 +300,8 @@ fn compileShader(kind: c.GLenum, src: [*:0]const u8) ?c.GLuint {
         var log: [512]u8 = undefined;
         var len: c.GLsizei = 0;
         c.glGetShaderInfoLog(s, log.len, &len, &log);
-        std.log.err("shader compile failed: {s}", .{log[0..@intCast(@max(len, 0))]});
+        const log_len: usize = @intCast(@min(@max(len, 0), @as(c.GLsizei, @intCast(log.len))));
+        std.log.err("shader compile failed: {s}", .{log[0..log_len]});
         c.glDeleteShader(s);
         return null;
     }
@@ -628,6 +629,87 @@ fn initBlur(gl: *GlCtx, sw: c_int, sh: c_int) void {
     gl.blur_u_offset_up = c.glGetUniformLocation(gl.blur_prog_up, "u_offset");
 }
 
+fn pixmapFourcc(depth: u8, bpp: u8) ?u32 {
+    if (depth == 32 and bpp == 32) return 0x34325241; // ARGB8888 'AR24'
+    if (depth == 24 and bpp == 32) return 0x34325258; // XRGB8888 'XR24'
+    if (depth == 16 and bpp == 16) return 0x36314752; // RGB565 'RG16'
+    return null;
+}
+
+fn importPixmapTextureDri3(conn: *c.xcb_connection_t, gl: *GlCtx, pm: c.xcb_pixmap_t) ?c.GLuint {
+    if (!g_has_dri3) return null;
+    const create_image = gl.eglCreateImageKHR orelse return null;
+    const destroy_image = gl.eglDestroyImageKHR orelse return null;
+    const target_texture = gl.glEGLImageTargetTexture2DOES orelse return null;
+
+    const cookie = c.xcb_dri3_buffers_from_pixmap(conn, pm);
+    const reply = c.xcb_dri3_buffers_from_pixmap_reply(conn, cookie, null);
+    if (reply == null) return null;
+    defer c.free(reply);
+    const n: usize = @as(usize, reply.*.nfd);
+    if (n < 1) return null;
+    const fds: [*]c_int = c.xcb_dri3_buffers_from_pixmap_reply_fds(conn, reply);
+    const strides: [*]u32 = c.xcb_dri3_buffers_from_pixmap_strides(reply);
+    const offsets: [*]u32 = c.xcb_dri3_buffers_from_pixmap_offsets(reply);
+    const fd0 = fds[0];
+    var fi: usize = 1;
+    while (fi < n) : (fi += 1) _ = c.close(fds[fi]);
+
+    const width = reply.*.width;
+    const height = reply.*.height;
+    const depth = reply.*.depth;
+    const bpp = reply.*.bpp;
+    const fourcc = pixmapFourcc(depth, bpp) orelse {
+        _ = c.close(fd0);
+        return null;
+    };
+    if (width == 0 or height == 0) {
+        _ = c.close(fd0);
+        return null;
+    }
+    const min_stride: usize = @as(usize, width) * @as(usize, bpp) / 8;
+    const stride = strides[0];
+    const offset = offsets[0];
+    if (stride == 0 or @as(usize, stride) < min_stride or stride > 0x7fffffff or offset > 0x7fffffff) {
+        _ = c.close(fd0);
+        return null;
+    }
+
+    const attribs = [_]c.EGLint{
+        c.EGL_WIDTH,                     @as(c.EGLint, @intCast(width)),
+        c.EGL_HEIGHT,                    @as(c.EGLint, @intCast(height)),
+        c.EGL_LINUX_DRM_FOURCC_EXT,      @as(c.EGLint, @intCast(fourcc)),
+        c.EGL_DMA_BUF_PLANE0_FD_EXT,     @as(c.EGLint, @intCast(fd0)),
+        c.EGL_DMA_BUF_PLANE0_OFFSET_EXT, @as(c.EGLint, @intCast(offset)),
+        c.EGL_DMA_BUF_PLANE0_PITCH_EXT,  @as(c.EGLint, @intCast(stride)),
+        c.EGL_NONE,
+    };
+    const image = create_image(gl.display, c.EGL_NO_CONTEXT, c.EGL_LINUX_DMA_BUF_EXT, null, &attribs);
+    _ = c.close(fd0);
+    if (image == c.EGL_NO_IMAGE_KHR) return null;
+
+    while (c.glGetError() != c.GL_NO_ERROR) {}
+    var tex: c.GLuint = 0;
+    c.glGenTextures(1, &tex);
+    if (tex == 0) {
+        _ = destroy_image(gl.display, image);
+        return null;
+    }
+    c.glBindTexture(c.GL_TEXTURE_2D, tex);
+    c.glTexParameteri(c.GL_TEXTURE_2D, c.GL_TEXTURE_MIN_FILTER, c.GL_LINEAR);
+    c.glTexParameteri(c.GL_TEXTURE_2D, c.GL_TEXTURE_MAG_FILTER, c.GL_LINEAR);
+    c.glTexParameteri(c.GL_TEXTURE_2D, c.GL_TEXTURE_WRAP_S, c.GL_CLAMP_TO_EDGE);
+    c.glTexParameteri(c.GL_TEXTURE_2D, c.GL_TEXTURE_WRAP_T, c.GL_CLAMP_TO_EDGE);
+    target_texture(c.GL_TEXTURE_2D, image);
+    const gl_err = c.glGetError();
+    _ = destroy_image(gl.display, image);
+    if (gl_err != c.GL_NO_ERROR) {
+        c.glDeleteTextures(1, &tex);
+        return null;
+    }
+    return tex;
+}
+
 fn updateRootPixmap(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, gl: *GlCtx, atoms: Atoms) void {
     if (atoms.xrootpmap_id == 0) return;
     const cookie = c.xcb_get_property(conn, 0, screen.root, atoms.xrootpmap_id, c.XCB_ATOM_PIXMAP, 0, 1);
@@ -637,138 +719,155 @@ fn updateRootPixmap(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, gl: *GlC
     if (c.xcb_get_property_value_length(reply) < @as(c_int, @sizeOf(u32))) return;
     const p: [*]align(1) const u32 = @ptrCast(c.xcb_get_property_value(reply));
     const pm = p[0];
-    if (pm == 0 or pm == gl.root_pixmap) return;
+    if (pm == 0 or (pm == gl.root_pixmap and gl.root_tex != 0)) return;
+    const tex = importPixmapTextureNew(conn, gl, pm) orelse return;
+    glDestroyTexture(&gl.root_tex);
+    gl.root_tex = tex;
     gl.root_pixmap = pm;
-
-    if (!g_has_dri3 or gl.eglCreateImageKHR == null or gl.glEGLImageTargetTexture2DOES == null) return;
-    const bcookie = c.xcb_dri3_buffers_from_pixmap(conn, pm);
-    const breply = c.xcb_dri3_buffers_from_pixmap_reply(conn, bcookie, null);
-    if (breply == null) return;
-    defer c.free(breply);
-    const n = breply.*.nfd;
-    if (n < 1) return;
-    const fds: [*]c_int = c.xcb_dri3_buffers_from_pixmap_reply_fds(conn, breply);
-    const strides: [*]u32 = c.xcb_dri3_buffers_from_pixmap_strides(breply);
-    const offsets: [*]u32 = c.xcb_dri3_buffers_from_pixmap_offsets(breply);
-    const fd = fds[0];
-    var i: usize = 1;
-    while (i < n) : (i += 1) _ = c.close(fds[i]);
-    const width: c.EGLint = @intCast(breply.*.width);
-    const height: c.EGLint = @intCast(breply.*.height);
-    const stride: c.EGLint = @intCast(strides[0]);
-    const offset: c.EGLint = @intCast(offsets[0]);
-    const fourcc: c.EGLint = @intCast(@as(u32, 0x34325241)); // AR24
-    const attribs = [_]c.EGLint{
-        c.EGL_WIDTH,                     width,
-        c.EGL_HEIGHT,                    height,
-        c.EGL_LINUX_DRM_FOURCC_EXT,      fourcc,
-        c.EGL_DMA_BUF_PLANE0_FD_EXT,     fd,
-        c.EGL_DMA_BUF_PLANE0_OFFSET_EXT, offset,
-        c.EGL_DMA_BUF_PLANE0_PITCH_EXT,  stride,
-        c.EGL_NONE,
-    };
-    const image = gl.eglCreateImageKHR.?(gl.display, c.EGL_NO_CONTEXT, c.EGL_LINUX_DMA_BUF_EXT, null, &attribs);
-    _ = c.close(fd);
-    if (image == c.EGL_NO_IMAGE_KHR) return;
-    if (gl.root_tex != 0) c.glDeleteTextures(1, &gl.root_tex);
-    c.glGenTextures(1, &gl.root_tex);
-    c.glBindTexture(c.GL_TEXTURE_2D, gl.root_tex);
-    c.glTexParameteri(c.GL_TEXTURE_2D, c.GL_TEXTURE_MIN_FILTER, c.GL_LINEAR);
-    c.glTexParameteri(c.GL_TEXTURE_2D, c.GL_TEXTURE_MAG_FILTER, c.GL_LINEAR);
-    c.glTexParameteri(c.GL_TEXTURE_2D, c.GL_TEXTURE_WRAP_S, c.GL_CLAMP_TO_EDGE);
-    c.glTexParameteri(c.GL_TEXTURE_2D, c.GL_TEXTURE_WRAP_T, c.GL_CLAMP_TO_EDGE);
-    gl.glEGLImageTargetTexture2DOES.?(c.GL_TEXTURE_2D, image);
-    _ = gl.eglDestroyImageKHR.?(gl.display, image);
+    gl.root_damaged = false;
 }
 
-fn importPixmapTextureFallback(conn: *c.xcb_connection_t, win: *model.Win) bool {
-    const wpx: u16 = win.w + win.border_w * 2;
-    const hpx: u16 = win.h + win.border_w * 2;
-    if (wpx == 0 or hpx == 0) return false;
-    const cookie = c.xcb_get_image(conn, c.XCB_IMAGE_FORMAT_Z_PIXMAP, win.pixmap, 0, 0, wpx, hpx, 0xFFFFFFFF);
-    const reply = c.xcb_get_image_reply(conn, cookie, null);
-    if (reply == null) return false;
-    defer c.free(reply);
-    const len: usize = @intCast(c.xcb_get_image_data_length(reply));
-    const data: [*]const u8 = @ptrCast(c.xcb_get_image_data(reply));
-    if (len < @as(usize, wpx) * @as(usize, hpx) * 4) return false;
+fn importPixmapTextureFallback(conn: *c.xcb_connection_t, pm: c.xcb_pixmap_t) ?c.GLuint {
+    if (pm == 0) return null;
+    const geo_cookie = c.xcb_get_geometry(conn, pm);
+    const geo = c.xcb_get_geometry_reply(conn, geo_cookie, null);
+    if (geo == null) return null;
+    defer c.free(geo);
+    const width = geo.*.width;
+    const height = geo.*.height;
+    if (width == 0 or height == 0) return null;
+    const depth = geo.*.depth;
 
-    const buf = c.malloc(len) orelse return false;
+    const setup = c.xcb_get_setup(conn);
+    const formats = c.xcb_setup_pixmap_formats(setup);
+    const nformats = c.xcb_setup_pixmap_formats_length(setup);
+    var bpp: u8 = 0;
+    var scanline_pad: u8 = 0;
+    var fi: usize = 0;
+    while (fi < @as(usize, @intCast(@max(nformats, 0)))) : (fi += 1) {
+        if (formats[fi].depth == depth) {
+            bpp = formats[fi].bits_per_pixel;
+            scanline_pad = formats[fi].scanline_pad;
+            break;
+        }
+    }
+    if (bpp == 0 or scanline_pad == 0 or scanline_pad % 8 != 0) return null;
+    const format_ok = switch (bpp) {
+        16 => depth == 16 or depth == 15,
+        24 => depth == 24,
+        32 => depth == 24 or depth == 32,
+        else => false,
+    };
+    if (!format_ok) return null;
+    const bytes_pp: usize = switch (bpp) {
+        16 => 2,
+        24 => 3,
+        32 => 4,
+        else => unreachable,
+    };
+    const row_bits: usize = @as(usize, width) * @as(usize, bpp);
+    const pad_bits: usize = @as(usize, scanline_pad);
+    const stride: usize = @divTrunc(row_bits + pad_bits - 1, pad_bits) * @divTrunc(pad_bits, 8);
+    if (stride < @as(usize, width) * bytes_pp) return null;
+    const expected: usize = stride * @as(usize, height);
+
+    const img_cookie = c.xcb_get_image(conn, c.XCB_IMAGE_FORMAT_Z_PIXMAP, pm, 0, 0, width, height, 0xFFFFFFFF);
+    const reply = c.xcb_get_image_reply(conn, img_cookie, null);
+    if (reply == null) return null;
+    defer c.free(reply);
+    const raw_len = c.xcb_get_image_data_length(reply);
+    if (raw_len < 0) return null;
+    const len: usize = @intCast(raw_len);
+    if (len < expected) return null;
+    const data: [*]const u8 = @ptrCast(c.xcb_get_image_data(reply));
+
+    const out_len: usize = @as(usize, width) * @as(usize, height) * 4;
+    const buf = c.malloc(out_len) orelse return null;
     defer c.free(buf);
     const dst: [*]u8 = @ptrCast(buf);
-    @memcpy(dst[0..len], data[0..len]);
-    var i: usize = 0;
-    while (i + 3 < len) : (i += 4) {
-        const b = dst[i];
-        dst[i] = dst[i + 2];
-        dst[i + 2] = b;
-        if (!win.argb) dst[i + 3] = 255;
-    }
-
-    c.glGenTextures(1, &win.tex);
-    c.glBindTexture(c.GL_TEXTURE_2D, win.tex);
-    c.glTexParameteri(c.GL_TEXTURE_2D, c.GL_TEXTURE_MIN_FILTER, c.GL_LINEAR);
-    c.glTexParameteri(c.GL_TEXTURE_2D, c.GL_TEXTURE_MAG_FILTER, c.GL_LINEAR);
-    c.glTexParameteri(c.GL_TEXTURE_2D, c.GL_TEXTURE_WRAP_S, c.GL_CLAMP_TO_EDGE);
-    c.glTexParameteri(c.GL_TEXTURE_2D, c.GL_TEXTURE_WRAP_T, c.GL_CLAMP_TO_EDGE);
-    c.glTexImage2D(c.GL_TEXTURE_2D, 0, c.GL_RGBA, wpx, hpx, 0, c.GL_RGBA, c.GL_UNSIGNED_BYTE, dst);
-    return true;
-}
-
-fn importPixmapTexture(conn: *c.xcb_connection_t, gl: *GlCtx, win: *model.Win) bool {
-    glDestroyTexture(&win.tex);
-    if (win.pixmap == 0) return false;
-    if (g_has_dri3 and gl.eglCreateImageKHR != null and gl.glEGLImageTargetTexture2DOES != null) {
-        const cookie = c.xcb_dri3_buffers_from_pixmap(conn, win.pixmap);
-        const reply = c.xcb_dri3_buffers_from_pixmap_reply(conn, cookie, null);
-        if (reply != null) {
-            defer c.free(reply);
-            const n = reply.*.nfd;
-            if (n >= 1) {
-                const fds: [*]c_int = c.xcb_dri3_buffers_from_pixmap_reply_fds(conn, reply);
-                const strides: [*]u32 = c.xcb_dri3_buffers_from_pixmap_strides(reply);
-                const offsets: [*]u32 = c.xcb_dri3_buffers_from_pixmap_offsets(reply);
-                const fd = fds[0];
-                var i: usize = 1;
-                while (i < n) : (i += 1) _ = c.close(fds[i]);
-
-                const width: c.EGLint = @intCast(reply.*.width);
-                const height: c.EGLint = @intCast(reply.*.height);
-                const stride: c.EGLint = @intCast(strides[0]);
-                const offset: c.EGLint = @intCast(offsets[0]);
-                const fourcc: c.EGLint = @intCast(@as(u32, 0x34325241)); // DRM_FORMAT_ARGB8888 'AR24'
-
-                const attribs = [_]c.EGLint{
-                    c.EGL_WIDTH,                     width,
-                    c.EGL_HEIGHT,                    height,
-                    c.EGL_LINUX_DRM_FOURCC_EXT,      fourcc,
-                    c.EGL_DMA_BUF_PLANE0_FD_EXT,     fd,
-                    c.EGL_DMA_BUF_PLANE0_OFFSET_EXT, offset,
-                    c.EGL_DMA_BUF_PLANE0_PITCH_EXT,  stride,
-                    c.EGL_NONE,
-                };
-
-                const image = gl.eglCreateImageKHR.?(gl.display, c.EGL_NO_CONTEXT, c.EGL_LINUX_DMA_BUF_EXT, null, &attribs);
-                _ = c.close(fd);
-                if (image != c.EGL_NO_IMAGE_KHR) {
-                    c.glGenTextures(1, &win.tex);
-                    c.glBindTexture(c.GL_TEXTURE_2D, win.tex);
-                    c.glTexParameteri(c.GL_TEXTURE_2D, c.GL_TEXTURE_MIN_FILTER, c.GL_LINEAR);
-                    c.glTexParameteri(c.GL_TEXTURE_2D, c.GL_TEXTURE_MAG_FILTER, c.GL_LINEAR);
-                    c.glTexParameteri(c.GL_TEXTURE_2D, c.GL_TEXTURE_WRAP_S, c.GL_CLAMP_TO_EDGE);
-                    c.glTexParameteri(c.GL_TEXTURE_2D, c.GL_TEXTURE_WRAP_T, c.GL_CLAMP_TO_EDGE);
-                    gl.glEGLImageTargetTexture2DOES.?(c.GL_TEXTURE_2D, image);
-                    _ = gl.eglDestroyImageKHR.?(gl.display, image);
-                    return true;
-                }
-            } else {
-                // close fds? n < 1
+    const has_alpha = depth == 32;
+    var y: usize = 0;
+    while (y < @as(usize, height)) : (y += 1) {
+        var x: usize = 0;
+        while (x < @as(usize, width)) : (x += 1) {
+            const si = y * stride + x * bytes_pp;
+            const di = (y * @as(usize, width) + x) * 4;
+            switch (bytes_pp) {
+                4 => {
+                    dst[di] = data[si + 2];
+                    dst[di + 1] = data[si + 1];
+                    dst[di + 2] = data[si];
+                    dst[di + 3] = if (has_alpha) data[si + 3] else 255;
+                },
+                3 => {
+                    dst[di] = data[si + 2];
+                    dst[di + 1] = data[si + 1];
+                    dst[di + 2] = data[si];
+                    dst[di + 3] = 255;
+                },
+                2 => {
+                    const v: u16 = @as(u16, data[si]) | (@as(u16, data[si + 1]) << 8);
+                    if (depth == 16) {
+                        const r5: u16 = (v >> 11) & 0x1f;
+                        const g6: u16 = (v >> 5) & 0x3f;
+                        const b5: u16 = v & 0x1f;
+                        dst[di] = @intCast((@as(u32, r5) * 255) / 31);
+                        dst[di + 1] = @intCast((@as(u32, g6) * 255) / 63);
+                        dst[di + 2] = @intCast((@as(u32, b5) * 255) / 31);
+                    } else {
+                        const r5: u16 = (v >> 10) & 0x1f;
+                        const g5: u16 = (v >> 5) & 0x1f;
+                        const b5: u16 = v & 0x1f;
+                        dst[di] = @intCast((@as(u32, r5) * 255) / 31);
+                        dst[di + 1] = @intCast((@as(u32, g5) * 255) / 31);
+                        dst[di + 2] = @intCast((@as(u32, b5) * 255) / 31);
+                    }
+                    dst[di + 3] = 255;
+                },
+                else => unreachable,
             }
         }
     }
 
-    // Fallback: xcb_get_image upload (works without DRI3, slower).
-    return importPixmapTextureFallback(conn, win);
+    while (c.glGetError() != c.GL_NO_ERROR) {}
+    var tex: c.GLuint = 0;
+    c.glGenTextures(1, &tex);
+    if (tex == 0) return null;
+    c.glBindTexture(c.GL_TEXTURE_2D, tex);
+    c.glTexParameteri(c.GL_TEXTURE_2D, c.GL_TEXTURE_MIN_FILTER, c.GL_LINEAR);
+    c.glTexParameteri(c.GL_TEXTURE_2D, c.GL_TEXTURE_MAG_FILTER, c.GL_LINEAR);
+    c.glTexParameteri(c.GL_TEXTURE_2D, c.GL_TEXTURE_WRAP_S, c.GL_CLAMP_TO_EDGE);
+    c.glTexParameteri(c.GL_TEXTURE_2D, c.GL_TEXTURE_WRAP_T, c.GL_CLAMP_TO_EDGE);
+    c.glTexImage2D(c.GL_TEXTURE_2D, 0, c.GL_RGBA, @as(c.GLsizei, @intCast(width)), @as(c.GLsizei, @intCast(height)), 0, c.GL_RGBA, c.GL_UNSIGNED_BYTE, dst);
+    if (c.glGetError() != c.GL_NO_ERROR) {
+        c.glDeleteTextures(1, &tex);
+        return null;
+    }
+    return tex;
+}
+
+fn importPixmapTextureNew(conn: *c.xcb_connection_t, gl: *GlCtx, pm: c.xcb_pixmap_t) ?c.GLuint {
+    if (pm == 0) return null;
+    if (importPixmapTextureDri3(conn, gl, pm)) |tex| return tex;
+    return importPixmapTextureFallback(conn, pm);
+}
+
+fn importPixmapTexture(conn: *c.xcb_connection_t, gl: *GlCtx, win: *model.Win) bool {
+    if (win.pixmap == 0) return false;
+    const new_tex = importPixmapTextureNew(conn, gl, win.pixmap) orelse return false;
+    glDestroyTexture(&win.tex);
+    win.tex = new_tex;
+    return true;
+}
+
+fn prepareWindowTexture(conn: *c.xcb_connection_t, gl: *GlCtx, w: *model.Win) bool {
+    if (w.anim_closing and w.tex != 0) return true;
+    if (!ensurePixmap(conn, w)) return false;
+    if (w.damaged or w.tex == 0) {
+        if (!importPixmapTexture(conn, gl, w)) return false;
+        w.damaged = false;
+    }
+    return true;
 }
 
 fn ensurePixmap(conn: *c.xcb_connection_t, w: *model.Win) bool {
@@ -903,9 +1002,13 @@ fn detachDamage(conn: *c.xcb_connection_t, w: *model.Win) void {
 }
 
 fn addWindow(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, stack: *model.Stack, win: c.xcb_window_t, atoms: Atoms) void {
-    _ = screen;
     if (stack.indexOf(win) != null) return;
     if (win == g_owner_win or win == g_overlay_win) return;
+    const tree_cookie = c.xcb_query_tree(conn, win);
+    const tree = c.xcb_query_tree_reply(conn, tree_cookie, null);
+    if (tree == null) return;
+    defer c.free(tree);
+    if (tree.*.parent != screen.root) return;
 
     const geo_cookie = c.xcb_get_geometry(conn, win);
     const attr_cookie = c.xcb_get_window_attributes(conn, win);
@@ -934,7 +1037,7 @@ fn addWindow(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, stack: *model.S
         .anim_scale = 0.92,
     };
 
-    const mask: u32 = c.XCB_EVENT_MASK_PROPERTY_CHANGE;
+    const mask: u32 = c.XCB_EVENT_MASK_PROPERTY_CHANGE | c.XCB_EVENT_MASK_STRUCTURE_NOTIFY;
     _ = c.xcb_change_window_attributes(conn, win, c.XCB_CW_EVENT_MASK, &mask);
     updateWindowHints(conn, &w, atoms);
     if (w.mapped) {
@@ -942,7 +1045,11 @@ fn addWindow(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, stack: *model.S
         w.anim_alpha = 1.0;
         w.anim_scale = 1.0;
     }
-    stack.add(w);
+    if (!stack.add(w)) {
+        detachDamage(conn, &w);
+        freePixmap(conn, &w);
+        return;
+    }
 }
 
 fn queryTree(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, stack: *model.Stack, atoms: Atoms) void {
@@ -969,7 +1076,7 @@ fn getActiveWindow(conn: *c.xcb_connection_t, root: c.xcb_window_t, atom: c.xcb_
     return p[0];
 }
 
-fn stepAnims(stack: *model.Stack, dt: f32) bool {
+fn stepAnims(conn: *c.xcb_connection_t, stack: *model.Stack, dt: f32) bool {
     var any = false;
     var i: usize = 0;
     while (i < stack.len) {
@@ -990,9 +1097,11 @@ fn stepAnims(stack: *model.Stack, dt: f32) bool {
         w.anim_scale = s.value;
         w.anim_scale_vel = s.velocity;
         if (w.anim_closing and a.done()) {
-            // remove closed window; release retained GL texture (pixmap/damage already freed on unmap).
+            detachDamage(conn, w);
+            freePixmap(conn, w);
             glDestroyTexture(&w.tex);
             _ = stack.remove(w.id);
+            any = true;
             continue;
         }
         if (!a.done() or !s.done()) any = true;
@@ -1110,12 +1219,7 @@ fn paintScene(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, stack: *model.
         if (skip_blur_windows and w.blur) continue;
         if (w.unredirected) continue;
         if (w.w == 0 or w.h == 0) continue;
-        if (!ensurePixmap(conn, w)) continue;
-        if (w.damaged or w.tex == 0) {
-            if (importPixmapTexture(conn, gl, w)) {
-                w.damaged = false;
-            } else continue;
-        }
+        if (!prepareWindowTexture(conn, gl, w)) continue;
         const alpha = logic.clamp01(w.anim_alpha) * (@as(f32, @floatFromInt(w.opacity >> 16)) / 65535.0);
         if (alpha <= 0.01) continue;
         const ww: f32 = @floatFromInt(@as(u32, w.w) + @as(u32, w.border_w) * 2);
@@ -1149,8 +1253,8 @@ fn paintAll(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, stack: *model.St
         // Render scene to offscreen, blur it, then present blurred base + windows.
         initBlur(gl, sw_i, sh_i);
         c.glBindFramebuffer(c.GL_FRAMEBUFFER, gl.fbo_scene);
-        // skip blur windows so the blurred background doesn't contain them (avoids halo/double-draw)
-        paintScene(conn, screen, stack, gl, root, atoms, true, true);
+        // include blur windows in the blurred scene, then avoid sharp redraws in the second pass.
+        paintScene(conn, screen, stack, gl, root, atoms, true, false);
         runKawaseBlur(gl, sw_i, sh_i);
 
         // draw blurred background to screen
@@ -1185,6 +1289,7 @@ fn paintAll(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, stack: *model.St
         if (!g_no_shadow) {
             for (stack.items[0..stack.len]) |*w| {
                 if (!w.mapped and !w.anim_closing) continue;
+                if (w.blur) continue;
                 if (w.is_desktop or w.is_dock) continue;
                 if (w.unredirected) continue;
                 if (w.w == 0 or w.h == 0) continue;
@@ -1205,12 +1310,10 @@ fn paintAll(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, stack: *model.St
         }
         for (stack.items[0..stack.len]) |*w| {
             if (!w.mapped and !w.anim_closing) continue;
+            if (w.blur) continue;
             if (w.unredirected) continue;
             if (w.w == 0 or w.h == 0) continue;
-            if (!ensurePixmap(conn, w)) continue;
-            if (w.damaged or w.tex == 0) {
-                if (importPixmapTexture(conn, gl, w)) { w.damaged = false; } else continue;
-            }
+            if (!prepareWindowTexture(conn, gl, w)) continue;
             const alpha = logic.clamp01(w.anim_alpha) * (@as(f32, @floatFromInt(w.opacity >> 16)) / 65535.0);
             if (alpha <= 0.01) continue;
             const ww: f32 = @floatFromInt(@as(u32, w.w) + @as(u32, w.border_w) * 2);
@@ -1231,27 +1334,39 @@ fn paintAll(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, stack: *model.St
     _ = c.eglSwapBuffers(gl.display, gl.surface);
 }
 
-fn updateFullscreenUnredirect(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, stack: *model.Stack) void {
+fn unredirectEligible(w: *const model.Win, screen: *const c.xcb_screen_t) bool {
+    if (!w.mapped or !w.is_fullscreen or w.is_dock or w.is_desktop) return false;
+    if (w.argb or w.opacity != 0xFFFFFFFF or !(w.corner_radius <= 0.0) or w.blur or w.anim_closing) return false;
+    if (w.x > 0 or w.y > 0 or w.w < screen.width_in_pixels or w.h < screen.height_in_pixels) return false;
+    if (@abs(w.anim_alpha - 1.0) >= 0.001 or @abs(w.anim_scale - 1.0) >= 0.001) return false;
+    if (@abs(w.anim_alpha_vel) >= 0.01 or @abs(w.anim_scale_vel) >= 0.01) return false;
+    return true;
+}
+
+fn updateFullscreenUnredirect(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, stack: *model.Stack) bool {
     // COMP-12: unredirect one fullscreen opaque window covering screen, if any.
-    if (g_no_unredirect) return;
+    if (g_no_unredirect) return false;
     var found: ?*model.Win = null;
     for (stack.items[0..stack.len]) |*w| {
-        if (!w.mapped or w.is_dock or w.is_desktop) continue;
-        if (w.is_fullscreen and !w.argb and w.x <= 0 and w.y <= 0 and w.w >= screen.width_in_pixels and w.h >= screen.height_in_pixels) {
+        if (unredirectEligible(w, screen)) {
             found = w; // last (topmost) wins
         }
     }
+    var changed = false;
     for (stack.items[0..stack.len]) |*w| {
         const should = (found != null and found.?.id == w.id);
         if (should and !w.unredirected) {
             _ = c.xcb_composite_unredirect_window(conn, w.id, c.XCB_COMPOSITE_REDIRECT_MANUAL);
             w.unredirected = true;
+            changed = true;
         } else if (!should and w.unredirected) {
             _ = c.xcb_composite_redirect_window(conn, w.id, c.XCB_COMPOSITE_REDIRECT_MANUAL);
             w.unredirected = false;
             w.damaged = true;
+            changed = true;
         }
     }
+    return changed;
 }
 
 fn eventLoop(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, stack: *model.Stack, gl: *GlCtx, atoms: Atoms, overlay: c.xcb_window_t, sfd: c_int, efd: c_int) void {
@@ -1300,7 +1415,6 @@ fn eventLoop(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, stack: *model.S
                         w.anim_scale = 0.92;
                         w.anim_scale_vel = 0.0;
                         attachDamage(conn, w);
-                        freePixmap(conn, w);
                         updateWindowHints(conn, w, atoms);
                     }
                     need_paint = true;
@@ -1308,12 +1422,10 @@ fn eventLoop(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, stack: *model.S
                 c.XCB_UNMAP_NOTIFY => {
                     const e: *c.xcb_unmap_notify_event_t = @ptrCast(@alignCast(ev));
                     if (stack.getMut(e.window)) |w| {
-                        // COMP-13: animate out then remove
+                        // COMP-13: animate out then remove; keep pixmap/texture for fade-out.
                         w.anim_closing = true;
                         w.mapped = false;
                         detachDamage(conn, w);
-                        freePixmap(conn, w);
-                        // keep texture for fade-out frames
                     }
                     need_paint = true;
                 },
@@ -1333,12 +1445,45 @@ fn eventLoop(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, stack: *model.S
                         w.h = e.height;
                         w.border_w = e.border_width;
                         if (e.override_redirect != 0) w.override_redirect = true;
-                        if (size_changed) {
+                        if (size_changed and !w.anim_closing) {
                             freePixmap(conn, w);
                             glDestroyTexture(&w.tex);
                             w.damaged = true;
                         }
                         if (e.above_sibling == 0) stack.moveToTop(e.window) else stack.moveAbove(e.window, e.above_sibling);
+                        need_paint = true;
+                    }
+                },
+                c.XCB_REPARENT_NOTIFY => {
+                    const e: *c.xcb_reparent_notify_event_t = @ptrCast(@alignCast(ev));
+                    if (e.window == overlay) continue;
+                    if (e.parent == screen.root) {
+                        if (stack.indexOf(e.window) == null) {
+                            addWindow(conn, screen, stack, e.window, atoms);
+                        } else if (stack.getMut(e.window)) |w| {
+                            const geo_cookie = c.xcb_get_geometry(conn, e.window);
+                            const geo = c.xcb_get_geometry_reply(conn, geo_cookie, null);
+                            if (geo != null) {
+                                defer c.free(geo);
+                                const size_changed = (w.w != geo.*.width or w.h != geo.*.height or w.border_w != geo.*.border_width);
+                                w.x = geo.*.x;
+                                w.y = geo.*.y;
+                                w.w = geo.*.width;
+                                w.h = geo.*.height;
+                                w.border_w = geo.*.border_width;
+                                if (size_changed and !w.anim_closing) {
+                                    freePixmap(conn, w);
+                                    glDestroyTexture(&w.tex);
+                                }
+                                w.damaged = true;
+                            }
+                        }
+                        need_paint = true;
+                    } else if (stack.getMut(e.window)) |w| {
+                        detachDamage(conn, w);
+                        freePixmap(conn, w);
+                        glDestroyTexture(&w.tex);
+                        _ = stack.remove(e.window);
                         need_paint = true;
                     }
                 },
@@ -1378,7 +1523,7 @@ fn eventLoop(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, stack: *model.S
             }
         }
 
-        updateFullscreenUnredirect(conn, screen, stack);
+        if (updateFullscreenUnredirect(conn, screen, stack)) need_paint = true;
 
         var now_ts: c.struct_timespec = undefined;
         _ = c.clock_gettime(c.CLOCK_MONOTONIC, &now_ts);
@@ -1387,7 +1532,7 @@ fn eventLoop(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, stack: *model.S
         last_ns = now;
         const dt: f32 = @floatCast(@min(@as(f64, @floatFromInt(dt_ns)) / 1_000_000_000.0, 0.05));
 
-        const animating = stepAnims(stack, dt);
+        const animating = stepAnims(conn, stack, dt);
         if (need_paint or animating) {
             paintAll(conn, screen, stack, gl, root, atoms);
             need_paint = false;
@@ -1475,7 +1620,7 @@ pub fn run(replace: bool, no_blur: bool, no_unredirect: bool, no_shadow: bool, n
     setEmptyInputShape(conn, overlay);
     _ = c.xcb_composite_redirect_subwindows(conn, root, c.XCB_COMPOSITE_REDIRECT_MANUAL);
 
-    const root_mask: u32 = c.XCB_EVENT_MASK_SUBSTRUCTURE_NOTIFY | c.XCB_EVENT_MASK_PROPERTY_CHANGE;
+    const root_mask: u32 = c.XCB_EVENT_MASK_SUBSTRUCTURE_NOTIFY | c.XCB_EVENT_MASK_STRUCTURE_NOTIFY | c.XCB_EVENT_MASK_PROPERTY_CHANGE;
     _ = c.xcb_change_window_attributes(conn, root, c.XCB_CW_EVENT_MASK, &root_mask);
 
     var gl = initGl(overlay) catch return error.EglInitFailed;
