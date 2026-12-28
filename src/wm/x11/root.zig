@@ -501,7 +501,7 @@ fn eventLoop(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, screen_num: c_i
         }
     }
     var raw_keys = setupRawKeys(conn, root);
-    const adopted_focus = adoptExistingWindows(conn, screen, &clients, current_desktop);
+    const adopted_focus = adoptExistingWindows(conn, screen, &clients, current_desktop, desktop_count);
     if (adopted_focus != 0) {
         focused = adopted_focus;
         publishActiveWindow(conn, root, focused);
@@ -529,7 +529,7 @@ fn eventLoop(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, screen_num: c_i
         switch (kind) {
             c.XCB_MAP_REQUEST => {
                 const e: *c.xcb_map_request_event_t = @ptrCast(@alignCast(ev));
-                const new_focused = manageWindow(conn, &clients, e.window, screen, current_desktop);
+                const new_focused = manageWindow(conn, &clients, e.window, screen, current_desktop, null);
                 if (new_focused != 0) {
                     focused = new_focused;
                     publishActiveWindow(conn, root, focused);
@@ -1322,7 +1322,7 @@ const Config = struct {
 };
 var g_config: Config = .{};
 
-fn manageWindow(conn: *c.xcb_connection_t, clients: *model.ClientList, win: c.xcb_window_t, screen: *c.xcb_screen_t, current_desktop: u32) c.xcb_window_t {
+fn manageWindow(conn: *c.xcb_connection_t, clients: *model.ClientList, win: c.xcb_window_t, screen: *c.xcb_screen_t, current_desktop: u32, initial_desktop: ?u32) c.xcb_window_t {
     if (clients.contains(win)) return win;
     const kind = classifyWindow(conn, win);
     const skip_focus = kind == .dock or kind == .desktop or kind == .notification or kind == .splash;
@@ -1355,7 +1355,8 @@ fn manageWindow(conn: *c.xcb_connection_t, clients: *model.ClientList, win: c.xc
         .normal => {},
     }
 
-    const desktop: u32 = if (sticky) 0xFFFFFFFF else current_desktop;
+    const desktop: u32 = if (sticky) 0xFFFFFFFF else (initial_desktop orelse current_desktop);
+    const visible = desktop == 0xFFFFFFFF or desktop == current_desktop;
     var frame: c.xcb_window_t = 0;
     var btn_close: c.xcb_window_t = 0;
     var btn_min: c.xcb_window_t = 0;
@@ -1397,11 +1398,18 @@ fn manageWindow(conn: *c.xcb_connection_t, clients: *model.ClientList, win: c.xc
 
         _ = c.xcb_change_save_set(conn, c.XCB_SET_MODE_INSERT, win);
         _ = c.xcb_reparent_window(conn, win, frame, 0, TITLE_H);
-        _ = c.xcb_map_window(conn, win);
-        _ = c.xcb_map_window(conn, btn_close);
-        _ = c.xcb_map_window(conn, btn_max);
-        _ = c.xcb_map_window(conn, btn_min);
-        _ = c.xcb_map_window(conn, frame);
+        if (visible) {
+            _ = c.xcb_map_window(conn, win);
+            _ = c.xcb_map_window(conn, btn_close);
+            _ = c.xcb_map_window(conn, btn_max);
+            _ = c.xcb_map_window(conn, btn_min);
+            _ = c.xcb_map_window(conn, frame);
+        } else {
+            _ = c.xcb_unmap_window(conn, win);
+            _ = c.xcb_map_window(conn, btn_close);
+            _ = c.xcb_map_window(conn, btn_max);
+            _ = c.xcb_map_window(conn, btn_min);
+        }
 
         // resize client to match frame
         const cw = [_]u32{w};
@@ -1417,19 +1425,26 @@ fn manageWindow(conn: *c.xcb_connection_t, clients: *model.ClientList, win: c.xc
         }
         const evmask = [_]u32{c.XCB_EVENT_MASK_ENTER_WINDOW | c.XCB_EVENT_MASK_STRUCTURE_NOTIFY | c.XCB_EVENT_MASK_PROPERTY_CHANGE};
         _ = c.xcb_change_window_attributes(conn, win, c.XCB_CW_EVENT_MASK, &evmask);
-        _ = c.xcb_map_window(conn, win);
+        if (visible) {
+            _ = c.xcb_map_window(conn, win);
+        } else {
+            var st = clients.state(win) orelse model.StateFlags{};
+            st.ignore_unmap = true;
+            clients.setState(win, st);
+            _ = c.xcb_unmap_window(conn, win);
+        }
         clients.setButtons(win, btn_close, btn_min, btn_max);
         setWindowDesktop(conn, win, desktop);
     }
 
-    if (!skip_focus) {
+    if (!skip_focus and visible) {
         focusWindow(conn, clients, 0, win);
         clients.mruBump(win);
     } else {
         _ = c.xcb_flush(conn);
     }
     std.log.info("managed window 0x{x} kind={s} desktop={d} (clients={d})", .{ win, @tagName(kind), desktop, clients.len });
-    return if (skip_focus) 0 else win;
+    return if (skip_focus or !visible) 0 else win;
 }
 
 fn createButton(conn: *c.xcb_connection_t, frame: c.xcb_window_t, screen: *c.xcb_screen_t, color: u32, x: i16, y: i16) c.xcb_window_t {
@@ -1445,7 +1460,7 @@ fn setWindowDesktop(conn: *c.xcb_connection_t, win: c.xcb_window_t, desktop: u32
     _ = c.xcb_change_property(conn, c.XCB_PROP_MODE_REPLACE, win, net_wm_desktop, c.XCB_ATOM_CARDINAL, 32, 1, &desktop);
 }
 
-fn adoptExistingWindows(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, clients: *model.ClientList, current_desktop: u32) c.xcb_window_t {
+fn adoptExistingWindows(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, clients: *model.ClientList, current_desktop: u32, desktop_count: u32) c.xcb_window_t {
     const cookie = c.xcb_query_tree(conn, screen.root);
     const tree = c.xcb_query_tree_reply(conn, cookie, null) orelse return 0;
     defer std.c.free(tree);
@@ -1463,20 +1478,9 @@ fn adoptExistingWindows(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, clie
         if (attrs.*.override_redirect != 0) continue;
         if (attrs.*.map_state != c.XCB_MAP_STATE_VIEWABLE) continue;
         const old_desktop: ?u32 = if (net_wm_desktop) |atom| getCardinalProperty(conn, win, atom) else null;
-        const new_focused = manageWindow(conn, clients, win, screen, current_desktop);
+        const preserved: ?u32 = if (old_desktop) |d| (if (d == 0xFFFFFFFF or d < desktop_count) d else null) else null;
+        const new_focused = manageWindow(conn, clients, win, screen, current_desktop, preserved);
         if (new_focused != 0) last_focused = new_focused;
-        if (old_desktop) |d| {
-            if (d == current_desktop or d == 0xFFFFFFFF) {
-                if (clients.contains(win)) {
-                    if (clients.desktopOf(win)) |assigned| {
-                        if (assigned != 0xFFFFFFFF or d == 0xFFFFFFFF) {
-                            clients.setDesktop(win, d);
-                            setWindowDesktop(conn, win, d);
-                        }
-                    }
-                }
-            }
-        }
     }
     return last_focused;
 }
