@@ -457,9 +457,8 @@ fn setupEwmh(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t) void {
     };
     _ = c.xcb_change_property(conn, c.XCB_PROP_MODE_REPLACE, screen.root, net_supported, c.XCB_ATOM_ATOM, 32, supported.len, &supported);
 
-    // Initial _NET_WORKAREA = full screen (no struts yet).
-    const wa = [_]u32{ 0, 0, screen.width_in_pixels, screen.height_in_pixels };
-    _ = c.xcb_change_property(conn, c.XCB_PROP_MODE_REPLACE, screen.root, net_workarea, c.XCB_ATOM_CARDINAL, 32, wa.len, &wa);
+    // Initial _NET_WORKAREA = full screen (no struts yet), one rectangle per desktop.
+    publishWorkArea(conn, screen.root, net_workarea, screenRect(screen), g_config.desktops);
 
     const desktops: u32 = g_config.desktops;
     var current: u32 = 0;
@@ -507,7 +506,7 @@ fn eventLoop(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, screen_num: c_i
         publishActiveWindow(conn, root, focused);
     }
     publishClientList(conn, root, &clients);
-    updateWorkArea(conn, screen, &clients, monitors);
+    updateWorkArea(conn, screen, &clients, desktop_count);
     _ = c.xcb_flush(conn);
     var drag_win: c.xcb_window_t = 0;
     var drag_frame: c.xcb_window_t = 0;
@@ -522,7 +521,7 @@ fn eventLoop(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, screen_num: c_i
         const kind = ev.*.response_type & 0x7f;
         if (randr.base != 0 and kind == randr.base + c.XCB_RANDR_SCREEN_CHANGE_NOTIFY) {
             monitors.* = queryMonitors(conn, root, screen, randr);
-            updateWorkArea(conn, screen, &clients, monitors);
+            updateWorkArea(conn, screen, &clients, desktop_count);
             std.log.info("randr screen change: monitors={d}", .{monitors.len});
             continue;
         }
@@ -535,7 +534,7 @@ fn eventLoop(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, screen_num: c_i
                     publishActiveWindow(conn, root, focused);
                 }
                 publishClientList(conn, root, &clients);
-                updateWorkArea(conn, screen, &clients, monitors);
+                updateWorkArea(conn, screen, &clients, desktop_count);
             },
             c.XCB_CONFIGURE_REQUEST => {
                 const e: *c.xcb_configure_request_event_t = @ptrCast(@alignCast(ev));
@@ -549,7 +548,7 @@ fn eventLoop(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, screen_num: c_i
                 if (was_managed) {
                     publishClientList(conn, root, &clients);
                     publishActiveWindow(conn, root, focused);
-                    updateWorkArea(conn, screen, &clients, monitors);
+                    updateWorkArea(conn, screen, &clients, desktop_count);
                 }
             },
             c.XCB_UNMAP_NOTIFY => {
@@ -578,7 +577,7 @@ fn eventLoop(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, screen_num: c_i
                 if (was_managed) {
                     publishClientList(conn, root, &clients);
                     publishActiveWindow(conn, root, focused);
-                    updateWorkArea(conn, screen, &clients, monitors);
+                    updateWorkArea(conn, screen, &clients, desktop_count);
                 }
             },
             c.XCB_GE_GENERIC => {
@@ -600,7 +599,7 @@ fn eventLoop(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, screen_num: c_i
             },
             c.XCB_PROPERTY_NOTIFY => {
                 const e: *c.xcb_property_notify_event_t = @ptrCast(@alignCast(ev));
-                handlePropertyNotify(conn, screen, &clients, monitors, e);
+                handlePropertyNotify(conn, screen, &clients, monitors, desktop_count, e);
             },
             c.XCB_SELECTION_CLEAR => {
                 const e: *c.xcb_selection_clear_event_t = @ptrCast(@alignCast(ev));
@@ -820,30 +819,24 @@ fn workAreaForWindow(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, clients
     return workAreaForMonitor(conn, clients, monitorForWindow(conn, screen, clients, monitors, win));
 }
 
-fn updateWorkArea(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, clients: *const model.ClientList, monitors: *const model.MonitorList) void {
-    const net_workarea = internAtom(conn, shared.atoms.net_workarea) orelse return;
-    var vals: [32]u32 = undefined;
-    var n: usize = 0;
-    if (monitors.len == 0) {
-        const wa = workAreaForMonitor(conn, clients, screenRect(screen));
-        vals[0] = @bitCast(@as(i32, wa.x));
-        vals[1] = @bitCast(@as(i32, wa.y));
-        vals[2] = wa.w;
-        vals[3] = wa.h;
-        n = 4;
-    } else {
-        const strut = dockStrut(conn, clients);
-        for (monitors.items[0..monitors.len]) |m| {
-            if (n + 4 > vals.len) break;
-            const wa = logic.workArea(m, strut);
-            vals[n] = @bitCast(@as(i32, wa.x));
-            vals[n + 1] = @bitCast(@as(i32, wa.y));
-            vals[n + 2] = wa.w;
-            vals[n + 3] = wa.h;
-            n += 4;
-        }
+fn publishWorkArea(conn: *c.xcb_connection_t, root: c.xcb_window_t, net_workarea: c.xcb_atom_t, wa: model.Rect, desktop_count: u32) void {
+    const count: usize = @intCast(@min(@max(desktop_count, 1), 9));
+    var vals: [4 * 9]u32 = undefined;
+    const rect = [_]u32{
+        @bitCast(@as(i32, wa.x)),
+        @bitCast(@as(i32, wa.y)),
+        wa.w,
+        wa.h,
+    };
+    for (0..count) |i| {
+        @memcpy(vals[i * 4 ..][0..4], rect[0..]);
     }
-    _ = c.xcb_change_property(conn, c.XCB_PROP_MODE_REPLACE, screen.root, net_workarea, c.XCB_ATOM_CARDINAL, 32, @intCast(n), &vals);
+    _ = c.xcb_change_property(conn, c.XCB_PROP_MODE_REPLACE, root, net_workarea, c.XCB_ATOM_CARDINAL, 32, @intCast(count * 4), &vals);
+}
+
+fn updateWorkArea(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, clients: *const model.ClientList, desktop_count: u32) void {
+    const net_workarea = internAtom(conn, shared.atoms.net_workarea) orelse return;
+    publishWorkArea(conn, screen.root, net_workarea, workAreaForMonitor(conn, clients, screenRect(screen)), desktop_count);
     _ = c.xcb_flush(conn);
 }
 
@@ -1076,7 +1069,7 @@ fn handleWmState(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, clients: *m
     applyWmState(conn, screen, clients, monitors, win, desired, true);
 }
 
-fn handlePropertyNotify(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, clients: *model.ClientList, monitors: *const model.MonitorList, e: *c.xcb_property_notify_event_t) void {
+fn handlePropertyNotify(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, clients: *model.ClientList, monitors: *const model.MonitorList, desktop_count: u32, e: *c.xcb_property_notify_event_t) void {
     if (e.window == screen.root) return;
     var win = e.window;
     if (!clients.contains(win)) {
@@ -1085,7 +1078,7 @@ fn handlePropertyNotify(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, clie
     const strut_partial = internAtom(conn, shared.atoms.net_wm_strut_partial) orelse c.XCB_ATOM_NONE;
     const strut = internAtom(conn, shared.atoms.net_wm_strut) orelse c.XCB_ATOM_NONE;
     if (e.atom == strut_partial or e.atom == strut) {
-        updateWorkArea(conn, screen, clients, monitors);
+        updateWorkArea(conn, screen, clients, desktop_count);
         for (clients.items[0..clients.len]) |cw| {
             const cs = clients.state(cw) orelse continue;
             if (cs.hidden or !isTiledState(cs)) continue;
@@ -1096,7 +1089,7 @@ fn handlePropertyNotify(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, clie
     }
     const win_type = internAtom(conn, shared.atoms.net_wm_window_type) orelse c.XCB_ATOM_NONE;
     if (e.atom == win_type or e.atom == c.XCB_ATOM_WM_TRANSIENT_FOR) {
-        updateWorkArea(conn, screen, clients, monitors);
+        updateWorkArea(conn, screen, clients, desktop_count);
         const cs = clients.state(win) orelse return;
         if (!cs.hidden and isTiledState(cs)) applyTiledGeometry(conn, screen, clients, monitors, win, cs);
         _ = c.xcb_flush(conn);
@@ -1437,6 +1430,9 @@ fn manageWindow(conn: *c.xcb_connection_t, clients: *model.ClientList, win: c.xc
         setWindowDesktop(conn, win, desktop);
     }
 
+    if (!skip_focus) {
+        _ = c.xcb_grab_button(conn, 0, win, c.XCB_EVENT_MASK_BUTTON_PRESS, c.XCB_GRAB_MODE_SYNC, c.XCB_GRAB_MODE_ASYNC, c.XCB_NONE, c.XCB_NONE, c.XCB_BUTTON_INDEX_ANY, c.XCB_MOD_MASK_ANY);
+    }
     if (!skip_focus and visible) {
         focusWindow(conn, clients, 0, win);
         clients.mruBump(win);
@@ -1562,6 +1558,7 @@ fn unmanageWindow(conn: *c.xcb_connection_t, clients: *model.ClientList, win: c.
         if (clients.state(win)) |st| {
             if (st.hidden) return focused;
         }
+        _ = c.xcb_ungrab_button(conn, c.XCB_BUTTON_INDEX_ANY, win, c.XCB_MOD_MASK_ANY);
     }
 
     if (clients.frameOf(win)) |frame| {
@@ -1781,6 +1778,16 @@ fn handleButtonPress(
             _ = c.xcb_flush(conn);
         }
         return;
+    }
+
+    // Click inside a managed client (captured by its passive button grab): focus, then replay the click.
+    if (clients.contains(target)) {
+        focusWindow(conn, clients, focused.*, target);
+        publishActiveWindow(conn, screen.root, target);
+        clients.mruBump(target);
+        focused.* = target;
+        _ = c.xcb_allow_events(conn, c.XCB_ALLOW_REPLAY_POINTER, e.time);
+        _ = c.xcb_flush(conn);
     }
 }
 
