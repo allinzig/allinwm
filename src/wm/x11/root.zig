@@ -628,6 +628,7 @@ fn eventLoop(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, screen_num: c_i
                     applyTiledGeometry(conn, screen, &clients, monitors, win, st);
                     continue;
                 }
+                if (isWorkAreaExempt(conn, win)) continue;
                 const r = windowRect(conn, &clients, win);
                 if (r.w == 0 or r.h == 0) continue;
                 const mon = monitorForRect(monitors, screen, r);
@@ -856,6 +857,11 @@ const WindowKind = enum { normal, dock, desktop, notification, splash, dialog };
 
 fn isSkipFocusKind(kind: WindowKind) bool {
     return kind == .dock or kind == .desktop or kind == .notification or kind == .splash;
+}
+
+fn isWorkAreaExempt(conn: *c.xcb_connection_t, win: c.xcb_window_t) bool {
+    const kind = classifyWindow(conn, win);
+    return kind == .dock or kind == .desktop;
 }
 
 fn getAtomProperty(conn: *c.xcb_connection_t, win: c.xcb_window_t, prop: c.xcb_atom_t) c.xcb_atom_t {
@@ -1442,6 +1448,7 @@ fn handlePropertyNotify(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, clie
                 applyTiledGeometry(conn, screen, clients, monitors, cw, cs);
                 continue;
             }
+            if (isWorkAreaExempt(conn, cw)) continue;
             const d = clients.desktopOf(cw) orelse current_desktop;
             if (d != 0xFFFFFFFF and d != current_desktop) continue;
             const wa = workAreaForWindow(conn, screen, clients, monitors, cw);
@@ -2815,11 +2822,14 @@ fn configureWindow(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, clients: 
         if (!req_y) outer.y = anchored.y;
     }
 
-    const mon = monitorForRect(monitors, screen, outer);
-    const wa = workAreaForMonitor(conn, clients, mon);
-    const clamped = logic.rescuesRect(wa, outer);
+    var final = outer;
+    if (!isWorkAreaExempt(conn, e.window)) {
+        const mon = monitorForRect(monitors, screen, outer);
+        const wa = workAreaForMonitor(conn, clients, mon);
+        final = logic.rescuesRect(wa, outer);
+    }
     if (req_x or req_y or req_w or req_h) {
-        applyRectToClient(conn, clients, e.window, clamped, false);
+        applyRectToClient(conn, clients, e.window, final, false);
     }
     configureExtras(conn, clients, target, e, true);
 }

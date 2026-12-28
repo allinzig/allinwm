@@ -62,8 +62,16 @@ check_eq "client move clamps to dock workarea client" "$(geom_at "$CLIENT_W")" "
 # Partial struts apply only when their edge span intersects the monitor.
 start_tracked_dock DOCK_TOP_OVER 0 0 1024 30 30 "top,512,1023"
 TOP_OVER_PID=$DOCK_LAST_PID
+TOP_OVER_W=$DOCK_LAST_WIN
 sleep 0.5
 check_eq "overlapping top partial strut applies" "$(wa4)" "0,30,1024,490"
+check_eq "top dock stays at top edge" "$(geom_of "$TOP_OVER_W")" "1024x30+0+0"
+xprop -id "$TOP_OVER_W" -f _NET_WM_STRUT_PARTIAL 32c -set _NET_WM_STRUT_PARTIAL "0, 0, 30, 0, 0, 0, 0, 0, 512, 1023, 0, 0"
+sleep 0.4
+check_eq "top dock not clamped by strut update" "$(geom_of "$TOP_OVER_W")" "1024x30+0+0"
+xdotool windowmove "$TOP_OVER_W" 0 0
+sleep 0.4
+check_eq "top dock configure request not clamped" "$(geom_of "$TOP_OVER_W")" "1024x30+0+0"
 
 start_tracked_dock DOCK_TOP_NONE 0 0 1024 40 40 "top,2000,3000"
 TOP_NONE_PID=$DOCK_LAST_PID
