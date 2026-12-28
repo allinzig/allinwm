@@ -152,3 +152,143 @@ test "applySizeHints enforces max after rounding and per axis" {
     try std.testing.expectEqual(@as(u16, 95), r.w);
     try std.testing.expectEqual(@as(u16, 498), r.h);
 }
+
+pub const Placement = struct {
+    frame: model.Rect,
+    client_rel: model.Rect,
+    client_root: model.Rect,
+};
+
+/// Convert a canonical outer window rectangle into frame and client geometry.
+/// For framed windows, `outer` is the outer frame rectangle (including titlebar).
+/// For unframed windows, `outer` is the client rectangle.
+/// A fullscreen framed window fills the full outer rectangle with the client, hiding decorations.
+pub fn placement(outer: model.Rect, framed: bool, fullscreen: bool, title_h: u16) Placement {
+    if (!framed) {
+        return .{ .frame = outer, .client_rel = outer, .client_root = outer };
+    }
+    if (fullscreen) {
+        return .{
+            .frame = outer,
+            .client_rel = .{ .x = 0, .y = 0, .w = outer.w, .h = outer.h },
+            .client_root = outer,
+        };
+    }
+    const min_h: u32 = @as(u32, title_h) + 1;
+    const wanted_h: u32 = @max(@as(u32, outer.h), min_h);
+    const frame_h: u16 = @intCast(@min(wanted_h, std.math.maxInt(u16)));
+    const title: u16 = @min(title_h, frame_h - 1);
+    const client_h: u16 = frame_h - title;
+    const client_y: i32 = @as(i32, outer.y) + @as(i32, title);
+    const client_y_i16: i16 = @intCast(std.math.clamp(client_y, std.math.minInt(i16), std.math.maxInt(i16)));
+    return .{
+        .frame = .{ .x = outer.x, .y = outer.y, .w = outer.w, .h = frame_h },
+        .client_rel = .{ .x = 0, .y = @intCast(title), .w = outer.w, .h = client_h },
+        .client_root = .{ .x = outer.x, .y = client_y_i16, .w = outer.w, .h = client_h },
+    };
+}
+
+test "placement normal framed uses outer frame rect" {
+    const outer: model.Rect = .{ .x = 10, .y = 20, .w = 400, .h = 300 };
+    const p = placement(outer, true, false, 20);
+    try std.testing.expectEqual(outer, p.frame);
+    try std.testing.expectEqual(model.Rect{ .x = 0, .y = 20, .w = 400, .h = 280 }, p.client_rel);
+    try std.testing.expectEqual(model.Rect{ .x = 10, .y = 40, .w = 400, .h = 280 }, p.client_root);
+}
+
+test "placement unframed uses client rect" {
+    const outer: model.Rect = .{ .x = 10, .y = 20, .w = 400, .h = 300 };
+    const p = placement(outer, false, false, 20);
+    try std.testing.expectEqual(outer, p.frame);
+    try std.testing.expectEqual(outer, p.client_root);
+}
+
+test "placement maximize frame fits work area exactly" {
+    const wa: model.Rect = .{ .x = 0, .y = 24, .w = 1280, .h = 696 };
+    const framed = placement(wa, true, false, 20);
+    try std.testing.expectEqual(wa, framed.frame);
+    try std.testing.expectEqual(@as(u16, 696 - 20), framed.client_rel.h);
+    const unframed = placement(wa, false, false, 20);
+    try std.testing.expectEqual(wa, unframed.frame);
+    try std.testing.expectEqual(wa, unframed.client_root);
+}
+
+test "placement fullscreen frame fits monitor and client fills it" {
+    const mon: model.Rect = .{ .x = 0, .y = 0, .w = 1280, .h = 720 };
+    const p = placement(mon, true, true, 20);
+    try std.testing.expectEqual(mon, p.frame);
+    try std.testing.expectEqual(model.Rect{ .x = 0, .y = 0, .w = 1280, .h = 720 }, p.client_rel);
+}
+
+test "placement restore round-trips outer rect" {
+    const outer: model.Rect = .{ .x = 50, .y = 60, .w = 800, .h = 600 };
+    const normal = placement(outer, true, false, 20);
+    const restored = placement(normal.frame, true, false, 20);
+    try std.testing.expectEqual(outer, restored.frame);
+    try std.testing.expectEqual(normal.client_rel, restored.client_rel);
+}
+
+test "placement clamps tiny framed height safely" {
+    const outer: model.Rect = .{ .x = 0, .y = 0, .w = 100, .h = 10 };
+    const p = placement(outer, true, false, 20);
+    try std.testing.expectEqual(@as(u16, 21), p.frame.h);
+    try std.testing.expectEqual(@as(u16, 1), p.client_rel.h);
+    try std.testing.expectEqual(@as(i16, 20), p.client_rel.y);
+}
+
+pub const WindowPos = struct {
+    x: i16,
+    y: i16,
+};
+
+/// Place a transient window centered over `anchor` when known, otherwise
+/// centered in `bounds`, then clamp the whole window inside `bounds`.
+pub fn dialogPosition(anchor: ?model.Rect, win_w: u16, win_h: u16, bounds: model.Rect) WindowPos {
+    const w: i32 = win_w;
+    const h: i32 = win_h;
+    const bx: i32 = bounds.x;
+    const by: i32 = bounds.y;
+    const bw: i32 = bounds.w;
+    const bh: i32 = bounds.h;
+    const ref = anchor orelse bounds;
+    var x: i32 = @as(i32, ref.x) + @divTrunc(@as(i32, ref.w) - w, 2);
+    var y: i32 = @as(i32, ref.y) + @divTrunc(@as(i32, ref.h) - h, 2);
+    x = if (w >= bw) bx else std.math.clamp(x, bx, bx + bw - w);
+    y = if (h >= bh) by else std.math.clamp(y, by, by + bh - h);
+    return .{
+        .x = @intCast(std.math.clamp(x, std.math.minInt(i16), std.math.maxInt(i16))),
+        .y = @intCast(std.math.clamp(y, std.math.minInt(i16), std.math.maxInt(i16))),
+    };
+}
+
+test "dialogPosition centers over parent" {
+    const parent: model.Rect = .{ .x = 100, .y = 100, .w = 400, .h = 300 };
+    const bounds: model.Rect = .{ .x = 0, .y = 24, .w = 1024, .h = 576 };
+    const p = dialogPosition(parent, 200, 120, bounds);
+    try std.testing.expectEqual(@as(i16, 200), p.x);
+    try std.testing.expectEqual(@as(i16, 190), p.y);
+}
+
+test "dialogPosition clamps to work area edges" {
+    const bounds: model.Rect = .{ .x = 0, .y = 24, .w = 1024, .h = 576 };
+    const left = dialogPosition(.{ .x = 0, .y = 0, .w = 100, .h = 100 }, 300, 200, bounds);
+    try std.testing.expectEqual(@as(i16, 0), left.x);
+    try std.testing.expectEqual(@as(i16, 24), left.y);
+    const right = dialogPosition(.{ .x = 924, .y = 500, .w = 100, .h = 100 }, 300, 200, bounds);
+    try std.testing.expectEqual(@as(i16, 724), right.x);
+    try std.testing.expectEqual(@as(i16, 400), right.y);
+}
+
+test "dialogPosition centers missing parent in work area" {
+    const bounds: model.Rect = .{ .x = 0, .y = 24, .w = 1024, .h = 576 };
+    const p = dialogPosition(null, 200, 100, bounds);
+    try std.testing.expectEqual(@as(i16, 412), p.x);
+    try std.testing.expectEqual(@as(i16, 262), p.y);
+}
+
+test "dialogPosition aligns oversized window to work area origin" {
+    const bounds: model.Rect = .{ .x = 10, .y = 30, .w = 800, .h = 500 };
+    const p = dialogPosition(.{ .x = 100, .y = 100, .w = 300, .h = 200 }, 900, 600, bounds);
+    try std.testing.expectEqual(@as(i16, 10), p.x);
+    try std.testing.expectEqual(@as(i16, 30), p.y);
+}

@@ -171,10 +171,27 @@ fn grabKeys(conn: *c.xcb_connection_t, root: c.xcb_window_t) void {
     grabKeySym(conn, root, syms, XK_Tab, c.XCB_MOD_MASK_4 | c.XCB_MOD_MASK_SHIFT);
     grabKeySym(conn, root, syms, XK_F1, c.XCB_MOD_MASK_4);
     grabKeySym(conn, root, syms, XK_c, c.XCB_MOD_MASK_4 | c.XCB_MOD_MASK_SHIFT);
+    grabDesktopKeys(conn, root, syms, g_config.desktops);
+}
+
+fn grabDesktopKeys(conn: *c.xcb_connection_t, root: c.xcb_window_t, syms: *c.xcb_key_symbols_t, count: u32) void {
     const desktop_keys = [_]c.xcb_keysym_t{ XK_1, XK_2, XK_3, XK_4, XK_5, XK_6, XK_7, XK_8, XK_9 };
-    for (desktop_keys[0..g_config.desktops]) |k| {
+    for (desktop_keys[0..@min(count, 9)]) |k| {
         grabKeySym(conn, root, syms, k, c.XCB_MOD_MASK_4);
         grabKeySym(conn, root, syms, k, c.XCB_MOD_MASK_4 | c.XCB_MOD_MASK_SHIFT);
+    }
+}
+
+fn ungrabDesktopKeys(conn: *c.xcb_connection_t, root: c.xcb_window_t, syms: *c.xcb_key_symbols_t) void {
+    const desktop_keys = [_]c.xcb_keysym_t{ XK_1, XK_2, XK_3, XK_4, XK_5, XK_6, XK_7, XK_8, XK_9 };
+    const masks = [_]u16{ c.XCB_MOD_MASK_4, c.XCB_MOD_MASK_4 | c.XCB_MOD_MASK_SHIFT };
+    for (desktop_keys) |k| {
+        const keycodes = c.xcb_key_symbols_get_keycode(syms, k) orelse continue;
+        defer std.c.free(keycodes);
+        var i: usize = 0;
+        while (keycodes[i] != 0) : (i += 1) {
+            for (masks) |m| _ = c.xcb_ungrab_key(conn, keycodes[i], root, m);
+        }
     }
 }
 
@@ -293,7 +310,7 @@ fn handleRawKeyEvent(
     monitors: *const model.MonitorList,
     focused: *c.xcb_window_t,
     current_desktop: *u32,
-    desktop_count: u32,
+    desktop_count: *u32,
     raw: *RawKeyState,
     keycode: u32,
     press: bool,
@@ -435,6 +452,7 @@ fn setupEwmh(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t) void {
     const net_wm_sync_request = internAtom(conn, shared.atoms.net_wm_sync_request) orelse return;
 
     const check = c.xcb_generate_id(conn);
+    g_check_window = check;
     _ = c.xcb_create_window(conn, c.XCB_COPY_FROM_PARENT, check, screen.root, -1, -1, 1, 1, 0, c.XCB_WINDOW_CLASS_INPUT_OUTPUT, screen.root_visual, 0, null);
 
     // _NET_SUPPORTING_WM_CHECK on root and on check window (EWMH requires both).
@@ -447,12 +465,12 @@ fn setupEwmh(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t) void {
 
     // _NET_SUPPORTED on root.
     const supported = [_]c.xcb_atom_t{
-        net_supported,            net_supporting,             net_name,
-        net_wm_window_type,       net_workarea,               net_wm_state,
-        net_wm_state_max_v,       net_wm_state_max_h,         net_wm_state_fullscreen,
-        net_wm_state_hidden,      net_wm_state_above,         net_num_desktops,
-        net_cur_desktop,          net_wm_desktop,             net_client_list,
-        net_client_list_stacking, net_active_window,          net_close_window,
+        net_supported,            net_supporting,      net_name,
+        net_wm_window_type,       net_workarea,        net_wm_state,
+        net_wm_state_max_v,       net_wm_state_max_h,  net_wm_state_fullscreen,
+        net_wm_state_hidden,      net_wm_state_above,  net_num_desktops,
+        net_cur_desktop,          net_wm_desktop,      net_client_list,
+        net_client_list_stacking, net_active_window,   net_close_window,
         net_wm_moveresize,        net_wm_sync_request,
     };
     _ = c.xcb_change_property(conn, c.XCB_PROP_MODE_REPLACE, screen.root, net_supported, c.XCB_ATOM_ATOM, 32, supported.len, &supported);
@@ -493,14 +511,14 @@ fn eventLoop(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, screen_num: c_i
     var clients: model.ClientList = .{};
     var focused: c.xcb_window_t = 0;
     var current_desktop: u32 = 0;
-    const desktop_count: u32 = g_config.desktops;
+    var desktop_count: u32 = g_config.desktops;
     if (internAtom(conn, shared.atoms.net_current_desktop)) |atom| {
         if (getCardinalProperty(conn, root, atom)) |d| {
             if (d < desktop_count) current_desktop = d;
         }
     }
     var raw_keys = setupRawKeys(conn, root);
-    const adopted_focus = adoptExistingWindows(conn, screen, &clients, current_desktop, desktop_count);
+    const adopted_focus = adoptExistingWindows(conn, screen, &clients, monitors, current_desktop, desktop_count);
     if (adopted_focus != 0) {
         focused = adopted_focus;
         publishActiveWindow(conn, root, focused);
@@ -514,7 +532,8 @@ fn eventLoop(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, screen_num: c_i
     var drag_start_ry: i16 = 0;
     var drag_start_x: i16 = 0;
     var drag_start_y: i16 = 0;
-    while (true) {
+    var clean_quit = false;
+    event_loop: while (true) {
         const ev = nextEvent(conn, tfd) orelse continue;
         defer std.c.free(ev);
 
@@ -528,7 +547,7 @@ fn eventLoop(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, screen_num: c_i
         switch (kind) {
             c.XCB_MAP_REQUEST => {
                 const e: *c.xcb_map_request_event_t = @ptrCast(@alignCast(ev));
-                const new_focused = manageWindow(conn, &clients, e.window, screen, current_desktop, null);
+                const new_focused = manageWindow(conn, &clients, e.window, screen, monitors, focused, current_desktop, null, null, false);
                 if (new_focused != 0) {
                     focused = new_focused;
                     publishActiveWindow(conn, root, focused);
@@ -553,15 +572,31 @@ fn eventLoop(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, screen_num: c_i
             },
             c.XCB_UNMAP_NOTIFY => {
                 const e: *c.xcb_unmap_notify_event_t = @ptrCast(@alignCast(ev));
-                if (e.event != root) continue;
-                if (clients.state(e.window)) |st| {
-                    if (st.ignore_unmap) {
-                        var ns = st;
-                        ns.ignore_unmap = false;
-                        clients.setState(e.window, ns);
-                        continue;
+                if (clients.contains(e.window)) {
+                    if (clients.state(e.window)) |st| {
+                        if (st.ignore_unmap) {
+                            var ns = st;
+                            ns.ignore_unmap = false;
+                            clients.setState(e.window, ns);
+                            continue;
+                        }
                     }
+                    const attrs_cookie = c.xcb_get_window_attributes(conn, e.window);
+                    const attrs = c.xcb_get_window_attributes_reply(conn, attrs_cookie, null);
+                    if (attrs != null) {
+                        defer std.c.free(attrs);
+                        // Stale UnmapNotify from WM reparenting/remapping while client is mapped again.
+                        if (attrs.*.map_state != c.XCB_MAP_STATE_UNMAPPED) continue;
+                    } else continue;
+                    focused = unmanageWindow(conn, &clients, e.window, focused, root, current_desktop, false);
+                    if (!clients.contains(e.window)) {
+                        publishClientList(conn, root, &clients);
+                        publishActiveWindow(conn, root, focused);
+                        updateWorkArea(conn, screen, &clients, desktop_count);
+                    }
+                    continue;
                 }
+                if (e.event != root) continue;
                 if (clients.findByFrame(e.window)) |cw| {
                     if (clients.state(cw)) |st| {
                         if (st.ignore_unmap) {
@@ -586,12 +621,18 @@ fn eventLoop(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, screen_num: c_i
                 if (ge.extension != raw_keys.major_opcode) continue;
                 if (ge.event_type != c.XCB_INPUT_RAW_KEY_PRESS and ge.event_type != c.XCB_INPUT_RAW_KEY_RELEASE) continue;
                 const re: *c.xcb_input_raw_key_press_event_t = @ptrCast(@alignCast(ev));
-                if (handleRawKeyEvent(conn, screen, &clients, monitors, &focused, &current_desktop, desktop_count, &raw_keys, re.detail, ge.event_type == c.XCB_INPUT_RAW_KEY_PRESS)) return;
+                if (handleRawKeyEvent(conn, screen, &clients, monitors, &focused, &current_desktop, &desktop_count, &raw_keys, re.detail, ge.event_type == c.XCB_INPUT_RAW_KEY_PRESS)) {
+                    clean_quit = true;
+                    break :event_loop;
+                }
             },
             c.XCB_KEY_PRESS => {
                 if (raw_keys.active) continue;
                 const e: *c.xcb_key_press_event_t = @ptrCast(@alignCast(ev));
-                if (handleKeyAction(conn, screen, &clients, monitors, &focused, &current_desktop, desktop_count, e.detail, e.state)) return;
+                if (handleKeyAction(conn, screen, &clients, monitors, &focused, &current_desktop, &desktop_count, e.detail, e.state)) {
+                    clean_quit = true;
+                    break :event_loop;
+                }
             },
             c.XCB_CLIENT_MESSAGE => {
                 const e: *c.xcb_client_message_event_t = @ptrCast(@alignCast(ev));
@@ -599,18 +640,18 @@ fn eventLoop(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, screen_num: c_i
             },
             c.XCB_PROPERTY_NOTIFY => {
                 const e: *c.xcb_property_notify_event_t = @ptrCast(@alignCast(ev));
-                handlePropertyNotify(conn, screen, &clients, monitors, desktop_count, e);
+                handlePropertyNotify(conn, screen, &clients, monitors, desktop_count, current_desktop, &focused, e);
             },
             c.XCB_SELECTION_CLEAR => {
                 const e: *c.xcb_selection_clear_event_t = @ptrCast(@alignCast(ev));
                 if (e.selection == wm_s_atom) {
                     std.log.info("WM_S{d} selection lost, exiting", .{screen_num});
-                    return;
+                    break :event_loop;
                 }
             },
             c.XCB_BUTTON_PRESS => {
                 const e: *c.xcb_button_press_event_t = @ptrCast(@alignCast(ev));
-                handleButtonPress(conn, screen, &clients, monitors, e, &focused, &drag_win, &drag_frame, &drag_start_rx, &drag_start_ry, &drag_start_x, &drag_start_y);
+                handleButtonPress(conn, screen, &clients, monitors, e, current_desktop, &focused, &drag_win, &drag_frame, &drag_start_rx, &drag_start_ry, &drag_start_x, &drag_start_y);
             },
             c.XCB_MOTION_NOTIFY => {
                 const e: *c.xcb_motion_notify_event_t = @ptrCast(@alignCast(ev));
@@ -646,6 +687,58 @@ fn eventLoop(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, screen_num: c_i
             else => {},
         }
     }
+    cleanupOnExit(conn, screen, &clients, current_desktop, desktop_count, wm_s_atom, clean_quit);
+}
+
+fn deleteRootProperty(conn: *c.xcb_connection_t, root: c.xcb_window_t, name: [:0]const u8) void {
+    const atom = internAtom(conn, name) orelse return;
+    _ = c.xcb_delete_property(conn, root, atom);
+}
+
+fn cleanupOnExit(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, clients: *model.ClientList, current_desktop: u32, desktop_count: u32, wm_s_atom: c.xcb_atom_t, release_selection: bool) void {
+    _ = desktop_count;
+    const zero_bw = [_]u32{0};
+    const count = clients.len;
+    for (clients.items[0..clients.len], 0..) |win, i| {
+        const st = clients.states[i];
+        const desktop = clients.desktops[i];
+        const visible = !st.hidden and (desktop == 0xFFFFFFFF or desktop == current_desktop);
+        const frame = clients.frames[i];
+        _ = c.xcb_change_save_set(conn, c.XCB_SET_MODE_DELETE, win);
+        if (frame != 0) {
+            const r = getWindowRect(conn, frame);
+            const y: i16 = if (st.fullscreen) r.y else r.y + TITLE_H;
+            _ = c.xcb_reparent_window(conn, win, screen.root, r.x, y);
+            if (visible) _ = c.xcb_map_window(conn, win) else _ = c.xcb_unmap_window(conn, win);
+            if (clients.btn_close[i] != 0) _ = c.xcb_destroy_window(conn, clients.btn_close[i]);
+            if (clients.btn_min[i] != 0) _ = c.xcb_destroy_window(conn, clients.btn_min[i]);
+            if (clients.btn_max[i] != 0) _ = c.xcb_destroy_window(conn, clients.btn_max[i]);
+            _ = c.xcb_destroy_window(conn, frame);
+        } else {
+            if (visible) _ = c.xcb_map_window(conn, win) else _ = c.xcb_unmap_window(conn, win);
+        }
+        _ = c.xcb_configure_window(conn, win, c.XCB_CONFIG_WINDOW_BORDER_WIDTH, &zero_bw);
+    }
+    clients.len = 0;
+
+    if (g_check_window != 0) {
+        _ = c.xcb_destroy_window(conn, g_check_window);
+        g_check_window = 0;
+    }
+    deleteRootProperty(conn, screen.root, shared.atoms.net_supporting_wm_check);
+    deleteRootProperty(conn, screen.root, shared.atoms.net_supported);
+    deleteRootProperty(conn, screen.root, shared.atoms.net_client_list);
+    deleteRootProperty(conn, screen.root, shared.atoms.net_client_list_stacking);
+    deleteRootProperty(conn, screen.root, shared.atoms.net_workarea);
+    if (internAtom(conn, shared.atoms.net_active_window)) |atom| {
+        const zero = [_]u32{0};
+        _ = c.xcb_change_property(conn, c.XCB_PROP_MODE_REPLACE, screen.root, atom, c.XCB_ATOM_WINDOW, 32, 1, &zero);
+    }
+    if (release_selection) {
+        _ = c.xcb_set_selection_owner(conn, c.XCB_NONE, wm_s_atom, c.XCB_CURRENT_TIME);
+    }
+    _ = c.xcb_flush(conn);
+    std.log.info("wm cleaned up: reparented {d} clients, release_selection={}", .{ count, release_selection });
 }
 
 const WindowKind = enum { normal, dock, desktop, notification, splash, dialog };
@@ -847,12 +940,48 @@ fn updateWorkArea(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, clients: *
 
 fn handleClientMessage(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, clients: *model.ClientList, monitors: *const model.MonitorList, e: *c.xcb_client_message_event_t, current_desktop: u32, desktop_count: u32, focused: *c.xcb_window_t, drag_win: *c.xcb_window_t, drag_frame: *c.xcb_window_t, drag_start_rx: *i16, drag_start_ry: *i16, drag_start_x: *i16, drag_start_y: *i16) u32 {
     const net_wm_state = internAtom(conn, shared.atoms.net_wm_state) orelse return current_desktop;
+    const net_wm_desktop = internAtom(conn, shared.atoms.net_wm_desktop) orelse return current_desktop;
     const net_cur = internAtom(conn, shared.atoms.net_current_desktop) orelse return current_desktop;
     const net_active_window = internAtom(conn, shared.atoms.net_active_window) orelse return current_desktop;
     const net_close_window = internAtom(conn, shared.atoms.net_close_window) orelse return current_desktop;
 
     if (e.type == net_wm_state) {
-        handleWmState(conn, screen, clients, monitors, e);
+        handleWmState(conn, screen, clients, monitors, e, current_desktop, focused);
+        return current_desktop;
+    }
+
+    if (e.type == net_wm_desktop) {
+        const win = e.window;
+        const target = e.data.data32[0];
+        if (!clients.contains(win)) return current_desktop;
+        if (target != 0xFFFFFFFF and target >= desktop_count) return current_desktop;
+        const old = clients.desktopOf(win) orelse return current_desktop;
+        if (old == target) return current_desktop;
+        var st = clients.state(win) orelse return current_desktop;
+        const was_visible = old == 0xFFFFFFFF or old == current_desktop;
+        const now_visible = target == 0xFFFFFFFF or target == current_desktop;
+        clients.setDesktop(win, target);
+        setWindowDesktop(conn, win, target);
+        const frame = clients.frameOf(win) orelse 0;
+        const target_win = if (frame != 0) frame else win;
+        if (!st.hidden) {
+            if (now_visible and !was_visible) {
+                st.ignore_unmap = false;
+                clients.setState(win, st);
+                _ = c.xcb_map_window(conn, target_win);
+                if (target_win != win) _ = c.xcb_map_window(conn, win);
+            } else if (!now_visible and was_visible) {
+                st.ignore_unmap = true;
+                clients.setState(win, st);
+                _ = c.xcb_unmap_window(conn, target_win);
+                if (target_win != win) _ = c.xcb_unmap_window(conn, win);
+            }
+        }
+        if (focused.* == win and !now_visible) {
+            ensureVisibleFocus(conn, screen, clients, current_desktop, focused);
+        } else {
+            _ = c.xcb_flush(conn);
+        }
         return current_desktop;
     }
 
@@ -938,7 +1067,7 @@ fn isTiledState(st: model.StateFlags) bool {
 fn applyTiledGeometry(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, clients: *const model.ClientList, monitors: *const model.MonitorList, win: c.xcb_window_t, st: model.StateFlags) void {
     if (st.fullscreen) {
         const bounds = monitorForWindow(conn, screen, clients, monitors, win);
-        applyRectToClient(conn, clients, win, bounds);
+        applyRectToClient(conn, clients, win, bounds, true);
         const target = if (clients.frameOf(win)) |f| (if (f != 0) f else win) else win;
         const stack = [_]u32{c.XCB_STACK_MODE_ABOVE};
         _ = c.xcb_configure_window(conn, target, c.XCB_CONFIG_WINDOW_STACK_MODE, &stack);
@@ -953,7 +1082,7 @@ fn applyTiledGeometry(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, client
             r.y = wa.y;
             r.h = wa.h;
         }
-        applyRectToClient(conn, clients, win, r);
+        applyRectToClient(conn, clients, win, r, false);
     }
 }
 
@@ -1007,15 +1136,15 @@ fn applyWmState(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, clients: *mo
         }
     }
 
+    const tiled = isTiledState(st);
+    if (!was_tiled and tiled) {
+        clients.setSavedRect(win, windowRect(conn, clients, win));
+    }
     if (!st.hidden) {
-        const tiled = isTiledState(st);
-        if (!was_tiled and tiled) {
-            clients.setSavedRect(win, windowRect(conn, clients, win));
-        }
         if (tiled) {
             applyTiledGeometry(conn, screen, clients, monitors, win, st);
         } else if (was_tiled) {
-            if (clients.savedRect(win)) |r| applyRectToClient(conn, clients, win, r);
+            if (clients.savedRect(win)) |r| applyRectToClient(conn, clients, win, r, false);
         }
         if (st.above and !st.fullscreen) {
             const stack = [_]u32{c.XCB_STACK_MODE_ABOVE};
@@ -1032,7 +1161,7 @@ fn applyWmState(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, clients: *mo
     _ = c.xcb_flush(conn);
 }
 
-fn handleWmState(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, clients: *model.ClientList, monitors: *const model.MonitorList, e: *c.xcb_client_message_event_t) void {
+fn handleWmState(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, clients: *model.ClientList, monitors: *const model.MonitorList, e: *c.xcb_client_message_event_t, current_desktop: u32, focused: *c.xcb_window_t) void {
     const win = e.window;
     if (!clients.contains(win)) return;
     const action = e.data.data32[0]; // 0 remove, 1 add, 2 toggle
@@ -1071,9 +1200,10 @@ fn handleWmState(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, clients: *m
     }
 
     applyWmState(conn, screen, clients, monitors, win, desired, true);
+    ensureVisibleFocus(conn, screen, clients, current_desktop, focused);
 }
 
-fn handlePropertyNotify(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, clients: *model.ClientList, monitors: *const model.MonitorList, desktop_count: u32, e: *c.xcb_property_notify_event_t) void {
+fn handlePropertyNotify(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, clients: *model.ClientList, monitors: *const model.MonitorList, desktop_count: u32, current_desktop: u32, focused: *c.xcb_window_t, e: *c.xcb_property_notify_event_t) void {
     if (e.window == screen.root) return;
     var win = e.window;
     if (!clients.contains(win)) {
@@ -1111,6 +1241,7 @@ fn handlePropertyNotify(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, clie
     if (e.atom == net_wm_state) {
         const desired = parseNetWmState(conn, win);
         applyWmState(conn, screen, clients, monitors, win, desired, false);
+        ensureVisibleFocus(conn, screen, clients, current_desktop, focused);
         _ = c.xcb_flush(conn);
     }
 }
@@ -1210,21 +1341,53 @@ fn applyRect(conn: *c.xcb_connection_t, win: c.xcb_window_t, r: model.Rect) void
     _ = c.xcb_configure_window(conn, win, c.XCB_CONFIG_WINDOW_X | c.XCB_CONFIG_WINDOW_Y | c.XCB_CONFIG_WINDOW_WIDTH | c.XCB_CONFIG_WINDOW_HEIGHT, &vals);
 }
 
-fn applyRectToClient(conn: *c.xcb_connection_t, clients: *const model.ClientList, win: c.xcb_window_t, r: model.Rect) void {
+fn applyRectToClient(conn: *c.xcb_connection_t, clients: *const model.ClientList, win: c.xcb_window_t, outer: model.Rect, fullscreen: bool) void {
     maybeSyncRequest(conn, win);
-    const hints = getSizeHints(conn, win);
-    const size = logic.applySizeHints(hints, @intCast(r.w), @intCast(r.h));
+    const title_h: u16 = @intCast(TITLE_H);
     if (clients.frameOf(win)) |frame| {
         if (frame != 0) {
-            const fv = [_]u32{ @bitCast(@as(i32, r.x)), @bitCast(@as(i32, r.y)), size.w, frameHeight(size.h) };
+            var target = outer;
+            if (!fullscreen) {
+                const hints = getSizeHints(conn, win);
+                const avail_h: u16 = if (outer.h > title_h) outer.h - title_h else 1;
+                const size = logic.applySizeHints(hints, @intCast(outer.w), @intCast(avail_h));
+                const total_h: u32 = @as(u32, size.h) + @as(u32, title_h);
+                target.w = size.w;
+                target.h = @intCast(@min(total_h, std.math.maxInt(u16)));
+            }
+            const p = logic.placement(target, true, fullscreen, title_h);
+            const fv = [_]u32{
+                @bitCast(@as(i32, p.frame.x)),
+                @bitCast(@as(i32, p.frame.y)),
+                p.frame.w,
+                p.frame.h,
+            };
             _ = c.xcb_configure_window(conn, frame, c.XCB_CONFIG_WINDOW_X | c.XCB_CONFIG_WINDOW_Y | c.XCB_CONFIG_WINDOW_WIDTH | c.XCB_CONFIG_WINDOW_HEIGHT, &fv);
-            const cv = [_]u32{ 0, @as(u32, @intCast(TITLE_H)), size.w, size.h };
+            const cv = [_]u32{
+                @bitCast(@as(i32, p.client_rel.x)),
+                @bitCast(@as(i32, p.client_rel.y)),
+                p.client_rel.w,
+                p.client_rel.h,
+            };
             _ = c.xcb_configure_window(conn, win, c.XCB_CONFIG_WINDOW_X | c.XCB_CONFIG_WINDOW_Y | c.XCB_CONFIG_WINDOW_WIDTH | c.XCB_CONFIG_WINDOW_HEIGHT, &cv);
-            positionButtons(conn, clients, win, size.w);
+            positionButtons(conn, clients, win, p.client_rel.w);
             return;
         }
     }
-    const vals = [_]u32{ @bitCast(@as(i32, r.x)), @bitCast(@as(i32, r.y)), size.w, size.h };
+    var target = outer;
+    if (!fullscreen) {
+        const hints = getSizeHints(conn, win);
+        const size = logic.applySizeHints(hints, @intCast(outer.w), @intCast(outer.h));
+        target.w = size.w;
+        target.h = size.h;
+    }
+    const p = logic.placement(target, false, false, title_h);
+    const vals = [_]u32{
+        @bitCast(@as(i32, p.client_root.x)),
+        @bitCast(@as(i32, p.client_root.y)),
+        p.client_root.w,
+        p.client_root.h,
+    };
     _ = c.xcb_configure_window(conn, win, c.XCB_CONFIG_WINDOW_X | c.XCB_CONFIG_WINDOW_Y | c.XCB_CONFIG_WINDOW_WIDTH | c.XCB_CONFIG_WINDOW_HEIGHT, &vals);
 }
 
@@ -1233,22 +1396,40 @@ fn publishWindowState(conn: *c.xcb_connection_t, win: c.xcb_window_t, st: model.
     var atoms: [6]c.xcb_atom_t = undefined;
     var n: u32 = 0;
     if (st.maximized_h) {
-        if (internAtom(conn, shared.atoms.net_wm_state_maximized_horz)) |a| { atoms[n] = a; n += 1; }
+        if (internAtom(conn, shared.atoms.net_wm_state_maximized_horz)) |a| {
+            atoms[n] = a;
+            n += 1;
+        }
     }
     if (st.maximized_v) {
-        if (internAtom(conn, shared.atoms.net_wm_state_maximized_vert)) |a| { atoms[n] = a; n += 1; }
+        if (internAtom(conn, shared.atoms.net_wm_state_maximized_vert)) |a| {
+            atoms[n] = a;
+            n += 1;
+        }
     }
     if (st.fullscreen) {
-        if (internAtom(conn, shared.atoms.net_wm_state_fullscreen)) |a| { atoms[n] = a; n += 1; }
+        if (internAtom(conn, shared.atoms.net_wm_state_fullscreen)) |a| {
+            atoms[n] = a;
+            n += 1;
+        }
     }
     if (st.hidden) {
-        if (internAtom(conn, shared.atoms.net_wm_state_hidden)) |a| { atoms[n] = a; n += 1; }
+        if (internAtom(conn, shared.atoms.net_wm_state_hidden)) |a| {
+            atoms[n] = a;
+            n += 1;
+        }
     }
     if (st.above) {
-        if (internAtom(conn, shared.atoms.net_wm_state_above)) |a| { atoms[n] = a; n += 1; }
+        if (internAtom(conn, shared.atoms.net_wm_state_above)) |a| {
+            atoms[n] = a;
+            n += 1;
+        }
     }
     if (st.urgent) {
-        if (internAtom(conn, shared.atoms.net_wm_state_demands_attention)) |a| { atoms[n] = a; n += 1; }
+        if (internAtom(conn, shared.atoms.net_wm_state_demands_attention)) |a| {
+            atoms[n] = a;
+            n += 1;
+        }
     }
     _ = c.xcb_change_property(conn, c.XCB_PROP_MODE_REPLACE, win, net_wm_state, c.XCB_ATOM_ATOM, 32, n, &atoms);
 }
@@ -1292,6 +1473,7 @@ fn switchDesktop(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, clients: *m
 const TITLE_H: i16 = 20;
 const BTN_W: u16 = 24;
 var g_sync_tfd: c_int = -1;
+var g_check_window: c.xcb_window_t = 0;
 
 fn buttonX(width: u16, from_right: u16) i16 {
     const x: i32 = @as(i32, width) - @as(i32, from_right);
@@ -1307,23 +1489,30 @@ fn u32ToI32(v: u32) i32 {
     return @intCast(@min(v, @as(u32, @intCast(std.math.maxInt(i32)))));
 }
 
+const default_terminal_cmd = "xterm -fa Monospace -fs 10";
+const default_desktops: u32 = 4;
+const default_focus_color: u32 = 0x4a90d9;
+const default_normal_color: u32 = 0x2d2d2d;
+const default_focus_follows_mouse = false;
+const default_border_width: u32 = 0;
+
 const Config = struct {
     terminal: [256]u8 = [_]u8{0} ** 256,
     terminal_len: usize = 0,
-    desktops: u32 = 4,
-    focus_color: u32 = 0x4a90d9,
-    normal_color: u32 = 0x2d2d2d,
-    focus_follows_mouse: bool = false,
-    border_width: u32 = 0,
+    desktops: u32 = default_desktops,
+    focus_color: u32 = default_focus_color,
+    normal_color: u32 = default_normal_color,
+    focus_follows_mouse: bool = default_focus_follows_mouse,
+    border_width: u32 = default_border_width,
 
     fn terminalCmd(self: *const Config) []const u8 {
-        if (self.terminal_len == 0) return "xterm -fa Monospace -fs 10";
+        if (self.terminal_len == 0) return default_terminal_cmd;
         return self.terminal[0..self.terminal_len];
     }
 };
 var g_config: Config = .{};
 
-fn manageWindow(conn: *c.xcb_connection_t, clients: *model.ClientList, win: c.xcb_window_t, screen: *c.xcb_screen_t, current_desktop: u32, initial_desktop: ?u32) c.xcb_window_t {
+fn manageWindow(conn: *c.xcb_connection_t, clients: *model.ClientList, win: c.xcb_window_t, screen: *c.xcb_screen_t, monitors: *const model.MonitorList, focused: c.xcb_window_t, current_desktop: u32, initial_desktop: ?u32, initial_state: ?model.StateFlags, adopted: bool) c.xcb_window_t {
     if (clients.contains(win)) return win;
     const kind = classifyWindow(conn, win);
     const skip_focus = isSkipFocusKind(kind);
@@ -1334,6 +1523,17 @@ fn manageWindow(conn: *c.xcb_connection_t, clients: *model.ClientList, win: c.xc
     _ = c.xcb_configure_window(conn, win, c.XCB_CONFIG_WINDOW_BORDER_WIDTH, &border);
     const bpix = [_]u32{g_config.normal_color};
     _ = c.xcb_change_window_attributes(conn, win, c.XCB_CW_BORDER_PIXEL, &bpix);
+    const initial_geom = if (framed or kind == .dialog) getWindowRect(conn, win) else model.Rect{};
+    var dialog_pos: ?logic.WindowPos = null;
+    if (kind == .dialog and !adopted) {
+        dialog_pos = dialogPlacement(conn, screen, clients, monitors, win, initial_geom, framed, focused);
+        if (dialog_pos) |pos| {
+            if (!framed) {
+                const vals = [_]u32{ @bitCast(@as(i32, pos.x)), @bitCast(@as(i32, pos.y)) };
+                _ = c.xcb_configure_window(conn, win, c.XCB_CONFIG_WINDOW_X | c.XCB_CONFIG_WINDOW_Y, &vals);
+            }
+        }
+    }
 
     switch (kind) {
         .desktop => {
@@ -1346,9 +1546,7 @@ fn manageWindow(conn: *c.xcb_connection_t, clients: *model.ClientList, win: c.xc
             const stack = [_]u32{c.XCB_STACK_MODE_ABOVE};
             _ = c.xcb_configure_window(conn, win, c.XCB_CONFIG_WINDOW_STACK_MODE, &stack);
         },
-        .dialog => {
-            centerOnParent(conn, win, screen);
-        },
+        .dialog => {},
         .notification, .splash => {
             const stack = [_]u32{c.XCB_STACK_MODE_ABOVE};
             _ = c.xcb_configure_window(conn, win, c.XCB_CONFIG_WINDOW_STACK_MODE, &stack);
@@ -1357,17 +1555,27 @@ fn manageWindow(conn: *c.xcb_connection_t, clients: *model.ClientList, win: c.xc
     }
 
     const desktop: u32 = if (sticky) 0xFFFFFFFF else (initial_desktop orelse current_desktop);
-    const visible = desktop == 0xFFFFFFFF or desktop == current_desktop;
+    const init_state = initial_state orelse model.StateFlags{};
+    const visible = !init_state.hidden and (desktop == 0xFFFFFFFF or desktop == current_desktop);
     var frame: c.xcb_window_t = 0;
     var btn_close: c.xcb_window_t = 0;
     var btn_min: c.xcb_window_t = 0;
     var btn_max: c.xcb_window_t = 0;
     if (framed) {
-        const g = getWindowRect(conn, win);
+        const g = initial_geom;
         const w: u16 = if (g.w > 0) g.w else 400;
         const h: u16 = if (g.h > 0) g.h else 300;
-        const x: i16 = if (g.x != 0) g.x else 40;
-        const y: i16 = if (g.y != 0) g.y else 40;
+        var x: i16 = if (g.x != 0) g.x else 40;
+        var y: i16 = if (g.y != 0) g.y else 40;
+        if (adopted) {
+            x = g.x;
+            const offset: i32 = if (init_state.fullscreen) 0 else @as(i32, TITLE_H);
+            const fy: i32 = @as(i32, g.y) - offset;
+            y = @intCast(std.math.clamp(fy, std.math.minInt(i16), std.math.maxInt(i16)));
+        } else if (dialog_pos) |pos| {
+            x = pos.x;
+            y = pos.y;
+        }
 
         frame = c.xcb_generate_id(conn);
         const frame_mask: u32 = c.XCB_CW_BACK_PIXEL | c.XCB_CW_BORDER_PIXEL | c.XCB_CW_EVENT_MASK;
@@ -1442,7 +1650,7 @@ fn manageWindow(conn: *c.xcb_connection_t, clients: *model.ClientList, win: c.xc
         _ = c.xcb_grab_button(conn, 0, win, c.XCB_EVENT_MASK_BUTTON_PRESS, c.XCB_GRAB_MODE_SYNC, c.XCB_GRAB_MODE_ASYNC, c.XCB_NONE, c.XCB_NONE, c.XCB_BUTTON_INDEX_ANY, c.XCB_MOD_MASK_ANY);
     }
     if (!skip_focus and visible) {
-        focusWindow(conn, clients, 0, win);
+        focusWindow(conn, clients, focused, win);
         clients.mruBump(win);
     } else {
         _ = c.xcb_flush(conn);
@@ -1464,7 +1672,7 @@ fn setWindowDesktop(conn: *c.xcb_connection_t, win: c.xcb_window_t, desktop: u32
     _ = c.xcb_change_property(conn, c.XCB_PROP_MODE_REPLACE, win, net_wm_desktop, c.XCB_ATOM_CARDINAL, 32, 1, &desktop);
 }
 
-fn adoptExistingWindows(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, clients: *model.ClientList, current_desktop: u32, desktop_count: u32) c.xcb_window_t {
+fn adoptExistingWindows(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, clients: *model.ClientList, monitors: *const model.MonitorList, current_desktop: u32, desktop_count: u32) c.xcb_window_t {
     const cookie = c.xcb_query_tree(conn, screen.root);
     const tree = c.xcb_query_tree_reply(conn, cookie, null) orelse return 0;
     defer std.c.free(tree);
@@ -1480,10 +1688,17 @@ fn adoptExistingWindows(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, clie
         const attrs = c.xcb_get_window_attributes_reply(conn, attrs_cookie, null) orelse continue;
         defer std.c.free(attrs);
         if (attrs.*.override_redirect != 0) continue;
-        if (attrs.*.map_state != c.XCB_MAP_STATE_VIEWABLE) continue;
         const old_desktop: ?u32 = if (net_wm_desktop) |atom| getCardinalProperty(conn, win, atom) else null;
         const preserved: ?u32 = if (old_desktop) |d| (if (d == 0xFFFFFFFF or d < desktop_count) d else null) else null;
-        const new_focused = manageWindow(conn, clients, win, screen, current_desktop, preserved);
+        const viewable = attrs.*.map_state == c.XCB_MAP_STATE_VIEWABLE;
+        // Adopt unmapped root children only when a previous WM left our desktop tag
+        // on them (minimized or off-desktop clients preserved across --replace).
+        if (!viewable and (attrs.*.map_state != c.XCB_MAP_STATE_UNMAPPED or preserved == null)) continue;
+        const initial_state = parseNetWmState(conn, win);
+        const new_focused = manageWindow(conn, clients, win, screen, monitors, last_focused, current_desktop, preserved, initial_state, true);
+        if (clients.contains(win)) {
+            applyWmState(conn, screen, clients, monitors, win, initial_state, true);
+        }
         if (new_focused != 0) last_focused = new_focused;
     }
     return last_focused;
@@ -1526,35 +1741,31 @@ fn publishActiveWindow(conn: *c.xcb_connection_t, root: c.xcb_window_t, win: c.x
     _ = c.xcb_change_property(conn, c.XCB_PROP_MODE_REPLACE, root, net_active_window, c.XCB_ATOM_WINDOW, 32, 1, &win);
 }
 
-fn centerOnParent(conn: *c.xcb_connection_t, win: c.xcb_window_t, screen: *c.xcb_screen_t) void {
+fn currentDialogWorkArea(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, clients: *const model.ClientList, monitors: *const model.MonitorList, focused: c.xcb_window_t) model.Rect {
+    if (focused != 0 and clients.contains(focused)) {
+        return workAreaForWindow(conn, screen, clients, monitors, focused);
+    }
+    const cookie = c.xcb_query_pointer(conn, screen.root);
+    const reply = c.xcb_query_pointer_reply(conn, cookie, null);
+    if (reply != null) {
+        defer std.c.free(reply);
+        const point = model.Rect{ .x = reply.*.root_x, .y = reply.*.root_y, .w = 1, .h = 1 };
+        return workAreaForMonitor(conn, clients, monitorForRect(monitors, screen, point));
+    }
+    return workAreaForMonitor(conn, clients, monitorForRect(monitors, screen, screenRect(screen)));
+}
+
+fn dialogPlacement(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, clients: *const model.ClientList, monitors: *const model.MonitorList, win: c.xcb_window_t, geometry: model.Rect, framed: bool, focused: c.xcb_window_t) ?logic.WindowPos {
+    if (geometry.w == 0 or geometry.h == 0) return null;
+    const outer_h: u16 = if (framed) frameHeight(geometry.h) else geometry.h;
     const transient = getTransientFor(conn, win);
-    if (transient == c.XCB_NONE) return;
-
-    const g_cookie = c.xcb_get_geometry(conn, win);
-    const g_reply = c.xcb_get_geometry_reply(conn, g_cookie, null);
-    if (g_reply == null) return;
-    defer std.c.free(g_reply);
-
-    const p_cookie = c.xcb_get_geometry(conn, transient);
-    const p_reply = c.xcb_get_geometry_reply(conn, p_cookie, null);
-    if (p_reply == null) return;
-    defer std.c.free(p_reply);
-
-    const pw: i32 = p_reply.*.width;
-    const ph: i32 = p_reply.*.height;
-    const ww: i32 = g_reply.*.width;
-    const wh: i32 = g_reply.*.height;
-    var x: i32 = p_reply.*.x + @divTrunc(pw - ww, 2);
-    var y: i32 = p_reply.*.y + @divTrunc(ph - wh, 2);
-    if (x < 0) x = 0;
-    if (y < 0) y = 0;
-    const max_x: i32 = @as(i32, screen.width_in_pixels) - ww;
-    const max_y: i32 = @as(i32, screen.height_in_pixels) - wh;
-    if (max_x > 0 and x > max_x) x = max_x;
-    if (max_y > 0 and y > max_y) y = max_y;
-
-    const pos = [_]u32{ @bitCast(x), @bitCast(y) };
-    _ = c.xcb_configure_window(conn, win, c.XCB_CONFIG_WINDOW_X | c.XCB_CONFIG_WINDOW_Y, &pos);
+    var anchor: ?model.Rect = null;
+    if (transient != c.XCB_NONE) {
+        const r = windowRect(conn, clients, transient);
+        if (r.w > 0 and r.h > 0) anchor = r;
+    }
+    const bounds = if (anchor) |a| workAreaForMonitor(conn, clients, monitorForRect(monitors, screen, a)) else currentDialogWorkArea(conn, screen, clients, monitors, focused);
+    return logic.dialogPosition(anchor, geometry.w, outer_h, bounds);
 }
 
 fn unmanageWindow(conn: *c.xcb_connection_t, clients: *model.ClientList, win: c.xcb_window_t, focused: c.xcb_window_t, root: c.xcb_window_t, current_desktop: u32, force: bool) c.xcb_window_t {
@@ -1573,7 +1784,8 @@ fn unmanageWindow(conn: *c.xcb_connection_t, clients: *model.ClientList, win: c.
         if (frame != 0) {
             if (!force) {
                 const r = getWindowRect(conn, frame);
-                const y_i32: i32 = @as(i32, r.y) + @as(i32, TITLE_H);
+                const fullscreen = if (clients.state(win)) |st| st.fullscreen else false;
+                const y_i32: i32 = @as(i32, r.y) + if (fullscreen) @as(i32, 0) else @as(i32, TITLE_H);
                 const y_i16: i16 = @intCast(std.math.clamp(y_i32, std.math.minInt(i16), std.math.maxInt(i16)));
                 _ = c.xcb_reparent_window(conn, win, root, r.x, y_i16);
                 _ = c.xcb_change_save_set(conn, c.XCB_SET_MODE_DELETE, win);
@@ -1587,6 +1799,14 @@ fn unmanageWindow(conn: *c.xcb_connection_t, clients: *model.ClientList, win: c.
                 if (bx != 0) _ = c.xcb_destroy_window(conn, bx);
             }
             _ = c.xcb_destroy_window(conn, frame);
+        }
+    }
+    if (!force) {
+        if (internAtom(conn, shared.atoms.net_wm_desktop)) |atom| {
+            _ = c.xcb_delete_property(conn, win, atom);
+        }
+        if (internAtom(conn, shared.atoms.net_wm_state)) |atom| {
+            _ = c.xcb_delete_property(conn, win, atom);
         }
     }
     clients.remove(win);
@@ -1694,16 +1914,44 @@ fn focusWindow(conn: *c.xcb_connection_t, clients: *const model.ClientList, prev
     _ = c.xcb_flush(conn);
 }
 
-fn toggleMinimize(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, clients: *model.ClientList, monitors: *const model.MonitorList, win: c.xcb_window_t) void {
+fn ensureVisibleFocus(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, clients: *model.ClientList, current_desktop: u32, focused: *c.xcb_window_t) void {
+    const cur = focused.*;
+    const valid = blk: {
+        if (cur == 0 or !clients.contains(cur)) break :blk false;
+        const st = clients.state(cur) orelse break :blk false;
+        if (st.hidden) break :blk false;
+        const d = clients.desktopOf(cur) orelse break :blk false;
+        break :blk d == 0xFFFFFFFF or d == current_desktop;
+    };
+    if (valid) return;
+    const next = clients.mruTopOnDesktop(current_desktop) orelse 0;
+    if (next != 0) {
+        raiseWindow(conn, clients, next);
+        focusWindow(conn, clients, cur, next);
+        clients.mruBump(next);
+    } else if (cur != 0) {
+        focusWindow(conn, clients, cur, 0);
+    }
+    focused.* = next;
+    publishActiveWindow(conn, screen.root, next);
+    publishClientList(conn, screen.root, clients);
+    _ = c.xcb_flush(conn);
+}
+
+fn toggleMinimize(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, clients: *model.ClientList, monitors: *const model.MonitorList, win: c.xcb_window_t, current_desktop: u32, focused: *c.xcb_window_t) void {
     var st = clients.state(win) orelse return;
     st.hidden = !st.hidden;
+    const prev = focused.*;
     applyWmState(conn, screen, clients, monitors, win, st, true);
     if (!st.hidden) {
         raiseWindow(conn, clients, win);
-        focusWindow(conn, clients, 0, win);
+        focusWindow(conn, clients, prev, win);
         publishActiveWindow(conn, screen.root, win);
         publishClientList(conn, screen.root, clients);
         clients.mruBump(win);
+        focused.* = win;
+    } else {
+        ensureVisibleFocus(conn, screen, clients, current_desktop, focused);
     }
 }
 
@@ -1751,6 +1999,7 @@ fn handleButtonPress(
     clients: *model.ClientList,
     monitors: *const model.MonitorList,
     e: *c.xcb_button_press_event_t,
+    current_desktop: u32,
     focused: *c.xcb_window_t,
     drag_win: *c.xcb_window_t,
     drag_frame: *c.xcb_window_t,
@@ -1764,7 +2013,7 @@ fn handleButtonPress(
     if (clients.findByButton(target)) |hit| {
         switch (hit.action) {
             .close => closeWindow(conn, hit.win),
-            .min => toggleMinimize(conn, screen, clients, monitors, hit.win),
+            .min => toggleMinimize(conn, screen, clients, monitors, hit.win, current_desktop, focused),
             .max => toggleMaximize(conn, screen, clients, monitors, hit.win),
         }
         return;
@@ -1817,10 +2066,61 @@ fn printShortcuts() void {
     std.log.info("keybinds: Mod4+Return terminal | Mod4+Q close | Mod4+M minimize | Mod4+Shift+M maximize | Mod4+F fullscreen | Mod4+Tab cycle | Mod4+Shift+Tab cycle-back | Mod4+1..{d} workspace | Mod4+Shift+1..{d} move-to-workspace | Mod4+Shift+Q quit | Mod4+F1 shortcuts | Mod4+Shift+C reload config", .{ g_config.desktops, g_config.desktops });
 }
 
-fn reloadConfig() void {
+fn publishDesktopCount(conn: *c.xcb_connection_t, root: c.xcb_window_t, count: u32) void {
+    const atom = internAtom(conn, shared.atoms.net_number_of_desktops) orelse return;
+    const value = [_]u32{count};
+    _ = c.xcb_change_property(conn, c.XCB_PROP_MODE_REPLACE, root, atom, c.XCB_ATOM_CARDINAL, 32, 1, &value);
+}
+
+fn reloadConfig(
+    conn: *c.xcb_connection_t,
+    screen: *c.xcb_screen_t,
+    clients: *model.ClientList,
+    focused: *c.xcb_window_t,
+    current_desktop: *u32,
+    desktop_count: *u32,
+) void {
+    const old_count = desktop_count.*;
     g_config = .{};
     loadConfig();
-    std.log.info("config reloaded (terminal={s}, desktops={d}; desktop count applies on restart)", .{ g_config.terminalCmd(), g_config.desktops });
+    const new_count: u32 = @max(@as(u32, 1), @min(g_config.desktops, 9));
+    if (new_count != old_count) {
+        if (c.xcb_key_symbols_alloc(conn)) |syms| {
+            defer c.xcb_key_symbols_free(syms);
+            ungrabDesktopKeys(conn, screen.root, syms);
+            grabDesktopKeys(conn, screen.root, syms, new_count);
+        }
+        desktop_count.* = new_count;
+        const last = new_count - 1;
+        var reassigned = false;
+        for (clients.items[0..clients.len], 0..) |win, i| {
+            const d = clients.desktops[i];
+            if (d != 0xFFFFFFFF and d >= new_count) {
+                clients.setDesktop(win, last);
+                setWindowDesktop(conn, win, last);
+                reassigned = true;
+            }
+        }
+        publishDesktopCount(conn, screen.root, new_count);
+        updateWorkArea(conn, screen, clients, new_count);
+        const target: u32 = if (current_desktop.* >= new_count) last else current_desktop.*;
+        if (reassigned or target != current_desktop.*) {
+            focused.* = switchDesktop(conn, screen, clients, focused.*, target);
+            current_desktop.* = target;
+        }
+    }
+    const bw = [_]u32{g_config.border_width};
+    for (clients.items[0..clients.len]) |win| {
+        _ = c.xcb_configure_window(conn, win, c.XCB_CONFIG_WINDOW_BORDER_WIDTH, &bw);
+        if (clients.frameOf(win)) |frame| {
+            if (frame != 0) _ = c.xcb_configure_window(conn, frame, c.XCB_CONFIG_WINDOW_BORDER_WIDTH, &bw);
+        }
+        const st = clients.state(win) orelse model.StateFlags{};
+        const color: u32 = if (win == focused.*) g_config.focus_color else if (st.urgent) 0xe0a000 else g_config.normal_color;
+        setFrameColor(conn, clients, win, color);
+    }
+    _ = c.xcb_flush(conn);
+    std.log.info("config reloaded (terminal={s}, desktops={d})", .{ g_config.terminalCmd(), g_config.desktops });
 }
 
 fn handleKeyAction(
@@ -1830,7 +2130,7 @@ fn handleKeyAction(
     monitors: *const model.MonitorList,
     focused: *c.xcb_window_t,
     current_desktop: *u32,
-    desktop_count: u32,
+    desktop_count: *u32,
     keycode: c.xcb_keycode_t,
     state: u16,
 ) bool {
@@ -1853,7 +2153,7 @@ fn handleKeyAction(
         return false;
     }
     if (keysym == XK_c and shift) {
-        reloadConfig();
+        reloadConfig(conn, screen, clients, focused, current_desktop, desktop_count);
         return false;
     }
     if (keysym == XK_q and shift) {
@@ -1869,7 +2169,7 @@ fn handleKeyAction(
     }
     if (keysym == XK_m and !shift) {
         if (focused.* != 0 and focused.* != screen.root and clients.contains(focused.*)) {
-            toggleMinimize(conn, screen, clients, monitors, focused.*);
+            toggleMinimize(conn, screen, clients, monitors, focused.*, current_desktop.*, focused);
         }
         return false;
     }
@@ -1920,7 +2220,7 @@ fn handleKeyAction(
         else => null,
     };
     if (desk) |d| {
-        if (d < desktop_count) {
+        if (d < desktop_count.*) {
             if (shift) {
                 const win = focused.*;
                 if (win != 0 and win != screen.root and clients.contains(win)) {
@@ -1999,6 +2299,7 @@ fn loadConfigFile(path: []const u8) void {
             const val = l["terminal=".len..];
             if (val.len == 0) {
                 std.log.warn("config {s}:{d}: terminal is empty, using default", .{ path, line_no });
+                g_config.terminal_len = 0;
                 continue;
             }
             if (val.len > g_config.terminal.len) {
@@ -2011,22 +2312,26 @@ fn loadConfigFile(path: []const u8) void {
             const val = l["desktops=".len..];
             const n_desktops = std.fmt.parseInt(u32, val, 10) catch {
                 std.log.warn("config {s}:{d}: desktops must be 1-9, using default", .{ path, line_no });
+                g_config.desktops = default_desktops;
                 continue;
             };
             if (n_desktops < 1 or n_desktops > 9) {
                 std.log.warn("config {s}:{d}: desktops must be 1-9, using default", .{ path, line_no });
+                g_config.desktops = default_desktops;
                 continue;
             }
             g_config.desktops = n_desktops;
         } else if (std.mem.startsWith(u8, l, "focus_color=")) {
             const val = parseColor(l["focus_color=".len..]) orelse {
                 std.log.warn("config {s}:{d}: focus_color must be hex (e.g. 4a90d9), using default", .{ path, line_no });
+                g_config.focus_color = default_focus_color;
                 continue;
             };
             g_config.focus_color = val;
         } else if (std.mem.startsWith(u8, l, "normal_color=")) {
             const val = parseColor(l["normal_color=".len..]) orelse {
                 std.log.warn("config {s}:{d}: normal_color must be hex (e.g. 2d2d2d), using default", .{ path, line_no });
+                g_config.normal_color = default_normal_color;
                 continue;
             };
             g_config.normal_color = val;
@@ -2038,15 +2343,18 @@ fn loadConfigFile(path: []const u8) void {
                 g_config.focus_follows_mouse = false;
             } else {
                 std.log.warn("config {s}:{d}: focus_follows_mouse must be 0/1/true/false, using default", .{ path, line_no });
+                g_config.focus_follows_mouse = default_focus_follows_mouse;
             }
         } else if (std.mem.startsWith(u8, l, "border_width=")) {
             const val = l["border_width=".len..];
             const bw = std.fmt.parseInt(u32, val, 10) catch {
                 std.log.warn("config {s}:{d}: border_width must be 0-32, using default", .{ path, line_no });
+                g_config.border_width = default_border_width;
                 continue;
             };
             if (bw > 32) {
                 std.log.warn("config {s}:{d}: border_width must be 0-32, using default", .{ path, line_no });
+                g_config.border_width = default_border_width;
                 continue;
             }
             g_config.border_width = bw;
@@ -2117,13 +2425,41 @@ fn configureWindow(conn: *c.xcb_connection_t, clients: *const model.ClientList, 
             var fv: [7]u32 = undefined;
             var fm: u16 = 0;
             var fi: usize = 0;
-            if (e.value_mask & c.XCB_CONFIG_WINDOW_X != 0) { fm |= c.XCB_CONFIG_WINDOW_X; fv[fi] = @bitCast(@as(i32, e.x)); fi += 1; }
-            if (e.value_mask & c.XCB_CONFIG_WINDOW_Y != 0) { fm |= c.XCB_CONFIG_WINDOW_Y; fv[fi] = @bitCast(@as(i32, e.y)); fi += 1; }
-            if (req_w) { fm |= c.XCB_CONFIG_WINDOW_WIDTH; fv[fi] = e.width; fi += 1; }
-            if (req_h) { fm |= c.XCB_CONFIG_WINDOW_HEIGHT; fv[fi] = frameHeight(e.height); fi += 1; }
-            if (e.value_mask & c.XCB_CONFIG_WINDOW_BORDER_WIDTH != 0) { fm |= c.XCB_CONFIG_WINDOW_BORDER_WIDTH; fv[fi] = e.border_width; fi += 1; }
-            if (e.value_mask & c.XCB_CONFIG_WINDOW_SIBLING != 0) { fm |= c.XCB_CONFIG_WINDOW_SIBLING; fv[fi] = sibling; fi += 1; }
-            if (e.value_mask & c.XCB_CONFIG_WINDOW_STACK_MODE != 0) { fm |= c.XCB_CONFIG_WINDOW_STACK_MODE; fv[fi] = e.stack_mode; fi += 1; }
+            if (e.value_mask & c.XCB_CONFIG_WINDOW_X != 0) {
+                fm |= c.XCB_CONFIG_WINDOW_X;
+                fv[fi] = @bitCast(@as(i32, e.x));
+                fi += 1;
+            }
+            if (e.value_mask & c.XCB_CONFIG_WINDOW_Y != 0) {
+                fm |= c.XCB_CONFIG_WINDOW_Y;
+                fv[fi] = @bitCast(@as(i32, e.y));
+                fi += 1;
+            }
+            if (req_w) {
+                fm |= c.XCB_CONFIG_WINDOW_WIDTH;
+                fv[fi] = e.width;
+                fi += 1;
+            }
+            if (req_h) {
+                fm |= c.XCB_CONFIG_WINDOW_HEIGHT;
+                fv[fi] = frameHeight(e.height);
+                fi += 1;
+            }
+            if (e.value_mask & c.XCB_CONFIG_WINDOW_BORDER_WIDTH != 0) {
+                fm |= c.XCB_CONFIG_WINDOW_BORDER_WIDTH;
+                fv[fi] = e.border_width;
+                fi += 1;
+            }
+            if (e.value_mask & c.XCB_CONFIG_WINDOW_SIBLING != 0) {
+                fm |= c.XCB_CONFIG_WINDOW_SIBLING;
+                fv[fi] = sibling;
+                fi += 1;
+            }
+            if (e.value_mask & c.XCB_CONFIG_WINDOW_STACK_MODE != 0) {
+                fm |= c.XCB_CONFIG_WINDOW_STACK_MODE;
+                fv[fi] = e.stack_mode;
+                fi += 1;
+            }
             if (fm != 0) _ = c.xcb_configure_window(conn, frame, fm, &fv);
             if (req_w) positionButtons(conn, clients, e.window, e.width);
             return;

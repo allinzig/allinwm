@@ -253,7 +253,7 @@ Missing file is OK — built-in defaults are used.
 | Key | Default | Description | Example |
 |---|---|---|---|
 | `terminal` | `xterm -fa Monospace -fs 10` | Command launched by `Mod4+Return`. Runs via shell as `<terminal> &`. | `terminal=alacritty` |
-| `desktops` | `4` | Number of workspaces (1-9). Applied at startup. | `desktops=6` |
+| `desktops` | `4` | Number of workspaces (1-9). Applied immediately on reload. | `desktops=6` |
 | `focus_color` | `4a90d9` | Focused frame color (hex RGB). | `focus_color=#4a90d9` |
 | `normal_color` | `2d2d2d` | Unfocused frame color (hex RGB). | `normal_color=#2d2d2d` |
 | `focus_follows_mouse` | `false` | Focus window on mouse enter (`true/false`). | `focus_follows_mouse=true` |
@@ -483,6 +483,6 @@ Or remove `~/.config/allinwm/config` manually. Then reload (`Mod4+Shift+C`) or r
 
 ### Configuration / UX
 - No GUI settings app (menu script provides common actions).
-- Config reload applies supported values; desktop count/key grabs are startup-time.
+- Config reload applies supported values, including desktop count and key grabs; windows on removed desktops move to the last remaining desktop.
 - Config reload is manual (`Mod4+Shift+C`); no file-watch auto reload.
 - No desktop notifications for config errors (errors go to logs).

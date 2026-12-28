@@ -1,0 +1,155 @@
+#!/usr/bin/env bash
+set -u
+
+SUITE=lifecycle
+source "$(dirname "$0")/common.sh"
+
+start_wm "$BASE/allinwm.log"
+
+# Framed window: placement, maximize/restore, fullscreen/restore, unmap cleanup.
+start_client LIFE_W1 200 150
+W1=$LAST_WIN
+sleep 0.5
+F1=$(frame_of "$W1")
+if [ -n "$F1" ]; then pass "W1 framed"; else fail "W1 has no frame"; fi
+check_eq "W1 frame geometry" "$(geom_of "$F1")" "300x180+200+150"
+check_eq "W1 client geometry" "$(geom_at "$W1")" "200,170,300,160"
+check_eq "W1 active" "$(active_window)" "$W1"
+
+keys_shift m
+sleep 0.4
+check_eq "W1 maximized frame" "$(geom_of "$F1")" "1024x600+0+0"
+check_eq "W1 maximized client" "$(geom_at "$W1")" "0,20,1024,580"
+state_has "$W1" _NET_WM_STATE_MAXIMIZED_VERT && pass "W1 max vert state" || fail "W1 missing max vert"
+state_has "$W1" _NET_WM_STATE_MAXIMIZED_HORZ && pass "W1 max horz state" || fail "W1 missing max horz"
+
+keys_shift m
+sleep 0.4
+check_eq "W1 restored frame" "$(geom_of "$F1")" "300x180+200+150"
+check_eq "W1 restored client" "$(geom_at "$W1")" "200,170,300,160"
+state_has "$W1" _NET_WM_STATE_MAXIMIZED_VERT && fail "W1 retained max vert" || pass "W1 max vert cleared"
+state_has "$W1" _NET_WM_STATE_MAXIMIZED_HORZ && fail "W1 retained max horz" || pass "W1 max horz cleared"
+
+keys f
+sleep 0.4
+check_eq "W1 fullscreen frame" "$(geom_of "$F1")" "1024x600+0+0"
+check_eq "W1 fullscreen client" "$(geom_at "$W1")" "0,0,1024,600"
+state_has "$W1" _NET_WM_STATE_FULLSCREEN && pass "W1 fullscreen state" || fail "W1 missing fullscreen state"
+
+keys f
+sleep 0.4
+check_eq "W1 fullscreen restored frame" "$(geom_of "$F1")" "300x180+200+150"
+check_eq "W1 fullscreen restored client" "$(geom_at "$W1")" "200,170,300,160"
+state_has "$W1" _NET_WM_STATE_FULLSCREEN && fail "W1 retained fullscreen state" || pass "W1 fullscreen state cleared"
+
+keys f
+sleep 0.4
+xdotool windowunmap "$W1"
+sleep 0.5
+check_eq "W1 externally unmapped map state" "$(map_of "$W1")" "0"
+check_eq "W1 externally unmapped geometry" "$(geom_at "$W1")" "0,0,1024,600"
+check_eq "W1 externally unmapped frame" "$(frame_of "$W1")" ""
+check_eq "W1 externally unmapped active" "$(active_window)" "0x0"
+
+# CSD window: unframed tiled transitions return to the original geometry.
+start_client LIFE_W2 500 300 csd
+W2=$LAST_WIN
+sleep 0.5
+check_eq "W2 CSD no frame" "$(frame_of "$W2")" ""
+check_eq "W2 CSD geometry" "$(geom_at "$W2")" "500,300,300,160"
+check_eq "W2 active" "$(active_window)" "$W2"
+
+keys_shift m
+sleep 0.4
+check_eq "W2 maximized" "$(geom_at "$W2")" "0,0,1024,600"
+keys_shift m
+sleep 0.4
+check_eq "W2 maximized restored" "$(geom_at "$W2")" "500,300,300,160"
+
+keys f
+sleep 0.4
+check_eq "W2 fullscreen" "$(geom_at "$W2")" "0,0,1024,600"
+keys f
+sleep 0.4
+check_eq "W2 fullscreen restored" "$(geom_at "$W2")" "500,300,300,160"
+
+# Framed minimize via keyboard and activation restore.
+start_client LIFE_W3 80 80
+W3=$LAST_WIN
+sleep 0.5
+F3=$(frame_of "$W3")
+check_eq "W3 frame geometry" "$(geom_of "$F3")" "300x180+80+80"
+check_eq "W3 client geometry" "$(geom_at "$W3")" "80,100,300,160"
+check_eq "W3 active" "$(active_window)" "$W3"
+
+keys m
+sleep 0.45
+state_has "$W3" _NET_WM_STATE_HIDDEN && pass "W3 hidden state" || fail "W3 missing hidden state"
+check_eq "W3 minimized frame map" "$(map_of "$F3")" "0"
+check_eq "W3 minimized focus falls back" "$(active_window)" "$W2"
+
+xdotool windowactivate --sync "$W3"
+sleep 0.5
+check_eq "W3 restored frame map" "$(map_of "$F3")" "2"
+check_eq "W3 restored active" "$(active_window)" "$W3"
+state_has "$W3" _NET_WM_STATE_HIDDEN && fail "W3 retained hidden state" || pass "W3 hidden state cleared"
+
+# Minimize button click.
+FX=$(win_geom_part "$F3" 3)
+FY=$(win_geom_part "$F3" 4)
+FW=$(win_geom_part "$F3" 1)
+xdotool mousemove --sync $((FX + FW - 60)) $((FY + 10)) click 1
+sleep 0.45
+state_has "$W3" _NET_WM_STATE_HIDDEN && pass "W3 minimize button hidden state" || fail "W3 minimize button did not hide"
+check_eq "W3 minimize button frame map" "$(map_of "$F3")" "0"
+xdotool windowactivate --sync "$W3"
+sleep 0.5
+check_eq "W3 minimize button restored map" "$(map_of "$F3")" "2"
+
+# Maximize button click and restore via the same button.
+FX=$(win_geom_part "$F3" 3)
+FY=$(win_geom_part "$F3" 4)
+FW=$(win_geom_part "$F3" 1)
+xdotool mousemove --sync $((FX + FW - 36)) $((FY + 10)) click 1
+sleep 0.45
+check_eq "W3 max button frame" "$(geom_of "$F3")" "1024x600+0+0"
+check_eq "W3 max button client" "$(geom_at "$W3")" "0,20,1024,580"
+state_has "$W3" _NET_WM_STATE_MAXIMIZED_HORZ && pass "W3 max button max horz" || fail "W3 max button missing max horz"
+state_has "$W3" _NET_WM_STATE_MAXIMIZED_VERT && pass "W3 max button max vert" || fail "W3 max button missing max vert"
+
+FX=$(win_geom_part "$F3" 3)
+FY=$(win_geom_part "$F3" 4)
+FW=$(win_geom_part "$F3" 1)
+xdotool mousemove --sync $((FX + FW - 36)) $((FY + 10)) click 1
+sleep 0.45
+check_eq "W3 max button restored frame" "$(geom_of "$F3")" "300x180+80+80"
+check_eq "W3 max button restored client" "$(geom_at "$W3")" "80,100,300,160"
+state_has "$W3" _NET_WM_STATE_MAXIMIZED_HORZ && fail "W3 retained max horz" || pass "W3 max horz cleared"
+state_has "$W3" _NET_WM_STATE_MAXIMIZED_VERT && fail "W3 retained max vert" || pass "W3 max vert cleared"
+
+# Close a CSD client.
+xdotool windowclose "$W2"
+sleep 0.5
+check_eq "W2 closed tree line" "$(tree_line "$W2")" ""
+
+# Last visible framed client minimizes to clear active window.
+keys m
+sleep 0.45
+state_has "$W3" _NET_WM_STATE_HIDDEN && pass "W3 last hidden state" || fail "W3 last missing hidden state"
+check_eq "W3 last minimized frame map" "$(map_of "$F3")" "0"
+check_eq "W3 last minimized active" "$(active_window)" "0x0"
+xdotool windowactivate --sync "$W3"
+sleep 0.5
+check_eq "W3 last restored frame map" "$(map_of "$F3")" "2"
+check_eq "W3 last restored active" "$(active_window)" "$W3"
+
+# Close button click removes client and frame.
+FX=$(win_geom_part "$F3" 3)
+FY=$(win_geom_part "$F3" 4)
+FW=$(win_geom_part "$F3" 1)
+xdotool mousemove --sync $((FX + FW - 12)) $((FY + 10)) click 1
+sleep 0.5
+check_eq "W3 close button client gone" "$(tree_line "$W3")" ""
+check_eq "W3 close button frame gone" "$(tree_line "$F3")" ""
+
+common_finish
