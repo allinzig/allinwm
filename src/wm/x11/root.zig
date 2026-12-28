@@ -637,6 +637,7 @@ fn eventLoop(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, screen_num: c_i
                 var win = e.event;
                 if (clients.findByFrame(win)) |w| win = w;
                 if (!clients.contains(win) or win == focused) continue;
+                if (isSkipFocusKind(classifyWindow(conn, win))) continue;
                 focusWindow(conn, &clients, focused, win);
                 publishActiveWindow(conn, root, win);
                 clients.mruBump(win);
@@ -648,6 +649,10 @@ fn eventLoop(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, screen_num: c_i
 }
 
 const WindowKind = enum { normal, dock, desktop, notification, splash, dialog };
+
+fn isSkipFocusKind(kind: WindowKind) bool {
+    return kind == .dock or kind == .desktop or kind == .notification or kind == .splash;
+}
 
 fn getAtomProperty(conn: *c.xcb_connection_t, win: c.xcb_window_t, prop: c.xcb_atom_t) c.xcb_atom_t {
     const cookie = c.xcb_get_property(conn, 0, win, prop, c.XCB_ATOM_ATOM, 0, 1);
@@ -1318,7 +1323,7 @@ var g_config: Config = .{};
 fn manageWindow(conn: *c.xcb_connection_t, clients: *model.ClientList, win: c.xcb_window_t, screen: *c.xcb_screen_t, current_desktop: u32, initial_desktop: ?u32) c.xcb_window_t {
     if (clients.contains(win)) return win;
     const kind = classifyWindow(conn, win);
-    const skip_focus = kind == .dock or kind == .desktop or kind == .notification or kind == .splash;
+    const skip_focus = isSkipFocusKind(kind);
     const sticky = kind == .dock or kind == .desktop;
     const framed = (kind == .normal or kind == .dialog) and !isCsdWindow(conn, win);
 
@@ -1780,15 +1785,16 @@ fn handleButtonPress(
         return;
     }
 
-    // Click inside a managed client (captured by its passive button grab): focus, then replay the click.
-    if (clients.contains(target)) {
+    // Click inside a managed client (captured by its passive button grab): focus normal buttons,
+    // ignore wheel buttons (4-7) for focus, then always replay and unfreeze the grab.
+    if (clients.contains(target) and (e.detail < 4 or e.detail > 7)) {
         focusWindow(conn, clients, focused.*, target);
         publishActiveWindow(conn, screen.root, target);
         clients.mruBump(target);
         focused.* = target;
-        _ = c.xcb_allow_events(conn, c.XCB_ALLOW_REPLAY_POINTER, e.time);
-        _ = c.xcb_flush(conn);
     }
+    _ = c.xcb_allow_events(conn, c.XCB_ALLOW_REPLAY_POINTER, e.time);
+    _ = c.xcb_flush(conn);
 }
 
 fn printShortcuts() void {
