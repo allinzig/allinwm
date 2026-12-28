@@ -600,10 +600,13 @@ fn eventLoop(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, screen_num: c_i
     _ = c.xcb_flush(conn);
     var drag_win: c.xcb_window_t = 0;
     var drag_frame: c.xcb_window_t = 0;
+    var drag_mode: DragMode = .none;
     var drag_start_rx: i16 = 0;
     var drag_start_ry: i16 = 0;
     var drag_start_x: i16 = 0;
     var drag_start_y: i16 = 0;
+    var drag_start_w: u16 = 0;
+    var drag_start_h: u16 = 0;
     var clean_quit = false;
     var connection_lost = false;
     event_loop: while (true) {
@@ -734,7 +737,7 @@ fn eventLoop(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, screen_num: c_i
             },
             c.XCB_CLIENT_MESSAGE => {
                 const e: *c.xcb_client_message_event_t = @ptrCast(@alignCast(ev));
-                current_desktop = handleClientMessage(conn, screen, &clients, monitors, e, current_desktop, desktop_count, &focused, &drag_win, &drag_frame, &drag_start_rx, &drag_start_ry, &drag_start_x, &drag_start_y);
+                current_desktop = handleClientMessage(conn, screen, &clients, monitors, e, current_desktop, desktop_count, &focused, &drag_win, &drag_frame, &drag_mode, &drag_start_rx, &drag_start_ry, &drag_start_x, &drag_start_y, &drag_start_w, &drag_start_h);
             },
             c.XCB_PROPERTY_NOTIFY => {
                 const e: *c.xcb_property_notify_event_t = @ptrCast(@alignCast(ev));
@@ -749,15 +752,29 @@ fn eventLoop(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, screen_num: c_i
             },
             c.XCB_BUTTON_PRESS => {
                 const e: *c.xcb_button_press_event_t = @ptrCast(@alignCast(ev));
-                handleButtonPress(conn, screen, &clients, monitors, e, current_desktop, &focused, &drag_win, &drag_frame, &drag_start_rx, &drag_start_ry, &drag_start_x, &drag_start_y);
+                handleButtonPress(conn, screen, &clients, monitors, e, current_desktop, &focused, &drag_win, &drag_frame, &drag_mode, &drag_start_rx, &drag_start_ry, &drag_start_x, &drag_start_y, &drag_start_w, &drag_start_h);
             },
             c.XCB_MOTION_NOTIFY => {
                 const e: *c.xcb_motion_notify_event_t = @ptrCast(@alignCast(ev));
                 if (drag_frame != 0) {
-                    const nx: i32 = @as(i32, drag_start_x) + (@as(i32, e.root_x) - @as(i32, drag_start_rx));
-                    const ny: i32 = @as(i32, drag_start_y) + (@as(i32, e.root_y) - @as(i32, drag_start_ry));
-                    const vals = [_]u32{ @bitCast(nx), @bitCast(ny) };
-                    _ = c.xcb_configure_window(conn, drag_frame, c.XCB_CONFIG_WINDOW_X | c.XCB_CONFIG_WINDOW_Y, &vals);
+                    switch (drag_mode) {
+                        .move => {
+                            const nx: i32 = @as(i32, drag_start_x) + (@as(i32, e.root_x) - @as(i32, drag_start_rx));
+                            const ny: i32 = @as(i32, drag_start_y) + (@as(i32, e.root_y) - @as(i32, drag_start_ry));
+                            const vals = [_]u32{ @bitCast(nx), @bitCast(ny) };
+                            _ = c.xcb_configure_window(conn, drag_frame, c.XCB_CONFIG_WINDOW_X | c.XCB_CONFIG_WINDOW_Y, &vals);
+                        },
+                        .resize => {
+                            const dw: i32 = @as(i32, e.root_x) - @as(i32, drag_start_rx);
+                            const dh: i32 = @as(i32, e.root_y) - @as(i32, drag_start_ry);
+                            const max_u16: i32 = @intCast(std.math.maxInt(u16));
+                            const nw: u16 = @intCast(std.math.clamp(@as(i32, drag_start_w) + dw, 1, max_u16));
+                            const nh: u16 = @intCast(std.math.clamp(@as(i32, drag_start_h) + dh, 1, max_u16));
+                            const outer = model.Rect{ .x = drag_start_x, .y = drag_start_y, .w = nw, .h = nh };
+                            applyRectToClient(conn, &clients, drag_win, outer, false);
+                        },
+                        .none => {},
+                    }
                     _ = c.xcb_flush(conn);
                 }
             },
@@ -766,6 +783,7 @@ fn eventLoop(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, screen_num: c_i
                     _ = c.xcb_ungrab_pointer(conn, c.XCB_CURRENT_TIME);
                     drag_frame = 0;
                     drag_win = 0;
+                    drag_mode = .none;
                     _ = c.xcb_flush(conn);
                 }
             },
@@ -1091,7 +1109,7 @@ fn updateWorkArea(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, clients: *
     _ = c.xcb_flush(conn);
 }
 
-fn handleClientMessage(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, clients: *model.ClientList, monitors: *const model.MonitorList, e: *c.xcb_client_message_event_t, current_desktop: u32, desktop_count: u32, focused: *c.xcb_window_t, drag_win: *c.xcb_window_t, drag_frame: *c.xcb_window_t, drag_start_rx: *i16, drag_start_ry: *i16, drag_start_x: *i16, drag_start_y: *i16) u32 {
+fn handleClientMessage(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, clients: *model.ClientList, monitors: *const model.MonitorList, e: *c.xcb_client_message_event_t, current_desktop: u32, desktop_count: u32, focused: *c.xcb_window_t, drag_win: *c.xcb_window_t, drag_frame: *c.xcb_window_t, drag_mode: *DragMode, drag_start_rx: *i16, drag_start_ry: *i16, drag_start_x: *i16, drag_start_y: *i16, drag_start_w: *u16, drag_start_h: *u16) u32 {
     const net_wm_state = internAtom(conn, shared.atoms.net_wm_state) orelse return current_desktop;
     const net_wm_desktop = internAtom(conn, shared.atoms.net_wm_desktop) orelse return current_desktop;
     const net_cur = internAtom(conn, shared.atoms.net_current_desktop) orelse return current_desktop;
@@ -1192,24 +1210,11 @@ fn handleClientMessage(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, clien
         if (!clients.contains(win)) return current_desktop;
         const direction = e.data.data32[2];
         if (direction == 8) { // _NET_WM_MOVERESIZE_MOVE
-            const frame = clients.frameOf(win) orelse return current_desktop;
-            const target = if (frame != 0) frame else win;
-            const geom_cookie = c.xcb_get_geometry(conn, target);
-            const geom = c.xcb_get_geometry_reply(conn, geom_cookie, null);
-            if (geom == null) return current_desktop;
-            defer std.c.free(geom);
             const ptr_cookie = c.xcb_query_pointer(conn, screen.root);
             const ptr = c.xcb_query_pointer_reply(conn, ptr_cookie, null);
             if (ptr == null) return current_desktop;
             defer std.c.free(ptr);
-            drag_win.* = win;
-            drag_frame.* = target;
-            drag_start_rx.* = ptr.*.root_x;
-            drag_start_ry.* = ptr.*.root_y;
-            drag_start_x.* = geom.*.x;
-            drag_start_y.* = geom.*.y;
-            _ = c.xcb_grab_pointer(conn, 0, screen.root, c.XCB_EVENT_MASK_BUTTON_RELEASE | c.XCB_EVENT_MASK_POINTER_MOTION, c.XCB_GRAB_MODE_ASYNC, c.XCB_GRAB_MODE_ASYNC, c.XCB_NONE, c.XCB_NONE, c.XCB_CURRENT_TIME);
-            _ = c.xcb_flush(conn);
+            _ = startFrameDrag(conn, screen, clients, win, ptr.*.root_x, ptr.*.root_y, .move, drag_win, drag_frame, drag_mode, drag_start_rx, drag_start_ry, drag_start_x, drag_start_y, drag_start_w, drag_start_h);
         }
         return current_desktop;
     }
@@ -2323,6 +2328,8 @@ fn positionButtons(conn: *c.xcb_connection_t, clients: *const model.ClientList, 
     }
 }
 
+const DragMode = enum { none, move, resize };
+
 fn startFrameDrag(
     conn: *c.xcb_connection_t,
     screen: *c.xcb_screen_t,
@@ -2330,12 +2337,16 @@ fn startFrameDrag(
     win: c.xcb_window_t,
     root_x: i16,
     root_y: i16,
+    mode: DragMode,
     drag_win: *c.xcb_window_t,
     drag_frame: *c.xcb_window_t,
+    drag_mode: *DragMode,
     drag_start_rx: *i16,
     drag_start_ry: *i16,
     drag_start_x: *i16,
     drag_start_y: *i16,
+    drag_start_w: *u16,
+    drag_start_h: *u16,
 ) bool {
     const frame = clients.frameOf(win) orelse return false;
     const target = if (frame != 0) frame else win;
@@ -2345,10 +2356,13 @@ fn startFrameDrag(
     defer std.c.free(geom);
     drag_win.* = win;
     drag_frame.* = target;
+    drag_mode.* = mode;
     drag_start_rx.* = root_x;
     drag_start_ry.* = root_y;
     drag_start_x.* = geom.*.x;
     drag_start_y.* = geom.*.y;
+    drag_start_w.* = geom.*.width;
+    drag_start_h.* = geom.*.height;
     _ = c.xcb_grab_pointer(conn, 0, screen.root, c.XCB_EVENT_MASK_BUTTON_RELEASE | c.XCB_EVENT_MASK_POINTER_MOTION, c.XCB_GRAB_MODE_ASYNC, c.XCB_GRAB_MODE_ASYNC, c.XCB_NONE, c.XCB_NONE, c.XCB_CURRENT_TIME);
     _ = c.xcb_flush(conn);
     return true;
@@ -2364,10 +2378,13 @@ fn handleButtonPress(
     focused: *c.xcb_window_t,
     drag_win: *c.xcb_window_t,
     drag_frame: *c.xcb_window_t,
+    drag_mode: *DragMode,
     drag_start_rx: *i16,
     drag_start_ry: *i16,
     drag_start_x: *i16,
     drag_start_y: *i16,
+    drag_start_w: *u16,
+    drag_start_h: *u16,
 ) void {
     const target = e.event;
     // Button window?
@@ -2389,9 +2406,11 @@ fn handleButtonPress(
         if (focus_target != 0) clients.mruBump(focus_target);
         focused.* = focus_target;
 
-        // only start drag on left button
+        // left button moves; Mod4 + right button resizes
         if (e.detail == 1) {
-            _ = startFrameDrag(conn, screen, clients, win, e.root_x, e.root_y, drag_win, drag_frame, drag_start_rx, drag_start_ry, drag_start_x, drag_start_y);
+            _ = startFrameDrag(conn, screen, clients, win, e.root_x, e.root_y, .move, drag_win, drag_frame, drag_mode, drag_start_rx, drag_start_ry, drag_start_x, drag_start_y, drag_start_w, drag_start_h);
+        } else if (e.detail == 3 and (e.state & c.XCB_MOD_MASK_4) != 0) {
+            _ = startFrameDrag(conn, screen, clients, win, e.root_x, e.root_y, .resize, drag_win, drag_frame, drag_mode, drag_start_rx, drag_start_ry, drag_start_x, drag_start_y, drag_start_w, drag_start_h);
         }
         return;
     }
@@ -2405,8 +2424,9 @@ fn handleButtonPress(
         publishClientList(conn, screen.root, clients);
         if (focus_target != 0) clients.mruBump(focus_target);
         focused.* = focus_target;
-        if (e.detail == 1 and (e.state & c.XCB_MOD_MASK_4) != 0) {
-            if (startFrameDrag(conn, screen, clients, target, e.root_x, e.root_y, drag_win, drag_frame, drag_start_rx, drag_start_ry, drag_start_x, drag_start_y)) return;
+        if ((e.detail == 1 or e.detail == 3) and (e.state & c.XCB_MOD_MASK_4) != 0) {
+            const mode: DragMode = if (e.detail == 1) .move else .resize;
+            if (startFrameDrag(conn, screen, clients, target, e.root_x, e.root_y, mode, drag_win, drag_frame, drag_mode, drag_start_rx, drag_start_ry, drag_start_x, drag_start_y, drag_start_w, drag_start_h)) return;
         }
     }
     _ = c.xcb_allow_events(conn, c.XCB_ALLOW_REPLAY_POINTER, e.time);

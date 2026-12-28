@@ -205,4 +205,46 @@ check_eq "D3 unframed Mod4 drag moved" "$(geom_at "$D3")" "210,390,300,160"
 check_eq "D3 unframed Mod4 drag active" "$(active_window)" "$D3"
 check_not_contains "D3 unframed Mod4 drag press not replayed" "$(cat "$BASE/LIFE_D3.log")" "press event="
 
+# Mod4 + right-drag resizes a framed client from its bottom-right, keeping top-left fixed.
+xdotool keydown Super_L
+xdotool mousemove --sync 650 250
+xdotool mousedown 3
+xdotool mousemove 710 290
+xdotool mouseup 3
+xdotool keyup Super_L
+sleep 0.5
+check_eq "D2 Mod4 right-drag resized frame" "$(geom_of "$FD2")" "360x220+560+140"
+check_eq "D2 Mod4 right-drag resized client" "$(geom_at "$D2")" "560,160,360,200"
+check_not_contains "D2 Mod4 right-drag press not replayed" "$(cat "$BASE/LIFE_D2.log")" "press event="
+
+# Mod4 + right-drag on the titlebar resizes the same way.
+xdotool keydown Super_L
+xdotool mousemove --sync 650 150
+xdotool mousedown 3
+xdotool mousemove 690 180
+xdotool mouseup 3
+xdotool keyup Super_L
+sleep 0.5
+check_eq "D2 titlebar Mod4 right-drag frame" "$(geom_of "$FD2")" "400x250+560+140"
+check_eq "D2 titlebar Mod4 right-drag client" "$(geom_at "$D2")" "560,160,400,230"
+
+# Right-drag without Mod4 does not resize.
+xdotool mousemove --sync 650 250
+xdotool mousedown 3
+xdotool mousemove 690 280
+xdotool mouseup 3
+sleep 0.5
+check_eq "D2 plain right-drag unchanged" "$(geom_of "$FD2")" "400x250+560+140"
+
+# Mod4 + right-drag resizes an unframed client directly.
+xdotool keydown Super_L
+xdotool mousemove --sync 300 450
+xdotool mousedown 3
+xdotool mousemove 360 490
+xdotool mouseup 3
+xdotool keyup Super_L
+sleep 0.5
+check_eq "D3 unframed Mod4 right-drag resized" "$(geom_at "$D3")" "210,390,360,200"
+check_not_contains "D3 unframed Mod4 right-drag press not replayed" "$(cat "$BASE/LIFE_D3.log")" "press event="
+
 common_finish
