@@ -62,9 +62,13 @@ const WinAnim = struct {
     closing: bool = false,
 };
 
+const drm_format_mod_linear: u64 = 0; // DRM_FORMAT_MOD_LINEAR
+const drm_format_mod_invalid: u64 = 0x00ffffffffffffff; // DRM_FORMAT_MOD_INVALID
+
 var g_owner_win: c.xcb_window_t = 0;
 var g_overlay_win: c.xcb_window_t = 0;
 var g_has_dri3: bool = false;
+var g_dri3_has_modifiers: bool = false;
 var g_no_blur: bool = false;
 var g_no_unredirect: bool = false;
 var g_no_shadow: bool = false;
@@ -197,6 +201,14 @@ fn ensureExtensions(conn: *c.xcb_connection_t) Error!void {
             g_has_dri3 = false;
         } else {
             g_has_dri3 = true;
+            g_dri3_has_modifiers = dri3.*.major_version > 1 or (dri3.*.major_version == 1 and dri3.*.minor_version >= 2);
+            if (!g_dri3_has_modifiers) {
+                std.log.warn("DRI3 version {d}.{d} lacks buffer modifiers; using xcb_get_image texture upload fallback", .{
+                    dri3.*.major_version,
+                    dri3.*.minor_version,
+                });
+                g_has_dri3 = false;
+            }
             c.free(dri3);
         }
     } else {
@@ -278,11 +290,21 @@ const GlCtx = struct {
     tex_b: c.GLuint = 0,
     blur_w: c_int = 0,
     blur_h: c_int = 0,
+    dma_buf_modifiers: bool = false,
 
     eglCreateImageKHR: ?*const fn (c.EGLDisplay, c.EGLContext, c.EGLenum, c.EGLClientBuffer, ?[*]const c.EGLint) callconv(.c) c.EGLImageKHR = null,
     eglDestroyImageKHR: ?*const fn (c.EGLDisplay, c.EGLImageKHR) callconv(.c) c.EGLBoolean = null,
     glEGLImageTargetTexture2DOES: ?*const fn (c.GLenum, c.EGLImageKHR) callconv(.c) void = null,
 };
+
+fn eglHasExtension(display: c.EGLDisplay, name: []const u8) bool {
+    const ptr = c.eglQueryString(display, c.EGL_EXTENSIONS) orelse return false;
+    var it = std.mem.tokenizeScalar(u8, std.mem.span(ptr), ' ');
+    while (it.next()) |ext| {
+        if (std.mem.eql(u8, ext, name)) return true;
+    }
+    return false;
+}
 
 fn eglGetProc(comptime T: type, name: [*:0]const u8) ?T {
     const p = c.eglGetProcAddress(name);
@@ -356,6 +378,7 @@ fn initGl(overlay: c.xcb_window_t) Error!GlCtx {
     ctx.eglCreateImageKHR = eglGetProc(@TypeOf(ctx.eglCreateImageKHR.?), "eglCreateImageKHR");
     ctx.eglDestroyImageKHR = eglGetProc(@TypeOf(ctx.eglDestroyImageKHR.?), "eglDestroyImageKHR");
     ctx.glEGLImageTargetTexture2DOES = eglGetProc(@TypeOf(ctx.glEGLImageTargetTexture2DOES.?), "glEGLImageTargetTexture2DOES");
+    ctx.dma_buf_modifiers = eglHasExtension(ctx.display, "EGL_EXT_image_dma_buf_import_modifiers");
 
     const vs =
         \\attribute vec2 a_pos;
@@ -637,7 +660,7 @@ fn pixmapFourcc(depth: u8, bpp: u8) ?u32 {
 }
 
 fn importPixmapTextureDri3(conn: *c.xcb_connection_t, gl: *GlCtx, pm: c.xcb_pixmap_t) ?c.GLuint {
-    if (!g_has_dri3) return null;
+    if (!g_has_dri3 or !g_dri3_has_modifiers) return null;
     const create_image = gl.eglCreateImageKHR orelse return null;
     const destroy_image = gl.eglDestroyImageKHR orelse return null;
     const target_texture = gl.glEGLImageTargetTexture2DOES orelse return null;
@@ -659,6 +682,7 @@ fn importPixmapTextureDri3(conn: *c.xcb_connection_t, gl: *GlCtx, pm: c.xcb_pixm
     const height = reply.*.height;
     const depth = reply.*.depth;
     const bpp = reply.*.bpp;
+    const modifier = reply.*.modifier;
     const fourcc = pixmapFourcc(depth, bpp) orelse {
         _ = c.close(fd0);
         return null;
@@ -675,16 +699,45 @@ fn importPixmapTextureDri3(conn: *c.xcb_connection_t, gl: *GlCtx, pm: c.xcb_pixm
         return null;
     }
 
-    const attribs = [_]c.EGLint{
-        c.EGL_WIDTH,                     @as(c.EGLint, @intCast(width)),
-        c.EGL_HEIGHT,                    @as(c.EGLint, @intCast(height)),
-        c.EGL_LINUX_DRM_FOURCC_EXT,      @as(c.EGLint, @intCast(fourcc)),
-        c.EGL_DMA_BUF_PLANE0_FD_EXT,     @as(c.EGLint, @intCast(fd0)),
-        c.EGL_DMA_BUF_PLANE0_OFFSET_EXT, @as(c.EGLint, @intCast(offset)),
-        c.EGL_DMA_BUF_PLANE0_PITCH_EXT,  @as(c.EGLint, @intCast(stride)),
-        c.EGL_NONE,
-    };
-    const image = create_image(gl.display, c.EGL_NO_CONTEXT, c.EGL_LINUX_DMA_BUF_EXT, null, &attribs);
+    if (modifier == drm_format_mod_invalid) {
+        _ = c.close(fd0);
+        return null;
+    }
+    if (!gl.dma_buf_modifiers and modifier != drm_format_mod_linear) {
+        _ = c.close(fd0);
+        return null;
+    }
+    var attribs: [17]c.EGLint = undefined;
+    var ai: usize = 0;
+    attribs[ai] = c.EGL_WIDTH;
+    attribs[ai + 1] = @intCast(width);
+    ai += 2;
+    attribs[ai] = c.EGL_HEIGHT;
+    attribs[ai + 1] = @intCast(height);
+    ai += 2;
+    attribs[ai] = c.EGL_LINUX_DRM_FOURCC_EXT;
+    attribs[ai + 1] = @intCast(fourcc);
+    ai += 2;
+    attribs[ai] = c.EGL_DMA_BUF_PLANE0_FD_EXT;
+    attribs[ai + 1] = @intCast(fd0);
+    ai += 2;
+    attribs[ai] = c.EGL_DMA_BUF_PLANE0_OFFSET_EXT;
+    attribs[ai + 1] = @intCast(offset);
+    ai += 2;
+    attribs[ai] = c.EGL_DMA_BUF_PLANE0_PITCH_EXT;
+    attribs[ai + 1] = @intCast(stride);
+    ai += 2;
+    if (gl.dma_buf_modifiers) {
+        attribs[ai] = c.EGL_DMA_BUF_PLANE0_MODIFIER_LO_EXT;
+        attribs[ai + 1] = @bitCast(@as(u32, @truncate(modifier)));
+        ai += 2;
+        attribs[ai] = c.EGL_DMA_BUF_PLANE0_MODIFIER_HI_EXT;
+        attribs[ai + 1] = @bitCast(@as(u32, @truncate(modifier >> 32)));
+        ai += 2;
+    }
+    attribs[ai] = c.EGL_NONE;
+    ai += 1;
+    const image = create_image(gl.display, c.EGL_NO_CONTEXT, c.EGL_LINUX_DMA_BUF_EXT, null, attribs[0..ai].ptr);
     _ = c.close(fd0);
     if (image == c.EGL_NO_IMAGE_KHR) return null;
 

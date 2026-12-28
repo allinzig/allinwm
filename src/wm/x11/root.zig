@@ -243,6 +243,11 @@ const RawKeyState = struct {
         }
         return false;
     }
+
+    fn releaseModifier(self: *RawKeyState, keycode: u8) void {
+        if (self.isMod4(keycode)) self.mod4 = false;
+        if (self.isShift(keycode)) self.shift = false;
+    }
 };
 
 fn setupRawKeys(conn: *c.xcb_connection_t, root: c.xcb_window_t) RawKeyState {
@@ -734,6 +739,12 @@ fn eventLoop(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, screen_num: c_i
                     clean_quit = true;
                     break :event_loop;
                 }
+            },
+            c.XCB_KEY_RELEASE => {
+                if (!raw_keys.active) continue;
+                // Raw releases are not delivered for keys consumed by passive grabs.
+                const e: *c.xcb_key_release_event_t = @ptrCast(@alignCast(ev));
+                raw_keys.releaseModifier(e.detail);
             },
             c.XCB_CLIENT_MESSAGE => {
                 const e: *c.xcb_client_message_event_t = @ptrCast(@alignCast(ev));

@@ -146,4 +146,18 @@ keys q
 sleep 0.4
 check_eq "take-focus dialog closed" "$(frame_of "$TF")" ""
 
+# Releasing modifiers during a grabbed shortcut must not leave stale Mod4/Shift state.
+xdotool key super+shift+1
+sleep 0.35
+xdotool key super+2
+sleep 0.35
+check_eq "Shift does not stay stale after shifted chord" "$(current_desktop)" "1"
+check_eq "shifted chord leaves W1 on desktop 1" "$(win_desktop "$W1")" "0"
+xdotool key 1
+sleep 0.35
+check_eq "plain digit after chord does not switch desktop" "$(current_desktop)" "1"
+xdotool key super+1
+sleep 0.35
+check_eq "chord returns to desktop 1" "$(current_desktop)" "0"
+
 common_finish
