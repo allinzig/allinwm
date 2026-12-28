@@ -1186,9 +1186,9 @@ fn handleClientMessage(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, clien
         if (!clients.contains(win)) return current_desktop;
         const direction = e.data.data32[2];
         if (direction == 8) { // _NET_WM_MOVERESIZE_MOVE
-            const frame = clients.frameOf(win) orelse 0;
-            if (frame == 0) return current_desktop;
-            const geom_cookie = c.xcb_get_geometry(conn, frame);
+            const frame = clients.frameOf(win) orelse return current_desktop;
+            const target = if (frame != 0) frame else win;
+            const geom_cookie = c.xcb_get_geometry(conn, target);
             const geom = c.xcb_get_geometry_reply(conn, geom_cookie, null);
             if (geom == null) return current_desktop;
             defer std.c.free(geom);
@@ -1197,7 +1197,7 @@ fn handleClientMessage(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, clien
             if (ptr == null) return current_desktop;
             defer std.c.free(ptr);
             drag_win.* = win;
-            drag_frame.* = frame;
+            drag_frame.* = target;
             drag_start_rx.* = ptr.*.root_x;
             drag_start_ry.* = ptr.*.root_y;
             drag_start_x.* = geom.*.x;
@@ -2331,13 +2331,13 @@ fn startFrameDrag(
     drag_start_y: *i16,
 ) bool {
     const frame = clients.frameOf(win) orelse return false;
-    if (frame == 0) return false;
-    const geom_cookie = c.xcb_get_geometry(conn, frame);
+    const target = if (frame != 0) frame else win;
+    const geom_cookie = c.xcb_get_geometry(conn, target);
     const geom = c.xcb_get_geometry_reply(conn, geom_cookie, null);
     if (geom == null) return false;
     defer std.c.free(geom);
     drag_win.* = win;
-    drag_frame.* = frame;
+    drag_frame.* = target;
     drag_start_rx.* = root_x;
     drag_start_ry.* = root_y;
     drag_start_x.* = geom.*.x;

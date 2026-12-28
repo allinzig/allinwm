@@ -187,4 +187,22 @@ sleep 0.4
 check_eq "D1 click after drag active" "$(active_window)" "$D1"
 check_eq "D1 click after drag frame unchanged" "$(geom_of "$FD1")" "300x180+100+100"
 
+# Mod4 + left-drag moves an unframed client (client-side/no-decorations) directly.
+start_client LIFE_D3 150 350 motif
+D3=$LAST_WIN
+sleep 0.5
+check_eq "D3 unframed no frame" "$(frame_of "$D3")" ""
+check_eq "D3 unframed initial geometry" "$(geom_at "$D3")" "150,350,300,160"
+
+xdotool keydown Super_L
+xdotool mousemove --sync 200 400
+xdotool mousedown 1
+xdotool mousemove 260 440
+xdotool mouseup 1
+xdotool keyup Super_L
+sleep 0.5
+check_eq "D3 unframed Mod4 drag moved" "$(geom_at "$D3")" "210,390,300,160"
+check_eq "D3 unframed Mod4 drag active" "$(active_window)" "$D3"
+check_not_contains "D3 unframed Mod4 drag press not replayed" "$(cat "$BASE/LIFE_D3.log")" "press event="
+
 common_finish
