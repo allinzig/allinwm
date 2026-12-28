@@ -1,0 +1,98 @@
+#!/usr/bin/env bash
+set -u
+
+SUITE=docks
+source "$(dirname "$0")/common.sh"
+
+start_wm "$BASE/allinwm.log"
+
+wa4() { workarea | cut -d, -f1-4 | tr -d ' '; }
+stacking_last() {
+  xprop -root -notype _NET_CLIENT_LIST_STACKING 2>/dev/null |
+    sed 's/.*# //' | tr ',' '\n' | tail -1 | tr -d ' '
+}
+start_tracked_dock() {
+  local title=$1 px=$2 py=$3 w=$4 h=$5 strut=$6 spec=${7:-} log
+  log="$BASE/$title.log"
+  rm -f "$log"
+  "$BASE/bin/xcb_dock_client" "$title" "$log" "$px" "$py" "$w" "$h" "$strut" "$spec" >/dev/null 2>&1 &
+  DOCK_LAST_PID=$!
+  PIDS+=("$DOCK_LAST_PID")
+  wait_log_window "$log"
+  DOCK_LAST_WIN=$LAST_WIN
+}
+stop_dock() {
+  local pid=$1
+  kill "$pid" 2>/dev/null || true
+  wait "$pid" 2>/dev/null || true
+  sleep 0.5
+}
+
+check_eq "initial workarea" "$(wa4)" "0,0,1024,600"
+
+start_client CLIENT 100 100
+CLIENT_W=$LAST_WIN
+sleep 0.4
+CLIENT_F=$(frame_of "$CLIENT_W")
+if [ -n "$CLIENT_F" ]; then pass "normal client has a frame"; else fail "normal client has no frame"; fi
+check_eq "normal client initial frame" "$(geom_of "$CLIENT_F")" "300x180+100+100"
+check_eq "normal client initially active" "$(active_window)" "$CLIENT_W"
+
+# A full-width bottom dock reserves a work area strip and stacks above clients.
+start_tracked_dock DOCK_BOTTOM 0 550 1024 50 50
+BOTTOM_PID=$DOCK_LAST_PID
+BOTTOM_W=$DOCK_LAST_WIN
+sleep 0.5
+check_eq "bottom dock reserves workarea" "$(wa4)" "0,0,1024,550"
+check_eq "dock is sticky" "$(win_desktop "$BOTTOM_W")" "4294967295"
+check_eq "dock is mapped" "$(map_of "$BOTTOM_W")" "2"
+check_eq "dock is unframed" "$(frame_of "$BOTTOM_W")" ""
+check_eq "dock does not steal focus" "$(active_window)" "$CLIENT_W"
+check_eq "dock stacks above clients" "$(stacking_last)" "$BOTTOM_W"
+
+# Changing the partial strut property at runtime updates the work area.
+xprop -id "$BOTTOM_W" -f _NET_WM_STRUT_PARTIAL 32c -set _NET_WM_STRUT_PARTIAL "0, 0, 0, 80, 0, 0, 0, 0, 0, 0, 0, 1023"
+sleep 0.5
+check_eq "runtime strut update reserves workarea" "$(wa4)" "0,0,1024,520"
+xdotool windowmove "$CLIENT_W" 100 450
+sleep 0.4
+check_eq "client move clamps to dock workarea" "$(geom_of "$CLIENT_F")" "300x180+100+340"
+check_eq "client move clamps to dock workarea client" "$(geom_at "$CLIENT_W")" "100,360,300,160"
+
+# Partial struts apply only when their edge span intersects the monitor.
+start_tracked_dock DOCK_TOP_OVER 0 0 1024 30 30 "top,512,1023"
+TOP_OVER_PID=$DOCK_LAST_PID
+sleep 0.5
+check_eq "overlapping top partial strut applies" "$(wa4)" "0,30,1024,490"
+
+start_tracked_dock DOCK_TOP_NONE 0 0 1024 40 40 "top,2000,3000"
+TOP_NONE_PID=$DOCK_LAST_PID
+sleep 0.5
+check_eq "non-overlapping top partial strut ignored" "$(wa4)" "0,30,1024,490"
+
+start_tracked_dock DOCK_LEFT_NONE 0 0 20 600 20 "left,2000,3000"
+LEFT_NONE_PID=$DOCK_LAST_PID
+sleep 0.5
+check_eq "non-overlapping left partial strut ignored" "$(wa4)" "0,30,1024,490"
+
+start_tracked_dock DOCK_LEFT_OVER 0 0 20 600 20 "left,0,599"
+LEFT_OVER_PID=$DOCK_LAST_PID
+sleep 0.5
+check_eq "overlapping left partial strut applies" "$(wa4)" "20,30,1004,490"
+
+# Plain _NET_WM_STRUT ignores partial spans and always reserves its edge.
+start_tracked_dock DOCK_RIGHT_PLAIN 999 0 25 600 25 "right,2000,3000,plain"
+RIGHT_PLAIN_PID=$DOCK_LAST_PID
+sleep 0.5
+check_eq "plain strut applies regardless of span" "$(wa4)" "20,30,979,490"
+
+# Removing docks updates the work area again.
+stop_dock "$BOTTOM_PID"
+check_eq "removing bottom dock updates workarea" "$(wa4)" "20,30,979,570"
+for p in "$TOP_OVER_PID" "$TOP_NONE_PID" "$LEFT_NONE_PID" "$LEFT_OVER_PID" "$RIGHT_PLAIN_PID"; do
+  stop_dock "$p"
+done
+check_eq "removing all docks restores workarea" "$(wa4)" "0,0,1024,600"
+check_eq "client remains active after dock removal" "$(active_window)" "$CLIENT_W"
+
+common_finish

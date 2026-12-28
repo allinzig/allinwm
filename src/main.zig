@@ -8,7 +8,13 @@ fn runWm(ctx: *args.Context) !u8 {
     const replace = ctx.flagBool("replace");
     std.log.info("{s} wm {s} - {s}", .{ shared.brand.name, shared.brand.version, shared.brand.tagline });
     wm_x11.run(replace) catch |err| {
-        std.log.err("wm exiting: {s}", .{@errorName(err)});
+        const hint: []const u8 = switch (err) {
+            error.ConnectFailed => "cannot reach the X server; check DISPLAY and that the X server is running",
+            error.NoScreen => "the X display has no usable screen",
+            error.WmAlreadyRunning => "another window manager owns the screen; stop it or pass --replace",
+            error.ConnectionLost => "the X connection was lost; check the X server and rerun allinwm",
+        };
+        std.log.err("wm exiting: {s}: {s}", .{ @errorName(err), hint });
         return 1;
     };
     return 0;
@@ -23,7 +29,20 @@ fn runComp(ctx: *args.Context) !u8 {
     const no_round_corners = ctx.flagBool("no-round-corners");
     std.log.info("{s} comp {s} - {s}", .{ shared.brand.name, shared.brand.version, shared.brand.tagline });
     comp_x11.run(replace, no_blur, no_unredirect, no_shadow, no_animations, no_round_corners) catch |err| {
-        std.log.err("comp exiting: {s}", .{@errorName(err)});
+        const hint: []const u8 = switch (err) {
+            error.ConnectFailed => "cannot reach the X server; check DISPLAY and that the X server is running",
+            error.NoScreen => "the X display has no usable screen",
+            error.CompositeMissing => "the X server does not provide XComposite; enable the Composite extension",
+            error.DamageMissing => "the X server does not provide XDamage; enable the XDamage extension",
+            error.FixesMissing => "the X server does not provide XFixes; check DISPLAY and X server extensions",
+            error.RenderMissing => "the X server does not provide XRender; check DISPLAY and X server extensions",
+            error.Dri3Missing => "DRI3 is unavailable on this X server/GPU; check DISPLAY and graphics drivers",
+            error.AnotherCompositorRunning => "another compositor owns _NET_WM_CM_S0; stop it or pass --replace",
+            error.SelectionFailed => "could not claim _NET_WM_CM_S0; stop the existing compositor or pass --replace",
+            error.EglInitFailed => "failed to initialize EGL; check DISPLAY and graphics drivers",
+            error.GlProgramFailed => "failed to build GL shaders; check the graphics driver and EGL support",
+        };
+        std.log.err("comp exiting: {s}: {s}", .{ @errorName(err), hint });
         return 1;
     };
     return 0;

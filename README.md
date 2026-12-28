@@ -51,6 +51,22 @@ X11 only (no Wayland).
 - **Compositor fallback:** uses DRI3+EGL when available; falls back to `xcb_get_image` upload when DRI3 is missing (slower, e.g. Xephyr).
 - **Distros:** no official packages yet. Use the prebuilt Linux x86_64 release or build from source on Linux distributions that provide the X11/EGL dev libraries below (Arch, Debian/Ubuntu, Fedora tested by package names).
 
+## Verification matrix
+
+Automated nested-Xephyr regression suites (`tests/xephyr/run.sh`) are the verified baseline for this repository:
+
+| Suite | Verified behavior |
+|---|---|
+| `suite-foundation.sh` | EWMH surface, `WM_STATE`/frame extents/client state, minimize/restore, fullscreen, sticky, hidden/urgent, close |
+| `suite-focus.sh` | Focus-stealing prevention, pager activation, urgency clearing, modal transients, focus fallbacks, `WM_HINTS.input` |
+| `suite-configure.sh` | Min/max/increment/aspect hints, gravity, off-screen/oversized rescue, tiled configure rejection |
+| `suite-docks.sh` | Partial/full struts, per-monitor work area, runtime strut updates, docks above normal windows, removal restore |
+| `suite-startup.sh` | Duplicate startup error, failed `--replace` diagnostics, clean quit preservation, recovery after replacement failure, connection-loss exit |
+| `suite-randr.sh` | Runtime RandR mode change updates `_NET_WORKAREA`, re-tiles maximized/fullscreen clients, rescues off-screen normal clients, restores mode |
+| Existing suites | `suite-lifecycle.sh`, `suite-config.sh`, `suite-dialogs.sh`, `suite-shutdown.sh` |
+
+**Real X11 sessions (Xfce4, MATE, LXQt panels, bare-metal, multi-monitor hotplug): `BLOCKED` in the current nested test environment.** Validate those manually in your own X11 session before treating them as verified.
+
 ## Prerequisites (plain language)
 
 You need:
@@ -364,13 +380,38 @@ Startup continues with defaults for invalid/missing values.
 
 ### Monitors / multi-display
 - RandR monitors are detected at startup and screen-change events.
-- Work area uses primary monitor heuristics.
-- Manual monitor layout controls are not implemented yet.
+- `_NET_WORKAREA` is recomputed after runtime RandR changes; maximized/fullscreen clients re-tile and normal clients that end up off-screen are rescued into the monitor work area.
+- Monitor primary selection uses the RandR primary output when available, with a sensible fallback for single-output Xephyr setups.
+- Manual monitor layout controls are not implemented; use your desktop's display settings or `xrandr` to change modes/layout.
 
 ### Animations / blur (compositor)
 - The compositor (`allinwm comp`) includes animations, blur, shadows, and rounded corners.
 - Disable effects with `--no-animations`, `--no-blur`, `--no-shadow`, `--no-round-corners`, or `--no-unredirect`.
 - `_ALLINWM_*` X11 properties exist as optional hints (advanced/integration use).
+
+## Implemented X11 behavior notes
+
+### Focus, dialogs, and urgency
+- Focus-stealing prevention blocks background `_NET_ACTIVE_WINDOW` source-1 requests unless the request carries a fresh user timestamp; pager/source-2 activation is allowed. Denied requests mark the client urgent/demands-attention instead of stealing focus.
+- Explicit `_NET_WM_STATE_MODAL` transients block their transient ancestors; closing the modal restores parent focus. Non-modal transient dialogs do not block their parent.
+- Transient dialogs are centered over their parent and clamped to the parent's monitor work area; other dialogs are centered in the active work area.
+- `WM_HINTS.input` is honored: no-input clients without `WM_TAKE_FOCUS` do not receive X input focus, while clients using `WM_TAKE_FOCUS` receive the focus message instead of direct input focus.
+- Urgent/attention windows use the warning frame color; focusing the client clears urgency.
+
+### Size hints, configure requests, and geometry
+- Min/max size, resize increments, aspect ratio, and window gravity hints are enforced on configure requests and rescues.
+- Framed client configure coordinates are interpreted as frame position; off-screen or oversized geometry is clamped/rescued inside the monitor work area.
+- Maximized/fullscreen clients ignore conflicting client geometry requests and follow their monitor/work area.
+
+### Docks, struts, and work area
+- `_NET_WM_STRUT` and `_NET_WM_STRUT_PARTIAL` are read from dock windows, including runtime property changes and dock removal.
+- Partial struts only reduce the work area of monitors whose edge range they overlap. Docks stay above normal windows and are sticky/unfocused.
+
+### Startup, replacement, and shutdown
+- Starting `allinwm` without `--replace` while another WM owns `WM_S0` exits nonzero with an actionable message.
+- `--replace` claims `WM_S0` and waits briefly for `SubstructureRedirect`. If that fails, `allinwm` logs the denial clearly and exits nonzero.
+- X11 selection ownership belongs to the requesting client, so a failed `--replace` cannot restore another WM's previous `WM_S0` ownership. On failure `allinwm` explicitly releases `WM_S0` to unowned; restart the previous WM or stop the blocking WM and start `allinwm` again.
+- On X connection loss, `allinwm` logs a recovery hint, exits nonzero without hanging or spinning, and skips cleanup when the connection is gone.
 
 ## Quick first-launch walkthrough
 
@@ -414,7 +455,10 @@ Look for lines like `info: ...`, `warn: ...`, `error: ...`.
 No X display. Set `DISPLAY` or run inside X/Xephyr.
 
 #### "Another WM is running" / cannot claim selection
-Another WM/compositor owns the selection. Stop it or use `--replace`.
+Another WM/compositor owns the selection. Stop it or use `--replace`. If `--replace` itself fails, another WM still owns the screen (for example one refusing replacement); check the log for `SubstructureRedirect denied` and stop the blocking WM first. A failed replace leaves `WM_S0` unowned because the previous owner cannot be restored from another client's connection.
+
+#### X connection lost
+If the X server/session dies, `allinwm` exits nonzero with `X connection lost` / `check the X server and rerun allinwm`. Start a new X session and relaunch it.
 
 #### No terminal opens on Mod4+Return
 - Install `xterm`, or set `terminal=` in `~/.config/allinwm/config`.
@@ -470,7 +514,7 @@ Or remove `~/.config/allinwm/config` manually. Then reload (`Mod4+Shift+C`) or r
 - No configurable keybinds (keybinds are fixed; some behavior is configurable).
 - No keyboard window move/resize/rearrange.
 - Workspace count is configurable (1-9) but workspaces cannot be named dynamically.
-- Basic focus model; optional `focus_follows_mouse=`.
+- Focus handling covers activation requests, modality, urgency, and input hints; optional `focus_follows_mouse=` remains basic.
 - No window rules.
 - Frame/titlebar is minimal (no title text/font rendering).
 - Config supports `terminal=`, `desktops=`, `focus_color=`, `normal_color=`, `focus_follows_mouse=`, `border_width=` only.

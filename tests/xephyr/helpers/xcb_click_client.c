@@ -41,6 +41,20 @@ int main(int argc, char **argv) {
         }
         free(prop_r); free(val_r);
     }
+    if (strstr(mode, "min") || strstr(mode, "max") || strstr(mode, "inc") || strstr(mode, "aspect")) {
+        uint32_t nh[18] = {0};
+        uint32_t flags = 0;
+        if (strstr(mode, "min")) { flags |= 0x10; nh[5] = 250; nh[6] = 180; }
+        if (strstr(mode, "max")) { flags |= 0x20; nh[7] = 400; nh[8] = 300; }
+        if (strstr(mode, "inc")) { flags |= 0x40 | 0x100; nh[9] = 50; nh[10] = 40; nh[15] = 10; nh[16] = 20; }
+        if (strstr(mode, "aspect")) { flags |= 0x80; nh[11] = 4; nh[12] = 3; nh[13] = 4; nh[14] = 3; }
+        nh[0] = flags;
+        xcb_intern_atom_reply_t *nr = xcb_intern_atom_reply(c, xcb_intern_atom(c, 0, 17, "WM_NORMAL_HINTS"), NULL);
+        if (nr) {
+            xcb_change_property(c, XCB_PROP_MODE_REPLACE, win, nr->atom, XCB_ATOM_WM_SIZE_HINTS, 32, 18, nh);
+            free(nr);
+        }
+    }
     xcb_window_t child = xcb_generate_id(c);
     uint32_t child_vals[] = { screen->white_pixel,
                               XCB_EVENT_MASK_BUTTON_PRESS | XCB_EVENT_MASK_BUTTON_RELEASE | XCB_EVENT_MASK_EXPOSURE };

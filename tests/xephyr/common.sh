@@ -15,7 +15,7 @@ rm -rf "$BASE"
 mkdir -p "$BASE/config/allinwm" "$BASE/run" "$BASE/home" "$BASE/bin"
 chmod 700 "$BASE/run"
 
-for helper in xcb_click_client xcb_dialog_client xcb_dock_client xdumptree xcb_winattr; do
+for helper in xcb_click_client xcb_dialog_client xcb_dock_client xcb_activate xcb_wm_dummy xcb_input_focus xdumptree xcb_winattr; do
   cc -O2 -o "$BASE/bin/$helper" "$ROOT/tests/xephyr/helpers/$helper.c" -lxcb || {
     echo "failed to compile helper: $helper" >&2
     exit 1
@@ -252,12 +252,16 @@ start_dialog() {
 }
 
 start_dock() {
-  local title=$1 px=$2 py=$3 w=$4 h=$5 strut=$6 log
+  local title=$1 px=$2 py=$3 w=$4 h=$5 strut=$6 spec=${7:-} log
   log="$BASE/$title.log"
   rm -f "$log"
-  "$BASE/bin/xcb_dock_client" "$title" "$log" "$px" "$py" "$w" "$h" "$strut" >/dev/null 2>&1 &
+  "$BASE/bin/xcb_dock_client" "$title" "$log" "$px" "$py" "$w" "$h" "$strut" "$spec" >/dev/null 2>&1 &
   PIDS+=("$!")
   wait_log_window "$log"
+}
+
+workarea() {
+  xprop -root -notype _NET_WORKAREA 2>/dev/null | sed -n 's/.*= //p' | head -1
 }
 
 common_finish() {

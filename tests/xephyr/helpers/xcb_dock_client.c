@@ -23,11 +23,36 @@ int main(int argc, char **argv) {
     xcb_change_property(c, XCB_PROP_MODE_REPLACE, win, tp, XCB_ATOM_ATOM, 32, 1, &dock);
     r = xcb_intern_atom_reply(c, xcb_intern_atom(c, 0, strlen("_NET_WM_STRUT_PARTIAL"), "_NET_WM_STRUT_PARTIAL"), NULL);
     xcb_atom_t sp = r ? r->atom : XCB_ATOM_NONE; free(r);
-    uint32_t partial[12] = {0, 0, 0, (uint32_t)sb, 0, 0, 0, 0, 0, 0, 0, 1024};
-    xcb_change_property(c, XCB_PROP_MODE_REPLACE, win, sp, XCB_ATOM_CARDINAL, 32, 12, partial);
+    const char *spec = argc > 8 ? argv[8] : "";
+    char edge[16] = "bottom";
+    int start = 0, end = 1024, plain = 0;
+    if (spec[0]) {
+        char buf[64];
+        snprintf(buf, sizeof(buf), "%s", spec);
+        char *tok = strtok(buf, ",");
+        if (tok) snprintf(edge, sizeof(edge), "%s", tok);
+        tok = strtok(NULL, ",");
+        if (tok) start = atoi(tok);
+        tok = strtok(NULL, ",");
+        if (tok) end = atoi(tok);
+        tok = strtok(NULL, ",");
+        if (tok && strstr(tok, "plain")) plain = 1;
+    }
+    uint32_t partial[12] = {0};
+    uint32_t strut[4] = {0};
+    int edge_idx = 3;
+    if (strcmp(edge, "left") == 0) edge_idx = 0;
+    else if (strcmp(edge, "right") == 0) edge_idx = 1;
+    else if (strcmp(edge, "top") == 0) edge_idx = 2;
+    strut[edge_idx] = (uint32_t)sb;
+    partial[edge_idx] = (uint32_t)sb;
+    partial[4 + edge_idx * 2] = (uint32_t)start;
+    partial[5 + edge_idx * 2] = (uint32_t)end;
+    if (!plain) {
+        xcb_change_property(c, XCB_PROP_MODE_REPLACE, win, sp, XCB_ATOM_CARDINAL, 32, 12, partial);
+    }
     r = xcb_intern_atom_reply(c, xcb_intern_atom(c, 0, strlen("_NET_WM_STRUT"), "_NET_WM_STRUT"), NULL);
     xcb_atom_t s = r ? r->atom : XCB_ATOM_NONE; free(r);
-    uint32_t strut[4] = {0, 0, 0, (uint32_t)sb};
     xcb_change_property(c, XCB_PROP_MODE_REPLACE, win, s, XCB_ATOM_CARDINAL, 32, 4, strut);
     xcb_map_window(c, win);
     xcb_flush(c);

@@ -22,8 +22,32 @@ pub const StateFlags = struct {
     fullscreen: bool = false,
     hidden: bool = false,
     above: bool = false,
+    below: bool = false,
+    modal: bool = false,
+    sticky: bool = false,
+    skip_taskbar: bool = false,
+    skip_pager: bool = false,
+    shaded: bool = false,
     urgent: bool = false,
     ignore_unmap: bool = false,
+};
+
+/// `_NET_WM_STRUT_PARTIAL` data. `partial=false` represents plain 4-value
+/// `_NET_WM_STRUT`, where every nonzero edge applies to every monitor.
+pub const PartialStrut = struct {
+    left: u32 = 0,
+    right: u32 = 0,
+    top: u32 = 0,
+    bottom: u32 = 0,
+    left_start_y: u32 = 0,
+    left_end_y: u32 = 0,
+    right_start_y: u32 = 0,
+    right_end_y: u32 = 0,
+    top_start_x: u32 = 0,
+    top_end_x: u32 = 0,
+    bottom_start_x: u32 = 0,
+    bottom_end_x: u32 = 0,
+    partial: bool = false,
 };
 
 pub const ClientList = struct {
@@ -36,6 +60,8 @@ pub const ClientList = struct {
     desktops: [256]u32 = undefined,
     saved: [256]Rect = undefined,
     states: [256]StateFlags = undefined,
+    transients: [256]u32 = undefined,
+    struts: [256]PartialStrut = undefined,
     len: usize = 0,
 
     pub fn add(self: *ClientList, win: u32, frame: u32, desktop: u32) bool {
@@ -49,6 +75,8 @@ pub const ClientList = struct {
         self.desktops[self.len] = desktop;
         self.saved[self.len] = .{};
         self.states[self.len] = .{};
+        self.transients[self.len] = 0;
+        self.struts[self.len] = .{};
         self.len += 1;
         return true;
     }
@@ -65,6 +93,8 @@ pub const ClientList = struct {
                 self.desktops[i] = self.desktops[self.len - 1];
                 self.saved[i] = self.saved[self.len - 1];
                 self.states[i] = self.states[self.len - 1];
+                self.transients[i] = self.transients[self.len - 1];
+                self.struts[i] = self.struts[self.len - 1];
                 self.len -= 1;
                 return;
             }
@@ -113,6 +143,27 @@ pub const ClientList = struct {
         self.saved[i] = r;
     }
 
+    pub fn transientFor(self: *const ClientList, win: u32) ?u32 {
+        const i = self.indexOf(win) orelse return null;
+        const t = self.transients[i];
+        return if (t == 0) null else t;
+    }
+
+    pub fn setTransientFor(self: *ClientList, win: u32, parent: u32) void {
+        const i = self.indexOf(win) orelse return;
+        self.transients[i] = parent;
+    }
+
+    pub fn strutOf(self: *const ClientList, win: u32) ?PartialStrut {
+        const i = self.indexOf(win) orelse return null;
+        return self.struts[i];
+    }
+
+    pub fn setStrut(self: *ClientList, win: u32, strut: PartialStrut) void {
+        const i = self.indexOf(win) orelse return;
+        self.struts[i] = strut;
+    }
+
     pub fn frameOf(self: *const ClientList, win: u32) ?u32 {
         const i = self.indexOf(win) orelse return null;
         return self.frames[i];
@@ -151,6 +202,8 @@ pub const ClientList = struct {
         const d = self.desktops[i];
         const s = self.saved[i];
         const st = self.states[i];
+        const tr = self.transients[i];
+        const sr = self.struts[i];
         var j: usize = i;
         while (j + 1 < self.len) : (j += 1) {
             self.items[j] = self.items[j + 1];
@@ -161,6 +214,8 @@ pub const ClientList = struct {
             self.desktops[j] = self.desktops[j + 1];
             self.saved[j] = self.saved[j + 1];
             self.states[j] = self.states[j + 1];
+            self.transients[j] = self.transients[j + 1];
+            self.struts[j] = self.struts[j + 1];
         }
         self.items[self.len - 1] = w;
         self.frames[self.len - 1] = f;
@@ -170,6 +225,8 @@ pub const ClientList = struct {
         self.desktops[self.len - 1] = d;
         self.saved[self.len - 1] = s;
         self.states[self.len - 1] = st;
+        self.transients[self.len - 1] = tr;
+        self.struts[self.len - 1] = sr;
     }
 
     pub fn mruNext(self: *const ClientList, focused: u32, current_desktop: u32) ?u32 {
@@ -321,3 +378,30 @@ test "MRU skips hidden windows" {
     try std.testing.expectEqual(@as(?u32, 2), c.mruTop(0));
 }
 
+
+test "ClientList preserves transient and strut across remove and mruBump" {
+    var c: ClientList = .{};
+    _ = c.add(1, 10, 0);
+    _ = c.add(2, 20, 0);
+    _ = c.add(3, 30, 0);
+    c.setTransientFor(2, 1);
+    const strut: PartialStrut = .{ .top = 24, .top_start_x = 10, .top_end_x = 200, .partial = true };
+    c.setStrut(2, strut);
+    c.mruBump(2);
+    try std.testing.expectEqual(@as(?u32, 1), c.transientFor(2));
+    try std.testing.expectEqual(strut, c.strutOf(2).?);
+    c.remove(1);
+    try std.testing.expectEqual(@as(?u32, 1), c.transientFor(2));
+    try std.testing.expectEqual(strut, c.strutOf(2).?);
+}
+
+test "StateFlags exposes extended EWMH states independently" {
+    var st: StateFlags = .{};
+    st.below = true;
+    st.modal = true;
+    st.sticky = true;
+    st.skip_taskbar = true;
+    st.skip_pager = true;
+    st.shaded = true;
+    try std.testing.expect(!st.maximized_h and st.below and st.modal and st.sticky);
+}
