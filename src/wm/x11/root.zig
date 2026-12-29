@@ -628,6 +628,7 @@ fn eventLoop(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, screen_num: c_i
     publishCurrentDesktop(conn, root, current_desktop);
     publishConfigStatus(conn, root, configStatus());
     updateWorkArea(conn, screen, &clients, desktop_count);
+    applyWorkAreaToClients(conn, screen, &clients, monitors, current_desktop);
     initTitleFont(conn, screen);
     for (clients.items[0..clients.len]) |cw| {
         syncWindowTitle(conn, &clients, cw);
@@ -691,6 +692,9 @@ fn eventLoop(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, screen_num: c_i
                 }
                 publishClientList(conn, root, &clients);
                 updateWorkArea(conn, screen, &clients, desktop_count);
+                if (clients.strutOf(e.window) != null) {
+                    applyWorkAreaToClients(conn, screen, &clients, monitors, current_desktop);
+                }
             },
             c.XCB_CONFIGURE_REQUEST => {
                 const e: *c.xcb_configure_request_event_t = @ptrCast(@alignCast(ev));
@@ -705,6 +709,7 @@ fn eventLoop(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, screen_num: c_i
                     publishClientList(conn, root, &clients);
                     publishActiveWindow(conn, root, focused);
                     updateWorkArea(conn, screen, &clients, desktop_count);
+                    applyWorkAreaToClients(conn, screen, &clients, monitors, current_desktop);
                 }
             },
             c.XCB_UNMAP_NOTIFY => {
@@ -730,6 +735,7 @@ fn eventLoop(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, screen_num: c_i
                         publishClientList(conn, root, &clients);
                         publishActiveWindow(conn, root, focused);
                         updateWorkArea(conn, screen, &clients, desktop_count);
+                        applyWorkAreaToClients(conn, screen, &clients, monitors, current_desktop);
                     }
                     continue;
                 }
@@ -750,6 +756,7 @@ fn eventLoop(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, screen_num: c_i
                     publishClientList(conn, root, &clients);
                     publishActiveWindow(conn, root, focused);
                     updateWorkArea(conn, screen, &clients, desktop_count);
+                    applyWorkAreaToClients(conn, screen, &clients, monitors, current_desktop);
                 }
             },
             c.XCB_GE_GENERIC => {
@@ -1161,6 +1168,26 @@ fn updateWorkArea(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, clients: *
     _ = c.xcb_flush(conn);
 }
 
+fn applyWorkAreaToClients(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, clients: *const model.ClientList, monitors: *const model.MonitorList, current_desktop: u32) void {
+    for (clients.items[0..clients.len]) |cw| {
+        const cs = clients.state(cw) orelse continue;
+        if (cs.hidden) continue;
+        if (isTiledState(cs)) {
+            applyTiledGeometry(conn, screen, clients, monitors, cw, cs);
+            continue;
+        }
+        if (isWorkAreaExempt(conn, cw)) continue;
+        const d = clients.desktopOf(cw) orelse current_desktop;
+        if (d != 0xFFFFFFFF and d != current_desktop) continue;
+        const wa = workAreaForWindow(conn, screen, clients, monitors, cw);
+        const r = windowRect(conn, clients, cw);
+        const nr = logic.rescuesRect(wa, r);
+        if (nr.x != r.x or nr.y != r.y or nr.w != r.w or nr.h != r.h) {
+            applyRectToClient(conn, clients, cw, nr, false);
+        }
+    }
+}
+
 fn handleClientMessage(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, clients: *model.ClientList, monitors: *const model.MonitorList, e: *c.xcb_client_message_event_t, current_desktop: u32, desktop_count: u32, focused: *c.xcb_window_t, drag_win: *c.xcb_window_t, drag_frame: *c.xcb_window_t, drag_mode: *DragMode, drag_start_rx: *i16, drag_start_ry: *i16, drag_start_x: *i16, drag_start_y: *i16, drag_start_w: *u16, drag_start_h: *u16) u32 {
     const net_wm_state = internAtom(conn, shared.atoms.net_wm_state) orelse return current_desktop;
     const net_wm_desktop = internAtom(conn, shared.atoms.net_wm_desktop) orelse return current_desktop;
@@ -1311,6 +1338,7 @@ fn applyTiledGeometry(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, client
             r.y = wa.y;
             r.h = wa.h;
         }
+        r = logic.rescuesRect(wa, r);
         applyRectToClient(conn, clients, win, r, false);
     }
 }
@@ -1509,23 +1537,7 @@ fn handlePropertyNotify(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, clie
     if (e.atom == strut_partial or e.atom == strut) {
         clients.setStrut(win, readDockStrut(conn, win));
         updateWorkArea(conn, screen, clients, desktop_count);
-        for (clients.items[0..clients.len]) |cw| {
-            const cs = clients.state(cw) orelse continue;
-            if (cs.hidden) continue;
-            if (isTiledState(cs)) {
-                applyTiledGeometry(conn, screen, clients, monitors, cw, cs);
-                continue;
-            }
-            if (isWorkAreaExempt(conn, cw)) continue;
-            const d = clients.desktopOf(cw) orelse current_desktop;
-            if (d != 0xFFFFFFFF and d != current_desktop) continue;
-            const wa = workAreaForWindow(conn, screen, clients, monitors, cw);
-            const r = windowRect(conn, clients, cw);
-            const nr = logic.rescuesRect(wa, r);
-            if (nr.x != r.x or nr.y != r.y or nr.w != r.w or nr.h != r.h) {
-                applyRectToClient(conn, clients, cw, nr, false);
-            }
-        }
+        applyWorkAreaToClients(conn, screen, clients, monitors, current_desktop);
         _ = c.xcb_flush(conn);
         return;
     }

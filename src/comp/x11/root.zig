@@ -69,7 +69,6 @@ const drm_format_mod_linear: u64 = 0; // DRM_FORMAT_MOD_LINEAR
 const drm_format_mod_invalid: u64 = 0x00ffffffffffffff; // DRM_FORMAT_MOD_INVALID
 
 var g_owner_win: c.xcb_window_t = 0;
-var g_overlay_win: c.xcb_window_t = 0;
 var g_has_dri3: bool = false;
 var g_dri3_has_modifiers: bool = false;
 var g_no_blur: bool = false;
@@ -381,14 +380,6 @@ fn ensureExtensions(conn: *c.xcb_connection_t) Error!void {
     }
 }
 
-fn setEmptyInputShape(conn: *c.xcb_connection_t, overlay: c.xcb_window_t) void {
-    const region = c.xcb_generate_id(conn);
-    _ = c.xcb_xfixes_create_region(conn, region, 0, null);
-    _ = c.xcb_xfixes_set_window_shape_region(conn, overlay, c.XCB_SHAPE_SK_INPUT, 0, 0, region);
-    _ = c.xcb_xfixes_destroy_region(conn, region);
-    _ = c.xcb_flush(conn);
-}
-
 fn setupSignals() c_int {
     var mask: c.sigset_t = undefined;
     _ = c.sigemptyset(&mask);
@@ -515,7 +506,7 @@ fn compileShader(kind: c.GLenum, src: [*:0]const u8) ?c.GLuint {
     return s;
 }
 
-fn initGl(overlay: c.xcb_window_t) Error!GlCtx {
+fn initGl(window: c.xcb_window_t) Error!GlCtx {
     var ctx: GlCtx = .{};
     ctx.display = c.eglGetDisplay(c.EGL_DEFAULT_DISPLAY);
     if (ctx.display == c.EGL_NO_DISPLAY) return error.EglInitFailed;
@@ -544,7 +535,7 @@ fn initGl(overlay: c.xcb_window_t) Error!GlCtx {
         return error.EglInitFailed;
     }
 
-    ctx.surface = c.eglCreateWindowSurface(ctx.display, config, @intCast(overlay), null);
+    ctx.surface = c.eglCreateWindowSurface(ctx.display, config, @intCast(window), null);
     if (ctx.surface == c.EGL_NO_SURFACE) {
         _ = c.eglDestroyContext(ctx.display, ctx.context);
         _ = c.eglTerminate(ctx.display);
@@ -1264,7 +1255,7 @@ fn detachDamage(conn: *c.xcb_connection_t, w: *model.Win) void {
 
 fn addWindow(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, stack: *model.Stack, win: c.xcb_window_t, atoms: Atoms) void {
     if (stack.indexOf(win) != null) return;
-    if (win == g_owner_win or win == g_overlay_win) return;
+    if (win == g_owner_win) return;
     const tree_cookie = c.xcb_query_tree(conn, win);
     const tree = c.xcb_query_tree_reply(conn, tree_cookie, null);
     if (tree == null) return;
@@ -1731,7 +1722,7 @@ fn logCompMetrics(prefix: []const u8, stats: *const model.FrameStats, wall_ns: i
     );
 }
 
-fn eventLoop(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, stack: *model.Stack, gl: *GlCtx, atoms: Atoms, overlay: c.xcb_window_t, sfd: c_int, efd: c_int) void {
+fn eventLoop(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, stack: *model.Stack, gl: *GlCtx, atoms: Atoms, sfd: c_int, efd: c_int) void {
     const root = screen.root;
     const damage_base = extensionFirstEvent(conn, "DAMAGE");
     const damage_notify = damage_base + @as(u8, @intCast(c.XCB_DAMAGE_NOTIFY));
@@ -1763,7 +1754,6 @@ fn eventLoop(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, stack: *model.S
             switch (etype) {
                 c.XCB_CREATE_NOTIFY => {
                     const e: *c.xcb_create_notify_event_t = @ptrCast(@alignCast(ev));
-                    if (e.window == overlay) continue;
                     addWindow(conn, screen, stack, e.window, atoms);
                 },
                 c.XCB_DESTROY_NOTIFY => {
@@ -1778,7 +1768,6 @@ fn eventLoop(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, stack: *model.S
                 },
                 c.XCB_MAP_NOTIFY => {
                     const e: *c.xcb_map_notify_event_t = @ptrCast(@alignCast(ev));
-                    if (e.window == overlay) continue;
                     if (stack.indexOf(e.window) == null) addWindow(conn, screen, stack, e.window, atoms);
                     if (stack.getMut(e.window)) |w| {
                         w.mapped = true;
@@ -1830,7 +1819,6 @@ fn eventLoop(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, stack: *model.S
                 },
                 c.XCB_REPARENT_NOTIFY => {
                     const e: *c.xcb_reparent_notify_event_t = @ptrCast(@alignCast(ev));
-                    if (e.window == overlay) continue;
                     if (e.parent == screen.root) {
                         if (stack.indexOf(e.window) == null) {
                             addWindow(conn, screen, stack, e.window, atoms);
@@ -2034,29 +2022,14 @@ pub fn run(replace: bool, no_blur: bool, no_unredirect: bool, no_shadow: bool, n
     try becomeCompositor(conn, root, atoms.wm_cm_s, replace);
     try ensureExtensions(conn);
 
-    const overlay_cookie = c.xcb_composite_get_overlay_window(conn, root);
-    var overlay_err: ?*c.xcb_generic_error_t = null;
-    const overlay_reply = c.xcb_composite_get_overlay_window_reply(conn, overlay_cookie, &overlay_err);
-    if (overlay_reply == null) {
-        if (overlay_err) |err| {
-            std.log.err("get_overlay_window failed: error_code={d}", .{err.*.error_code});
-            c.free(err);
-        } else {
-            std.log.err("get_overlay_window returned null reply", .{});
-        }
-        return error.SelectionFailed;
-    }
-    const overlay = overlay_reply.*.overlay_win;
-    c.free(overlay_reply);
-    g_overlay_win = overlay;
-
-    setEmptyInputShape(conn, overlay);
     _ = c.xcb_composite_redirect_subwindows(conn, root, c.XCB_COMPOSITE_REDIRECT_MANUAL);
 
     const root_mask: u32 = c.XCB_EVENT_MASK_SUBSTRUCTURE_NOTIFY | c.XCB_EVENT_MASK_STRUCTURE_NOTIFY | c.XCB_EVENT_MASK_PROPERTY_CHANGE;
     _ = c.xcb_change_window_attributes(conn, root, c.XCB_CW_EVENT_MASK, &root_mask);
 
-    var gl = initGl(overlay) catch return error.EglInitFailed;
+    // Render to the root window (not the Composite overlay) so root-capture
+    // screenshot tools (flameshot/xwd/XGetImage) see the composited frame.
+    var gl = initGl(root) catch return error.EglInitFailed;
     defer deinitGl(&gl);
     updateRootPixmap(conn, screen, &gl, atoms);
 
@@ -2073,7 +2046,7 @@ pub fn run(replace: bool, no_blur: bool, no_unredirect: bool, no_shadow: bool, n
         if (sfd >= 0) addEpoll(efd, sfd);
     }
 
-    std.log.info("comp: claimed _NET_WM_CM_S, overlay=0x{x}, entering GL loop", .{overlay});
-    eventLoop(conn, screen, &stack, &gl, atoms, overlay, sfd, efd);
+    std.log.info("comp: claimed _NET_WM_CM_S, rendering to root 0x{x}, entering GL loop", .{root});
+    eventLoop(conn, screen, &stack, &gl, atoms, sfd, efd);
     for (stack.items[0..stack.len]) |*w| glDestroyTexture(&w.tex);
 }
