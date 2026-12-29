@@ -110,4 +110,29 @@ check_eq "tiled configure ignores resize frame" "$(geom_of "$TILED_F")" "$TILED_
 check_eq "tiled configure ignores move client" "$(geom_at "$TILED_W")" "$TILED_CLIENT_BEFORE"
 state_has "$TILED_W" _NET_WM_STATE_MAXIMIZED_HORZ && pass "tiled state survives configure" || fail "tiled state lost after configure"
 
+# Long title / state-marker updates keep window managed and layout intact.
+start_client LONGTTL 100 100
+LONG_W=$LAST_WIN
+sleep 0.4
+LONG_F=$(frame_of "$LONG_W")
+if [ -n "$LONG_F" ]; then pass "long-title window has a frame"; else fail "long-title window has no frame"; fi
+check_eq "long-title initial frame" "$(geom_of "$LONG_F")" "300x180+100+100"
+check_eq "long-title initial client" "$(geom_at "$LONG_W")" "100,120,300,160"
+LONG_TITLE="LONGTITLE-$(printf 'A%.0s' $(seq 1 220))-END"
+xdotool set_window --name "$LONG_TITLE" "$LONG_W"
+sleep 0.3
+if [ -n "$(frame_of "$LONG_W")" ]; then pass "long-title retitle keeps frame"; else fail "long-title retitle lost frame"; fi
+check_eq "long-title retitle keeps frame geometry" "$(geom_of "$LONG_F")" "300x180+100+100"
+check_eq "long-title retitle keeps client geometry" "$(geom_at "$LONG_W")" "100,120,300,160"
+xdotool windowactivate --sync "$LONG_W" >/dev/null 2>&1 || true
+sleep 0.2
+keys_shift m
+state_has "$LONG_W" _NET_WM_STATE_MAXIMIZED_VERT && pass "long-title maximize state after retitle" || fail "long-title maximize missing state after retitle"
+check_eq "long-title maximized frame after retitle" "$(geom_of "$LONG_F")" "1024x600+0+0"
+check_eq "long-title maximized client after retitle" "$(geom_at "$LONG_W")" "0,20,1024,580"
+keys_shift m
+state_has "$LONG_W" _NET_WM_STATE_MAXIMIZED_VERT && fail "long-title restore still maximized" || pass "long-title restore cleared maximize state"
+check_eq "long-title restored frame after title/state changes" "$(geom_of "$LONG_F")" "300x180+100+100"
+check_eq "long-title restored client after title/state changes" "$(geom_at "$LONG_W")" "100,120,300,160"
+
 common_finish

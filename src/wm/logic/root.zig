@@ -825,3 +825,70 @@ test "default bindings parse and have no conflicts" {
     }
     try std.testing.expectEqual(default_bindings.len, n);
 }
+
+pub fn formatWindowTitle(out: []u8, title: []const u8, st: model.StateFlags) []const u8 {
+    var n: usize = 0;
+    const prefix: []const u8 = if (st.fullscreen) "[Full] " else if (st.maximized_h or st.maximized_v) "[Max] " else "";
+    if (prefix.len > 0 and n + prefix.len <= out.len) {
+        @memcpy(out[n .. n + prefix.len], prefix);
+        n += prefix.len;
+    }
+    const name = if (title.len == 0) "untitled" else title;
+    const avail = if (out.len > n) out.len - n else 0;
+    const take = @min(name.len, avail);
+    if (take > 0) @memcpy(out[n .. n + take], name[0..take]);
+    n += take;
+    return out[0..n];
+}
+
+pub fn ellipsizeTitle(out: []u8, text: []const u8, max_bytes: usize) []const u8 {
+    const limit = @min(max_bytes, out.len);
+    if (text.len <= limit) {
+        const n = @min(text.len, out.len);
+        if (n > 0) @memcpy(out[0..n], text[0..n]);
+        return out[0..n];
+    }
+    if (limit <= 3) {
+        const n = @min(text.len, limit);
+        if (n > 0) @memcpy(out[0..n], text[0..n]);
+        return out[0..n];
+    }
+    var cut = limit - 3;
+    // avoid cutting inside a UTF-8 continuation byte
+    while (cut > 0 and (text[cut] & 0xC0) == 0x80) : (cut -= 1) {}
+    if (cut == 0) cut = limit - 3;
+    @memcpy(out[0..cut], text[0..cut]);
+    @memcpy(out[cut .. cut + 3], "...");
+    return out[0 .. cut + 3];
+}
+
+test "formatWindowTitle adds fullscreen marker" {
+    var buf: [64]u8 = undefined;
+    const got = formatWindowTitle(&buf, "Hello", .{ .fullscreen = true });
+    try std.testing.expectEqualStrings("[Full] Hello", got);
+}
+
+test "formatWindowTitle adds maximized marker" {
+    var buf: [64]u8 = undefined;
+    const got = formatWindowTitle(&buf, "Hello", .{ .maximized_h = true, .maximized_v = true });
+    try std.testing.expectEqualStrings("[Max] Hello", got);
+}
+
+test "formatWindowTitle uses untitled for empty name" {
+    var buf: [64]u8 = undefined;
+    const got = formatWindowTitle(&buf, "", .{});
+    try std.testing.expectEqualStrings("untitled", got);
+}
+
+test "ellipsizeTitle keeps short text" {
+    var buf: [32]u8 = undefined;
+    const got = ellipsizeTitle(&buf, "short", 16);
+    try std.testing.expectEqualStrings("short", got);
+}
+
+test "ellipsizeTitle truncates long text with ellipsis" {
+    var buf: [32]u8 = undefined;
+    const got = ellipsizeTitle(&buf, "very long window title", 10);
+    try std.testing.expectEqualStrings("very lo...", got);
+    try std.testing.expect(got.len <= 10);
+}

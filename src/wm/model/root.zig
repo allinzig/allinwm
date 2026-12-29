@@ -51,6 +51,8 @@ pub const PartialStrut = struct {
 };
 
 pub const ClientList = struct {
+    pub const max_title_len: usize = 256;
+
     // shortcut: fixed cap; upgrade to dynamic list if >256 clients is a real case.
     items: [256]u32 = undefined, // client windows
     frames: [256]u32 = undefined, // frame windows (0 = no frame)
@@ -62,6 +64,8 @@ pub const ClientList = struct {
     states: [256]StateFlags = undefined,
     transients: [256]u32 = undefined,
     struts: [256]PartialStrut = undefined,
+    title_buf: [256][max_title_len]u8 = [_][max_title_len]u8{[_]u8{0} ** max_title_len} ** 256,
+    title_len: [256]u16 = [_]u16{0} ** 256,
     len: usize = 0,
 
     pub fn add(self: *ClientList, win: u32, frame: u32, desktop: u32) bool {
@@ -77,6 +81,7 @@ pub const ClientList = struct {
         self.states[self.len] = .{};
         self.transients[self.len] = 0;
         self.struts[self.len] = .{};
+        self.title_len[self.len] = 0;
         self.len += 1;
         return true;
     }
@@ -95,6 +100,8 @@ pub const ClientList = struct {
                 self.states[i] = self.states[self.len - 1];
                 self.transients[i] = self.transients[self.len - 1];
                 self.struts[i] = self.struts[self.len - 1];
+                self.title_buf[i] = self.title_buf[self.len - 1];
+                self.title_len[i] = self.title_len[self.len - 1];
                 self.len -= 1;
                 return;
             }
@@ -164,6 +171,19 @@ pub const ClientList = struct {
         self.struts[i] = strut;
     }
 
+    pub fn titleOf(self: *const ClientList, win: u32) []const u8 {
+        const i = self.indexOf(win) orelse return "";
+        const n: usize = @intCast(self.title_len[i]);
+        return self.title_buf[i][0..@min(n, max_title_len)];
+    }
+
+    pub fn setTitle(self: *ClientList, win: u32, title: []const u8) void {
+        const i = self.indexOf(win) orelse return;
+        const n: usize = @min(title.len, max_title_len);
+        if (n > 0) @memcpy(self.title_buf[i][0..n], title[0..n]);
+        self.title_len[i] = @intCast(n);
+    }
+
     pub fn frameOf(self: *const ClientList, win: u32) ?u32 {
         const i = self.indexOf(win) orelse return null;
         return self.frames[i];
@@ -204,6 +224,9 @@ pub const ClientList = struct {
         const st = self.states[i];
         const tr = self.transients[i];
         const sr = self.struts[i];
+        const tl = self.title_len[i];
+        var tb: [max_title_len]u8 = undefined;
+        @memcpy(&tb, &self.title_buf[i]);
         var j: usize = i;
         while (j + 1 < self.len) : (j += 1) {
             self.items[j] = self.items[j + 1];
@@ -216,6 +239,8 @@ pub const ClientList = struct {
             self.states[j] = self.states[j + 1];
             self.transients[j] = self.transients[j + 1];
             self.struts[j] = self.struts[j + 1];
+            self.title_buf[j] = self.title_buf[j + 1];
+            self.title_len[j] = self.title_len[j + 1];
         }
         self.items[self.len - 1] = w;
         self.frames[self.len - 1] = f;
@@ -227,6 +252,8 @@ pub const ClientList = struct {
         self.states[self.len - 1] = st;
         self.transients[self.len - 1] = tr;
         self.struts[self.len - 1] = sr;
+        self.title_buf[self.len - 1] = tb;
+        self.title_len[self.len - 1] = tl;
     }
 
     pub fn mruNext(self: *const ClientList, focused: u32, current_desktop: u32) ?u32 {
@@ -404,4 +431,47 @@ test "StateFlags exposes extended EWMH states independently" {
     st.skip_pager = true;
     st.shaded = true;
     try std.testing.expect(!st.maximized_h and st.below and st.modal and st.sticky);
+}
+
+test "ClientList title set/get and clear on add" {
+    var cl = ClientList{};
+    try std.testing.expect(cl.add(10, 100, 0));
+    cl.setTitle(10, "hello");
+    try std.testing.expectEqualStrings("hello", cl.titleOf(10));
+    cl.setTitle(10, "world");
+    try std.testing.expectEqualStrings("world", cl.titleOf(10));
+    cl.remove(10);
+    try std.testing.expect(cl.add(10, 100, 0));
+    try std.testing.expectEqualStrings("", cl.titleOf(10));
+}
+
+test "ClientList remove swap-removes titles" {
+    var cl = ClientList{};
+    try std.testing.expect(cl.add(1, 10, 0));
+    try std.testing.expect(cl.add(2, 20, 0));
+    try std.testing.expect(cl.add(3, 30, 0));
+    cl.setTitle(1, "one");
+    cl.setTitle(2, "two");
+    cl.setTitle(3, "three");
+    cl.remove(1);
+    try std.testing.expectEqualStrings("three", cl.titleOf(3));
+    try std.testing.expectEqualStrings("two", cl.titleOf(2));
+    try std.testing.expect(!cl.contains(1));
+}
+
+test "ClientList mruBump preserves titles" {
+    var cl = ClientList{};
+    try std.testing.expect(cl.add(1, 10, 0));
+    try std.testing.expect(cl.add(2, 20, 0));
+    try std.testing.expect(cl.add(3, 30, 0));
+    cl.setTitle(1, "one");
+    cl.setTitle(2, "two");
+    cl.setTitle(3, "three");
+    cl.mruBump(1);
+    try std.testing.expectEqualStrings("one", cl.titleOf(1));
+    try std.testing.expectEqualStrings("two", cl.titleOf(2));
+    try std.testing.expectEqualStrings("three", cl.titleOf(3));
+    try std.testing.expectEqual(@as(u32, 2), cl.items[0]);
+    try std.testing.expectEqual(@as(u32, 3), cl.items[1]);
+    try std.testing.expectEqual(@as(u32, 1), cl.items[2]);
 }

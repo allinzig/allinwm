@@ -623,6 +623,11 @@ fn eventLoop(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, screen_num: c_i
     }
     publishClientList(conn, root, &clients);
     updateWorkArea(conn, screen, &clients, desktop_count);
+    initTitleFont(conn, screen);
+    for (clients.items[0..clients.len]) |cw| {
+        syncWindowTitle(conn, &clients, cw);
+        drawTitle(conn, &clients, cw, frameBgColor(&clients, cw, focused));
+    }
     _ = c.xcb_flush(conn);
     var drag_win: c.xcb_window_t = 0;
     var drag_frame: c.xcb_window_t = 0;
@@ -775,6 +780,15 @@ fn eventLoop(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, screen_num: c_i
                 const e: *c.xcb_property_notify_event_t = @ptrCast(@alignCast(ev));
                 handlePropertyNotify(conn, screen, &clients, monitors, desktop_count, current_desktop, &focused, e);
             },
+            c.XCB_EXPOSE => {
+                const e: *c.xcb_expose_event_t = @ptrCast(@alignCast(ev));
+                if (e.count == 0) {
+                    if (clients.findByFrame(e.window)) |cw| {
+                        drawTitle(conn, &clients, cw, frameBgColor(&clients, cw, focused));
+                        _ = c.xcb_flush(conn);
+                    }
+                }
+            },
             c.XCB_SELECTION_CLEAR => {
                 const e: *c.xcb_selection_clear_event_t = @ptrCast(@alignCast(ev));
                 if (e.selection == wm_s_atom) {
@@ -859,6 +873,7 @@ fn cleanupOnExit(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, clients: *m
         std.log.err("X connection unavailable during cleanup; leaving {d} clients as-is", .{clients.len});
         return;
     }
+    deinitTitleFont(conn);
     const zero_bw = [_]u32{0};
     const count = clients.len;
     for (clients.items[0..clients.len], 0..) |win, i| {
@@ -1220,7 +1235,7 @@ fn handleClientMessage(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, clien
         }
         var desired = clients.state(win) orelse model.StateFlags{};
         desired.hidden = false;
-        applyWmState(conn, screen, clients, monitors, win, desired, true);
+        applyWmState(conn, screen, clients, monitors, win, desired, true, focused.*);
         raiseWindow(conn, clients, win);
         const focus_target = focusWindow(conn, clients, new_desktop, focused.*, win);
         publishActiveWindow(conn, screen.root, focus_target);
@@ -1335,7 +1350,7 @@ fn parseNetWmState(conn: *c.xcb_connection_t, win: c.xcb_window_t) model.StateFl
     return st;
 }
 
-fn applyWmState(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, clients: *model.ClientList, monitors: *const model.MonitorList, win: c.xcb_window_t, desired: model.StateFlags, publish: bool) void {
+fn applyWmState(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, clients: *model.ClientList, monitors: *const model.MonitorList, win: c.xcb_window_t, desired: model.StateFlags, publish: bool, focused: c.xcb_window_t) void {
     const existing = clients.state(win) orelse return;
     if (stateEqual(existing, desired)) return;
     var st = desired;
@@ -1393,9 +1408,13 @@ fn applyWmState(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, clients: *mo
     clients.setState(win, st);
     if (publish) publishWindowState(conn, win, st);
     if (st.fullscreen != was_fullscreen) publishFrameExtents(conn, clients, win);
+    const marker_changed = (st.maximized_h != existing.maximized_h) or (st.maximized_v != existing.maximized_v) or (st.fullscreen != existing.fullscreen);
+    const became_visible = was_hidden and !st.hidden;
     if (st.urgent != was_urgent) {
         const color: u32 = if (st.urgent) 0xe0a000 else g_config.normal_color;
         setFrameColor(conn, clients, win, color);
+    } else if ((marker_changed or became_visible) and !st.hidden) {
+        drawTitle(conn, clients, win, frameBgColor(clients, win, focused));
     }
     _ = c.xcb_flush(conn);
 }
@@ -1463,7 +1482,7 @@ fn handleWmState(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, clients: *m
         setWindowDesktop(conn, win, current_desktop);
     }
 
-    applyWmState(conn, screen, clients, monitors, win, desired, true);
+    applyWmState(conn, screen, clients, monitors, win, desired, true, focused.*);
     ensureVisibleFocus(conn, screen, clients, current_desktop, focused);
 }
 
@@ -1472,6 +1491,13 @@ fn handlePropertyNotify(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, clie
     var win = e.window;
     if (!clients.contains(win)) {
         win = clients.findByFrame(e.window) orelse return;
+    }
+    const net_name = internAtom(conn, shared.atoms.net_wm_name) orelse c.XCB_ATOM_NONE;
+    if (e.atom == c.XCB_ATOM_WM_NAME or (net_name != c.XCB_ATOM_NONE and e.atom == net_name)) {
+        syncWindowTitle(conn, clients, win);
+        drawTitle(conn, clients, win, frameBgColor(clients, win, focused.*));
+        _ = c.xcb_flush(conn);
+        return;
     }
     const strut_partial = internAtom(conn, shared.atoms.net_wm_strut_partial) orelse c.XCB_ATOM_NONE;
     const strut = internAtom(conn, shared.atoms.net_wm_strut) orelse c.XCB_ATOM_NONE;
@@ -1509,7 +1535,7 @@ fn handlePropertyNotify(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, clie
         var st = clients.state(win) orelse return;
         if (st.urgent != hints.urgency) {
             st.urgent = hints.urgency;
-            applyWmState(conn, screen, clients, monitors, win, st, true);
+            applyWmState(conn, screen, clients, monitors, win, st, true, focused.*);
         }
         _ = c.xcb_flush(conn);
         return;
@@ -1532,7 +1558,7 @@ fn handlePropertyNotify(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, clie
     const net_wm_state = internAtom(conn, shared.atoms.net_wm_state) orelse c.XCB_ATOM_NONE;
     if (e.atom == net_wm_state) {
         const desired = parseNetWmState(conn, win);
-        applyWmState(conn, screen, clients, monitors, win, desired, false);
+        applyWmState(conn, screen, clients, monitors, win, desired, false, focused.*);
         ensureVisibleFocus(conn, screen, clients, current_desktop, focused);
         _ = c.xcb_flush(conn);
     }
@@ -1772,8 +1798,16 @@ fn switchDesktop(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, clients: *m
 
 const TITLE_H: i16 = 20;
 const BTN_W: u16 = 24;
+const TITLE_PAD_X: i16 = 6;
+const default_title_font = "fixed";
 var g_sync_tfd: c_int = -1;
 var g_check_window: c.xcb_window_t = 0;
+var g_title_font: c.xcb_font_t = 0;
+var g_title_gc: c.xcb_gcontext_t = 0;
+var g_title_gc_drawable: c.xcb_drawable_t = 0;
+var g_title_ascent: i16 = 11;
+var g_title_descent: i16 = 4;
+var g_title_font_ok: bool = false;
 
 fn buttonX(width: u16, from_right: u16) i16 {
     const x: i32 = @as(i32, width) - @as(i32, from_right);
@@ -1983,7 +2017,7 @@ fn manageWindow(conn: *c.xcb_connection_t, clients: *model.ClientList, win: c.xc
     if (tf != 0 and tf != win) clients.setTransientFor(win, tf);
     if (kind == .dock) clients.setStrut(win, readStrut(conn, win));
     if (fresh and !stateEqual(model.StateFlags{}, init_state)) {
-        applyWmState(conn, screen, clients, monitors, win, init_state, true);
+        applyWmState(conn, screen, clients, monitors, win, init_state, true, focused);
     }
     {
         var st = clients.state(win) orelse model.StateFlags{};
@@ -1996,6 +2030,7 @@ fn manageWindow(conn: *c.xcb_connection_t, clients: *model.ClientList, win: c.xc
         setWmState(conn, win, if (!st.hidden and visible) 1 else 3);
         publishFrameExtents(conn, clients, win);
     }
+    syncWindowTitle(conn, clients, win);
     if (!skip_focus) {
         _ = c.xcb_grab_button(conn, 0, win, c.XCB_EVENT_MASK_BUTTON_PRESS, c.XCB_GRAB_MODE_SYNC, c.XCB_GRAB_MODE_ASYNC, c.XCB_NONE, c.XCB_NONE, c.XCB_BUTTON_INDEX_ANY, c.XCB_MOD_MASK_ANY);
     }
@@ -2003,6 +2038,8 @@ fn manageWindow(conn: *c.xcb_connection_t, clients: *model.ClientList, win: c.xc
     if (!skip_focus and visible) {
         result_focus = focusWindow(conn, clients, current_desktop, focused, win);
         if (result_focus != 0) clients.mruBump(result_focus);
+    } else {
+        drawTitle(conn, clients, win, frameBgColor(clients, win, focused));
     }
     _ = c.xcb_flush(conn);
     std.log.info("managed window 0x{x} kind={s} desktop={d} (clients={d})", .{ win, @tagName(kind), desktop, clients.len });
@@ -2047,7 +2084,8 @@ fn adoptExistingWindows(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, clie
         const initial_state = parseNetWmState(conn, win);
         const new_focused = manageWindow(conn, clients, win, screen, monitors, last_focused, current_desktop, preserved, initial_state, true);
         if (clients.contains(win)) {
-            applyWmState(conn, screen, clients, monitors, win, initial_state, true);
+            const focus_for_state = if (new_focused != 0) new_focused else last_focused;
+            applyWmState(conn, screen, clients, monitors, win, initial_state, true, focus_for_state);
         }
         if (new_focused != 0) last_focused = new_focused;
     }
@@ -2224,11 +2262,191 @@ fn closeWindow(conn: *c.xcb_connection_t, win: c.xcb_window_t) void {
     }
 }
 
+fn initTitleFont(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t) void {
+    g_title_font = c.xcb_generate_id(conn);
+    const font_name = default_title_font;
+    const cookie = c.xcb_open_font_checked(conn, g_title_font, @intCast(font_name.len), font_name.ptr);
+    const err = c.xcb_request_check(conn, cookie);
+    if (err != null) {
+        std.c.free(err);
+        g_title_font = 0;
+        g_title_font_ok = false;
+        std.log.warn("title font '{s}' unavailable; window titles will be hidden", .{font_name});
+        return;
+    }
+
+    g_title_gc = c.xcb_generate_id(conn);
+    g_title_gc_drawable = screen.root;
+    const mask: u32 = c.XCB_GC_FOREGROUND | c.XCB_GC_BACKGROUND | c.XCB_GC_FONT;
+    const vals = [_]u32{ 0xf2f2f2, g_config.normal_color, g_title_font };
+    const gc_cookie = c.xcb_create_gc_checked(conn, g_title_gc, screen.root, mask, &vals);
+    const gc_err = c.xcb_request_check(conn, gc_cookie);
+    if (gc_err != null) {
+        std.c.free(gc_err);
+        _ = c.xcb_close_font(conn, g_title_font);
+        g_title_font = 0;
+        g_title_gc = 0;
+        g_title_font_ok = false;
+        std.log.warn("title GC creation failed; window titles will be hidden", .{});
+        return;
+    }
+    g_title_font_ok = true;
+
+    const sample = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789[] ";
+    var chars2b: [72]c.xcb_char2b_t = undefined;
+    const n: usize = @min(sample.len, chars2b.len);
+    for (sample[0..n], 0..) |ch, i| {
+        chars2b[i] = .{ .byte1 = 0, .byte2 = ch };
+    }
+    const ext_cookie = c.xcb_query_text_extents(conn, g_title_gc, @intCast(n), &chars2b[0]);
+    const ext = c.xcb_query_text_extents_reply(conn, ext_cookie, null);
+    if (ext != null) {
+        defer std.c.free(ext);
+        g_title_ascent = ext.*.font_ascent;
+        g_title_descent = ext.*.font_descent;
+    }
+}
+
+fn deinitTitleFont(conn: *c.xcb_connection_t) void {
+    if (g_title_gc != 0) {
+        _ = c.xcb_free_gc(conn, g_title_gc);
+        g_title_gc = 0;
+    }
+    if (g_title_font != 0) {
+        _ = c.xcb_close_font(conn, g_title_font);
+        g_title_font = 0;
+    }
+    g_title_font_ok = false;
+}
+
+fn textWidth(conn: *c.xcb_connection_t, text: []const u8) u16 {
+    if (!g_title_font_ok or text.len == 0) return @intCast(@min(text.len * 6, @as(usize, std.math.maxInt(u16))));
+    var chars2b: [model.ClientList.max_title_len + 16]c.xcb_char2b_t = undefined;
+    const n = @min(text.len, chars2b.len);
+    for (text[0..n], 0..) |ch, i| {
+        chars2b[i] = .{ .byte1 = 0, .byte2 = ch };
+    }
+    const cookie = c.xcb_query_text_extents(conn, g_title_font, @intCast(n), &chars2b[0]);
+    const reply = c.xcb_query_text_extents_reply(conn, cookie, null);
+    if (reply == null) return @intCast(@min(text.len * 6, @as(usize, std.math.maxInt(u16))));
+    defer std.c.free(reply);
+    const w: i32 = @intCast(reply.*.overall_width);
+    if (w <= 0) return @intCast(@min(text.len * 6, @as(usize, std.math.maxInt(u16))));
+    if (w > std.math.maxInt(u16)) return std.math.maxInt(u16);
+    return @intCast(w);
+}
+
+fn sanitizeTitleByte(b: u8) u8 {
+    if (b < 0x20 or b == 0x7f) return ' ';
+    return b;
+}
+
+fn readWindowTitle(conn: *c.xcb_connection_t, win: c.xcb_window_t, out: []u8) u16 {
+    if (internAtom(conn, shared.atoms.net_wm_name)) |net_name| {
+        if (internAtom(conn, shared.atoms.utf8_string)) |utf8| {
+            const cookie = c.xcb_get_property(conn, 0, win, net_name, utf8, 0, @intCast(out.len));
+            const reply = c.xcb_get_property_reply(conn, cookie, null);
+            if (reply != null) {
+                defer std.c.free(reply);
+                const len_i: usize = @intCast(@max(0, c.xcb_get_property_value_length(reply)));
+                if (len_i > 0) {
+                    const ptr: [*]const u8 = @ptrCast(c.xcb_get_property_value(reply));
+                    const n = @min(len_i, out.len);
+                    for (0..n) |i| out[i] = sanitizeTitleByte(ptr[i]);
+                    return @intCast(n);
+                }
+            }
+        }
+    }
+
+    const cookie = c.xcb_get_property(conn, 0, win, c.XCB_ATOM_WM_NAME, c.XCB_GET_PROPERTY_TYPE_ANY, 0, @intCast(out.len));
+    const reply = c.xcb_get_property_reply(conn, cookie, null);
+    if (reply == null) return 0;
+    defer std.c.free(reply);
+    const len_i: usize = @intCast(@max(0, c.xcb_get_property_value_length(reply)));
+    if (len_i == 0) return 0;
+    const ptr: [*]const u8 = @ptrCast(c.xcb_get_property_value(reply));
+    const n = @min(len_i, out.len);
+    for (0..n) |i| out[i] = sanitizeTitleByte(ptr[i]);
+    return @intCast(n);
+}
+
+fn syncWindowTitle(conn: *c.xcb_connection_t, clients: *model.ClientList, win: c.xcb_window_t) void {
+    var buf: [model.ClientList.max_title_len]u8 = undefined;
+    const n = readWindowTitle(conn, win, &buf);
+    clients.setTitle(win, buf[0..n]);
+}
+
+fn frameBgColor(clients: *const model.ClientList, win: c.xcb_window_t, focused: c.xcb_window_t) u32 {
+    const st = clients.state(win) orelse return g_config.normal_color;
+    if (win == focused) return g_config.focus_color;
+    if (st.urgent) return 0xe0a000;
+    return g_config.normal_color;
+}
+
+fn drawTitle(conn: *c.xcb_connection_t, clients: *const model.ClientList, win: c.xcb_window_t, bg: u32) void {
+    const frame = clients.frameOf(win) orelse return;
+    if (frame == 0) return;
+
+    const geom_cookie = c.xcb_get_geometry(conn, frame);
+    const geom = c.xcb_get_geometry_reply(conn, geom_cookie, null);
+    if (geom == null) return;
+    defer std.c.free(geom);
+    const frame_w: u16 = geom.*.width;
+    const title_h: u16 = @intCast(@max(0, TITLE_H));
+
+    _ = c.xcb_clear_area(conn, 0, frame, 0, 0, frame_w, title_h);
+    if (!g_title_font_ok) return;
+
+    const raw_title = clients.titleOf(win);
+    const st = clients.state(win) orelse model.StateFlags{};
+    var label_buf: [model.ClientList.max_title_len + 16]u8 = undefined;
+    const label = logic.formatWindowTitle(&label_buf, raw_title, st);
+
+    const buttons_w: i32 = @as(i32, BTN_W) * 3 + 10;
+    const avail: i32 = @as(i32, frame_w) - @as(i32, TITLE_PAD_X) - buttons_w;
+    if (avail <= 8 or label.len == 0) return;
+
+    var draw_buf: [model.ClientList.max_title_len + 16]u8 = undefined;
+    var shown: []const u8 = logic.ellipsizeTitle(&draw_buf, label, @intCast(@max(0, @divTrunc(avail, 6))));
+    // refine by measured width when possible
+    if (textWidth(conn, shown) > @as(u16, @intCast(avail))) {
+        var n: usize = @min(label.len, draw_buf.len);
+        @memcpy(draw_buf[0..n], label[0..n]);
+        shown = draw_buf[0..n];
+        while (shown.len > 0) {
+            if (textWidth(conn, shown) <= @as(u16, @intCast(avail))) break;
+            var cut = if (shown.len > 4) shown.len - 4 else shown.len - 1;
+            while (cut > 0 and (shown[cut] & 0xC0) == 0x80) : (cut -= 1) {}
+            if (cut == 0) {
+                shown = shown[0..0];
+                break;
+            }
+            const end = @min(cut + 3, draw_buf.len);
+            @memcpy(draw_buf[cut..end], "..."[0 .. end - cut]);
+            shown = draw_buf[0..end];
+            if (textWidth(conn, shown) <= @as(u16, @intCast(avail))) break;
+            n = cut;
+            shown = draw_buf[0..n];
+        }
+    }
+    if (shown.len == 0) return;
+
+    const fg: u32 = 0xf2f2f2;
+    const gc_vals = [_]u32{ fg, bg };
+    _ = c.xcb_change_gc(conn, g_title_gc, c.XCB_GC_FOREGROUND | c.XCB_GC_BACKGROUND, &gc_vals);
+
+    const text_h: i16 = g_title_ascent + g_title_descent;
+    const y: i16 = @intCast(@divTrunc(@as(i32, TITLE_H) - @as(i32, text_h), 2) + @as(i32, g_title_ascent));
+    _ = c.xcb_image_text_8(conn, @intCast(@min(shown.len, 255)), frame, g_title_gc, TITLE_PAD_X, y, shown.ptr);
+}
+
 fn setFrameColor(conn: *c.xcb_connection_t, clients: *const model.ClientList, win: c.xcb_window_t, color: u32) void {
     if (clients.frameOf(win)) |frame| {
         if (frame != 0) {
             _ = c.xcb_change_window_attributes(conn, frame, c.XCB_CW_BACK_PIXEL | c.XCB_CW_BORDER_PIXEL, &[_]u32{ color, color });
             _ = c.xcb_clear_area(conn, 0, frame, 0, 0, 0, 0);
+            drawTitle(conn, clients, win, color);
             return;
         }
     }
@@ -2336,7 +2554,7 @@ fn toggleMinimize(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, clients: *
     var st = clients.state(win) orelse return;
     st.hidden = !st.hidden;
     const prev = focused.*;
-    applyWmState(conn, screen, clients, monitors, win, st, true);
+    applyWmState(conn, screen, clients, monitors, win, st, true, focused.*);
     if (!st.hidden) {
         const focus_target = focusWindow(conn, clients, current_desktop, prev, win);
         raiseWindow(conn, clients, focus_target);
@@ -2349,23 +2567,23 @@ fn toggleMinimize(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, clients: *
     }
 }
 
-fn toggleMaximize(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, clients: *model.ClientList, monitors: *const model.MonitorList, win: c.xcb_window_t) void {
+fn toggleMaximize(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, clients: *model.ClientList, monitors: *const model.MonitorList, win: c.xcb_window_t, focused: c.xcb_window_t) void {
     var st = clients.state(win) orelse return;
     const want = !(st.maximized_h and st.maximized_v);
     st.maximized_h = want;
     st.maximized_v = want;
     st.fullscreen = false;
-    applyWmState(conn, screen, clients, monitors, win, st, true);
+    applyWmState(conn, screen, clients, monitors, win, st, true, focused);
 }
 
-fn toggleFullscreen(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, clients: *model.ClientList, monitors: *const model.MonitorList, win: c.xcb_window_t) void {
+fn toggleFullscreen(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, clients: *model.ClientList, monitors: *const model.MonitorList, win: c.xcb_window_t, focused: c.xcb_window_t) void {
     var st = clients.state(win) orelse return;
     st.fullscreen = !st.fullscreen;
     if (st.fullscreen) {
         st.maximized_h = false;
         st.maximized_v = false;
     }
-    applyWmState(conn, screen, clients, monitors, win, st, true);
+    applyWmState(conn, screen, clients, monitors, win, st, true, focused);
 }
 
 fn positionButtons(conn: *c.xcb_connection_t, clients: *const model.ClientList, win: c.xcb_window_t, width: u16) void {
@@ -2451,7 +2669,7 @@ fn handleButtonPress(
         switch (hit.action) {
             .close => closeWindow(conn, hit.win),
             .min => toggleMinimize(conn, screen, clients, monitors, hit.win, current_desktop, focused),
-            .max => toggleMaximize(conn, screen, clients, monitors, hit.win),
+            .max => toggleMaximize(conn, screen, clients, monitors, hit.win, focused.*),
         }
         return;
     }
@@ -2678,13 +2896,13 @@ fn handleKeyAction(
         },
         .toggle_maximize => {
             if (focused.* != 0 and focused.* != screen.root and clients.contains(focused.*)) {
-                toggleMaximize(conn, screen, clients, monitors, focused.*);
+                toggleMaximize(conn, screen, clients, monitors, focused.*, focused.*);
             }
             return false;
         },
         .fullscreen => {
             if (focused.* != 0 and focused.* != screen.root and clients.contains(focused.*)) {
-                toggleFullscreen(conn, screen, clients, monitors, focused.*);
+                toggleFullscreen(conn, screen, clients, monitors, focused.*, focused.*);
             }
             return false;
         },
