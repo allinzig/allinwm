@@ -74,6 +74,8 @@ var g_no_unredirect: bool = false;
 var g_no_shadow: bool = false;
 var g_no_animations: bool = false;
 var g_corner_radius: f32 = 8.0;
+var g_blur_fallback_logged: bool = false;
+var g_blur_init_failed: bool = false;
 
 fn internAtomAny(conn: *c.xcb_connection_t, name: [:0]const u8) c.xcb_atom_t {
     const cookie = c.xcb_intern_atom(conn, 0, @intCast(name.len), name.ptr);
@@ -538,7 +540,9 @@ fn deinitGl(gl: *GlCtx) void {
 fn initBlur(gl: *GlCtx, sw: c_int, sh: c_int) void {
     const w = @max(@divTrunc(sw, 2), 1);
     const h = @max(@divTrunc(sh, 2), 1);
-    if (gl.blur_w == w and gl.blur_h == h and gl.fbo_scene != 0) return;
+    if (gl.blur_w == w and gl.blur_h == h and gl.fbo_scene != 0 and gl.blur_prog_down != 0) return;
+    if (gl.blur_w == w and gl.blur_h == h and g_blur_init_failed) return;
+    g_blur_init_failed = false;
 
     if (gl.tex_scene != 0) { c.glDeleteTextures(1, &gl.tex_scene); gl.tex_scene = 0; }
     if (gl.tex_a != 0) { c.glDeleteTextures(1, &gl.tex_a); gl.tex_a = 0; }
@@ -601,17 +605,26 @@ fn initBlur(gl: *GlCtx, sw: c_int, sh: c_int) void {
     ;
     const vso = compileShader(c.GL_VERTEX_SHADER, vs) orelse {
         destroyBlur(gl);
+        gl.blur_w = w;
+        gl.blur_h = h;
+        g_blur_init_failed = true;
         return;
     };
     const fso_d = compileShader(c.GL_FRAGMENT_SHADER, fs_down) orelse {
         c.glDeleteShader(vso);
         destroyBlur(gl);
+        gl.blur_w = w;
+        gl.blur_h = h;
+        g_blur_init_failed = true;
         return;
     };
     const fso_u = compileShader(c.GL_FRAGMENT_SHADER, fs_up) orelse {
         c.glDeleteShader(vso);
         c.glDeleteShader(fso_d);
         destroyBlur(gl);
+        gl.blur_w = w;
+        gl.blur_h = h;
+        g_blur_init_failed = true;
         return;
     };
 
@@ -639,6 +652,17 @@ fn initBlur(gl: *GlCtx, sw: c_int, sh: c_int) void {
 
     if (linked_down == 0 or linked_up == 0) {
         destroyBlur(gl);
+        gl.blur_w = w;
+        gl.blur_h = h;
+        g_blur_init_failed = true;
+        return;
+    }
+
+    if (gl.fbo_scene == 0 or gl.tex_scene == 0 or gl.tex_a == 0 or gl.tex_b == 0 or gl.fbo_a == 0 or gl.fbo_b == 0) {
+        destroyBlur(gl);
+        gl.blur_w = w;
+        gl.blur_h = h;
+        g_blur_init_failed = true;
         return;
     }
 
@@ -1305,46 +1329,74 @@ fn paintAll(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, stack: *model.St
     if (need_blur) {
         // Render non-blur windows to offscreen, blur the background, then present it with sharp windows on top.
         initBlur(gl, sw_i, sh_i);
-        c.glBindFramebuffer(c.GL_FRAMEBUFFER, gl.fbo_scene);
-        // blur windows stay out of the blurred base and are drawn sharp over it below.
-        paintScene(conn, screen, stack, gl, root, atoms, true, true);
-        runKawaseBlur(gl, sw_i, sh_i);
+        const blur_ready = gl.fbo_scene != 0 and gl.tex_scene != 0 and gl.tex_a != 0 and gl.tex_b != 0 and gl.fbo_a != 0 and gl.fbo_b != 0 and gl.blur_prog_down != 0 and gl.blur_prog_up != 0;
+        if (!blur_ready) {
+            if (!g_blur_fallback_logged) {
+                std.log.warn("blur resources unavailable; falling back to non-blur compositing", .{});
+                g_blur_fallback_logged = true;
+            }
+            paintScene(conn, screen, stack, gl, root, atoms, true, false);
+        } else {
+            c.glBindFramebuffer(c.GL_FRAMEBUFFER, gl.fbo_scene);
+            // blur windows stay out of the blurred base and are drawn sharp over it below.
+            paintScene(conn, screen, stack, gl, root, atoms, true, true);
+            runKawaseBlur(gl, sw_i, sh_i);
 
-        // draw blurred background to screen
-        c.glBindFramebuffer(c.GL_FRAMEBUFFER, 0);
-        c.glViewport(0, 0, sw_i, sh_i);
-        c.glClearColor(0.16, 0.16, 0.18, 1.0);
-        c.glClear(c.GL_COLOR_BUFFER_BIT);
-        // draw blurred tex (tex_a) as fullscreen
-        // use blur program to sample tex_a fullscreen via a simple draw
-        c.glUseProgram(gl.prog);
-        c.glBindBuffer(c.GL_ARRAY_BUFFER, gl.vbo);
-        c.glEnableVertexAttribArray(@intCast(gl.a_pos));
-        c.glEnableVertexAttribArray(@intCast(gl.a_uv));
-        c.glVertexAttribPointer(@intCast(gl.a_pos), 2, c.GL_FLOAT, c.GL_FALSE, 4 * @sizeOf(f32), @ptrFromInt(0));
-        c.glVertexAttribPointer(@intCast(gl.a_uv), 2, c.GL_FLOAT, c.GL_FALSE, 4 * @sizeOf(f32), @ptrFromInt(2 * @sizeOf(f32)));
-        c.glActiveTexture(c.GL_TEXTURE0);
-        c.glBindTexture(c.GL_TEXTURE_2D, gl.tex_a);
-        c.glUniform1i(gl.u_tex, 0);
-        // flip Y for FBO texture
-        c.glUniform4f(gl.u_rect, 0, sh, sw, -sh);
-        c.glUniform2f(gl.u_size, sw, sh);
-        c.glUniform1f(gl.u_radius, 0);
-        c.glUniform1f(gl.u_alpha, 1.0);
-        c.glUniform1f(gl.u_shadow, 0);
-        c.glUniform2f(gl.u_screen, sw, sh);
-        c.glDrawArrays(c.GL_TRIANGLES, 0, 6);
+            // draw blurred background to screen
+            c.glBindFramebuffer(c.GL_FRAMEBUFFER, 0);
+            c.glViewport(0, 0, sw_i, sh_i);
+            c.glClearColor(0.16, 0.16, 0.18, 1.0);
+            c.glClear(c.GL_COLOR_BUFFER_BIT);
+            // draw blurred tex (tex_a) as fullscreen
+            // use blur program to sample tex_a fullscreen via a simple draw
+            c.glUseProgram(gl.prog);
+            c.glBindBuffer(c.GL_ARRAY_BUFFER, gl.vbo);
+            c.glEnableVertexAttribArray(@intCast(gl.a_pos));
+            c.glEnableVertexAttribArray(@intCast(gl.a_uv));
+            c.glVertexAttribPointer(@intCast(gl.a_pos), 2, c.GL_FLOAT, c.GL_FALSE, 4 * @sizeOf(f32), @ptrFromInt(0));
+            c.glVertexAttribPointer(@intCast(gl.a_uv), 2, c.GL_FLOAT, c.GL_FALSE, 4 * @sizeOf(f32), @ptrFromInt(2 * @sizeOf(f32)));
+            c.glActiveTexture(c.GL_TEXTURE0);
+            c.glBindTexture(c.GL_TEXTURE_2D, gl.tex_a);
+            c.glUniform1i(gl.u_tex, 0);
+            // flip Y for FBO texture
+            c.glUniform4f(gl.u_rect, 0, sh, sw, -sh);
+            c.glUniform2f(gl.u_size, sw, sh);
+            c.glUniform1f(gl.u_radius, 0);
+            c.glUniform1f(gl.u_alpha, 1.0);
+            c.glUniform1f(gl.u_shadow, 0);
+            c.glUniform2f(gl.u_screen, sw, sh);
+            c.glDrawArrays(c.GL_TRIANGLES, 0, 6);
 
-        // draw windows on top (translucent/blur windows blend over blurred bg)
-        // redraw scene windows (no clear) so windows appear sharp on top
-        // shadows
-        const active = getActiveWindow(conn, root, atoms.net_active_window);
-        if (!g_no_shadow) {
+            // draw windows on top (translucent/blur windows blend over blurred bg)
+            // redraw scene windows (no clear) so windows appear sharp on top
+            // shadows
+            const active = getActiveWindow(conn, root, atoms.net_active_window);
+            if (!g_no_shadow) {
+                for (stack.items[0..stack.len]) |*w| {
+                    if (!w.mapped and !w.anim_closing) continue;
+                    if (w.is_desktop or w.is_dock) continue;
+                    if (w.unredirected) continue;
+                    if (w.w == 0 or w.h == 0) continue;
+                    const alpha = logic.clamp01(w.anim_alpha) * (@as(f32, @floatFromInt(w.opacity >> 16)) / 65535.0);
+                    if (alpha <= 0.01) continue;
+                    const ww: f32 = @floatFromInt(@as(u32, w.w) + @as(u32, w.border_w) * 2);
+                    const wh: f32 = @floatFromInt(@as(u32, w.h) + @as(u32, w.border_w) * 2);
+                    const sc = w.anim_scale;
+                    const cx2 = @as(f32, @floatFromInt(w.x)) + ww / 2.0;
+                    const cy2 = @as(f32, @floatFromInt(w.y)) + wh / 2.0;
+                    const dw = ww * sc;
+                    const dh = wh * sc;
+                    const dx = cx2 - dw / 2.0;
+                    const dy = cy2 - dh / 2.0;
+                    const lift: f32 = if (active == w.id) 14.0 else 8.0;
+                    drawQuad(gl, 0, dx - lift, dy - lift + 4.0, dw + lift * 2.0, dh + lift * 2.0, sw, sh, w.corner_radius + lift, alpha, true);
+                }
+            }
             for (stack.items[0..stack.len]) |*w| {
                 if (!w.mapped and !w.anim_closing) continue;
-                if (w.is_desktop or w.is_dock) continue;
                 if (w.unredirected) continue;
                 if (w.w == 0 or w.h == 0) continue;
+                if (!prepareWindowTexture(conn, gl, w)) continue;
                 const alpha = logic.clamp01(w.anim_alpha) * (@as(f32, @floatFromInt(w.opacity >> 16)) / 65535.0);
                 if (alpha <= 0.01) continue;
                 const ww: f32 = @floatFromInt(@as(u32, w.w) + @as(u32, w.border_w) * 2);
@@ -1356,27 +1408,8 @@ fn paintAll(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, stack: *model.St
                 const dh = wh * sc;
                 const dx = cx2 - dw / 2.0;
                 const dy = cy2 - dh / 2.0;
-                const lift: f32 = if (active == w.id) 14.0 else 8.0;
-                drawQuad(gl, 0, dx - lift, dy - lift + 4.0, dw + lift * 2.0, dh + lift * 2.0, sw, sh, w.corner_radius + lift, alpha, true);
+                drawQuad(gl, w.tex, dx, dy, dw, dh, sw, sh, w.corner_radius, alpha, false);
             }
-        }
-        for (stack.items[0..stack.len]) |*w| {
-            if (!w.mapped and !w.anim_closing) continue;
-            if (w.unredirected) continue;
-            if (w.w == 0 or w.h == 0) continue;
-            if (!prepareWindowTexture(conn, gl, w)) continue;
-            const alpha = logic.clamp01(w.anim_alpha) * (@as(f32, @floatFromInt(w.opacity >> 16)) / 65535.0);
-            if (alpha <= 0.01) continue;
-            const ww: f32 = @floatFromInt(@as(u32, w.w) + @as(u32, w.border_w) * 2);
-            const wh: f32 = @floatFromInt(@as(u32, w.h) + @as(u32, w.border_w) * 2);
-            const sc = w.anim_scale;
-            const cx2 = @as(f32, @floatFromInt(w.x)) + ww / 2.0;
-            const cy2 = @as(f32, @floatFromInt(w.y)) + wh / 2.0;
-            const dw = ww * sc;
-            const dh = wh * sc;
-            const dx = cx2 - dw / 2.0;
-            const dy = cy2 - dh / 2.0;
-            drawQuad(gl, w.tex, dx, dy, dw, dh, sw, sh, w.corner_radius, alpha, false);
         }
     } else {
         paintScene(conn, screen, stack, gl, root, atoms, true, false);
