@@ -392,7 +392,7 @@ fn initGl(overlay: c.xcb_window_t) Error!GlCtx {
         \\  vec2 ndc = vec2((px.x / u_screen.x) * 2.0 - 1.0, 1.0 - (px.y / u_screen.y) * 2.0);
         \\  gl_Position = vec4(ndc, 0.0, 1.0);
         \\  v_uv = a_uv;
-        \\  v_local = a_pos * u_rect.zw;
+        \\  v_local = a_pos * abs(u_rect.zw);
         \\}
     ;
     const fs =
@@ -1303,11 +1303,11 @@ fn paintAll(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, stack: *model.St
     }
 
     if (need_blur) {
-        // Render scene to offscreen, blur it, then present blurred base + windows.
+        // Render non-blur windows to offscreen, blur the background, then present it with sharp windows on top.
         initBlur(gl, sw_i, sh_i);
         c.glBindFramebuffer(c.GL_FRAMEBUFFER, gl.fbo_scene);
-        // include blur windows in the blurred scene, then avoid sharp redraws in the second pass.
-        paintScene(conn, screen, stack, gl, root, atoms, true, false);
+        // blur windows stay out of the blurred base and are drawn sharp over it below.
+        paintScene(conn, screen, stack, gl, root, atoms, true, true);
         runKawaseBlur(gl, sw_i, sh_i);
 
         // draw blurred background to screen
@@ -1342,7 +1342,6 @@ fn paintAll(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, stack: *model.St
         if (!g_no_shadow) {
             for (stack.items[0..stack.len]) |*w| {
                 if (!w.mapped and !w.anim_closing) continue;
-                if (w.blur) continue;
                 if (w.is_desktop or w.is_dock) continue;
                 if (w.unredirected) continue;
                 if (w.w == 0 or w.h == 0) continue;
@@ -1363,7 +1362,6 @@ fn paintAll(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, stack: *model.St
         }
         for (stack.items[0..stack.len]) |*w| {
             if (!w.mapped and !w.anim_closing) continue;
-            if (w.blur) continue;
             if (w.unredirected) continue;
             if (w.w == 0 or w.h == 0) continue;
             if (!prepareWindowTexture(conn, gl, w)) continue;
