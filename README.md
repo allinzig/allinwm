@@ -242,9 +242,9 @@ Press `Mod4+F1` while AllinWM is running. The shortcut list is printed to the wm
 
 ### Current shortcut limitations
 
-- No configurable keybinds yet (config supports `terminal=`, `desktops=`, `focus_color=`, `normal_color=`, `focus_follows_mouse=`).
-- No keybind for move/resize by keyboard.
+- No keybind for move/resize by keyboard yet (bindings can be configured, but move/resize actions are planned for Slice B).
 - Focus follows the managed focus model (click/focus handling is basic; MRU cycle available; optional `focus_follows_mouse=`).
+- Alt-Tab style visual switcher is not implemented (cycle is MRU only).
 
 ## Configuration
 
@@ -275,6 +275,7 @@ Missing file is OK — built-in defaults are used.
 | `normal_color` | `2d2d2d` | Unfocused frame color (hex RGB). | `normal_color=#2d2d2d` |
 | `focus_follows_mouse` | `false` | Focus window on mouse enter (`true/false`). | `focus_follows_mouse=true` |
 | `border_width` | `0` | Window/frame border width in pixels (0-32). | `border_width=2` |
+| `bind_<action>` | (built-in defaults) | Keybinding as `Modifier+...+Key` (e.g. `Mod4+Return`, `Mod4+Shift+q`). Supported modifiers: `Mod4`/`Super`/`Win`, `Shift`, `Control`/`Ctrl`, `Mod1`/`Alt`, `Mod5`. Actions: `terminal`, `close`, `quit`, `minimize`, `toggle_maximize`, `fullscreen`, `cycle_next`, `cycle_prev`, `show_shortcuts`, `reload_config`, `ws_1`..`ws_9`, `move_to_ws_1`..`move_to_ws_9` (and `move_*`/`resize_*` reserved for Slice B). Invalid/conflicting bindings are logged and the previous binding is kept. | `bind_terminal=Mod4+Return` |
 
 ### Defaults (when omitted)
 
@@ -294,13 +295,27 @@ Full sample:
 # - Unknown keys are ignored (logged with file:line on startup)
 # - Missing file = built-in defaults
 
-# Terminal command used by Mod4+Return.
+# Terminal command used by Mod4+Return (or bind_terminal).
 # Runs via shell as: <terminal> &
 # Default: xterm -fa Monospace -fs 10
 terminal=xterm -fa Monospace -fs 10
 
-# Other keys (keybinds, workspaces, gaps, colors, animation/blur tuning)
-# are not configurable yet.
+# Workspaces (1-9). Affects which ws_* bindings are active.
+desktops=4
+
+# Optional keybindings (defaults shown). Mod4 = Super/Windows key.
+# bind_terminal=Mod4+Return
+# bind_close=Mod4+q
+# bind_minimize=Mod4+m
+# bind_toggle_maximize=Mod4+Shift+m
+# bind_fullscreen=Mod4+f
+# bind_cycle_next=Mod4+Tab
+# bind_cycle_prev=Mod4+Shift+Tab
+# bind_show_shortcuts=Mod4+F1
+# bind_reload_config=Mod4+Shift+c
+# bind_quit=Mod4+Shift+q
+# bind_ws_1=Mod4+1
+# bind_move_to_ws_1=Mod4+Shift+1
 ```
 
 More examples:
@@ -341,7 +356,9 @@ Or generate one interactively:
 
 ### Reload after editing
 
-- Press `Mod4+Shift+C` to reload config while wm is running.
+- Press `Mod4+Shift+C` (or your configured `bind_reload_config`) to reload config while wm is running.
+- Reload re-reads the config file, reapplies keybindings (grabs/ungrabs as needed), and applies desktop/color/border changes.
+- Invalid bindings are logged with `config <path>:<line>: ...` and the previous/default binding is kept (no crash/partial apply).
 - Or restart the wm.
 - Check the wm log for `config reloaded (...)` or `config ...:LINE:` warnings.
 

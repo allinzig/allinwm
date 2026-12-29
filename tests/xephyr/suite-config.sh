@@ -117,4 +117,66 @@ FX=$(win_geom_part "$FRAME" 3)
 FY=$(win_geom_part "$FRAME" 4)
 check_eq "oversized config focus frame color" "$(pixel_at $((FX + 5)) $((FY + 5)))" "112233"
 
+
+# Bindings: invalid/unknown/conflicting bind warnings do not break reload/apply.
+cat >"$CONFIG" <<'CFG'
+desktops=2
+focus_color=abcdef
+normal_color=123456
+border_width=2
+focus_follows_mouse=false
+bind_minimize=Mod4+Shift+n
+bind_bogus=Mod4+z
+bind_close=not-a-binding
+bind_terminal=Mod4+NoSuchKey
+bind_quit=Mod4+Shift+n
+CFG
+reload
+LOG=$(cat "$BASE/allinwm.log")
+check_contains "bind unknown action warning" "$LOG" "unknown bind action 'bogus'"
+check_contains "bind invalid spec warning" "$LOG" "invalid binding spec for 'close'"
+check_contains "bind unknown key warning" "$LOG" "unknown key name 'NoSuchKey' in binding for 'terminal'"
+check_contains "bind conflict warning" "$LOG" "duplicate binding 'Mod4+Shift+n' conflicts with action 'minimize'; keeping previous binding for 'quit'"
+check_contains "rebind reload summary" "$LOG" "config reloaded (terminal=xterm -fa Monospace -fs 10, desktops=2)"
+check_eq "rebind reload desktop count" "$(num_desktops)" "2"
+check_eq "rebind reload current desktop" "$(current_desktop)" "1"
+check_eq "rebind reload window desktop" "$(win_desktop "$W")" "1"
+check_eq "rebind reload active window" "$(active_window)" "$W"
+
+# Rebound key works after reload; old key does not.
+keys m
+sleep 0.45
+state_has "$W" _NET_WM_STATE_HIDDEN && fail "old minimize binding still active after rebind" || pass "old minimize binding inactive after rebind"
+check_eq "old minimize binding did not unmap frame" "$(map_of "$FRAME")" "2"
+
+xdotool keydown Super_L
+xdotool keydown Shift_L
+xdotool key n
+xdotool keyup Shift_L
+xdotool keyup Super_L
+sleep 0.45
+state_has "$W" _NET_WM_STATE_HIDDEN && pass "rebound minimize binding minimized window" || fail "rebound minimize binding did not minimize"
+check_eq "rebound minimize binding unmapped frame" "$(map_of "$FRAME")" "0"
+xdotool windowactivate --sync "$W"
+sleep 0.5
+check_eq "rebound minimize binding restored frame" "$(map_of "$FRAME")" "2"
+state_has "$W" _NET_WM_STATE_HIDDEN && fail "rebound minimize restore left hidden state" || pass "rebound minimize restore cleared hidden state"
+
+# A subsequent reload with defaults restores the original minimize binding.
+cat >"$CONFIG" <<'CFG'
+desktops=2
+focus_color=abcdef
+normal_color=123456
+border_width=2
+focus_follows_mouse=false
+CFG
+reload
+check_contains "default-restore reload summary" "$(cat "$BASE/allinwm.log")" \
+  "config reloaded (terminal=xterm -fa Monospace -fs 10, desktops=2)"
+keys m
+sleep 0.45
+state_has "$W" _NET_WM_STATE_HIDDEN && pass "default minimize binding restored after reload" || fail "default minimize binding not restored after reload"
+xdotool windowactivate --sync "$W"
+sleep 0.5
+
 common_finish

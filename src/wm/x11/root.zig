@@ -21,22 +21,6 @@ const c = @cImport({
 extern var xcb_randr_id: c.xcb_extension_t;
 extern var xcb_input_id: c.xcb_extension_t;
 
-const XK_Return: c.xcb_keysym_t = 0xff0d;
-const XK_Tab: c.xcb_keysym_t = 0xff09;
-const XK_q: c.xcb_keysym_t = 0x0071;
-const XK_m: c.xcb_keysym_t = 0x006d;
-const XK_f: c.xcb_keysym_t = 0x0066;
-const XK_1: c.xcb_keysym_t = 0x0031;
-const XK_2: c.xcb_keysym_t = 0x0032;
-const XK_3: c.xcb_keysym_t = 0x0033;
-const XK_4: c.xcb_keysym_t = 0x0034;
-const XK_5: c.xcb_keysym_t = 0x0035;
-const XK_6: c.xcb_keysym_t = 0x0036;
-const XK_7: c.xcb_keysym_t = 0x0037;
-const XK_8: c.xcb_keysym_t = 0x0038;
-const XK_9: c.xcb_keysym_t = 0x0039;
-const XK_F1: c.xcb_keysym_t = 0xffbe;
-const XK_c: c.xcb_keysym_t = 0x0063;
 
 pub const Error = error{
     ConnectFailed,
@@ -166,43 +150,80 @@ fn becomeWm(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, screen_num: c_in
     return error.WmAlreadyRunning;
 }
 
+fn keysymFromName(name: []const u8) ?c.xcb_keysym_t {
+    if (name.len == 1) {
+        const ch = name[0];
+        if (ch >= 'a' and ch <= 'z') return @as(c.xcb_keysym_t, ch);
+        if (ch >= 'A' and ch <= 'Z') return @as(c.xcb_keysym_t, ch - 'A' + 'a');
+        if (ch >= '0' and ch <= '9') return @as(c.xcb_keysym_t, ch);
+        return switch (ch) {
+            '-' => @as(c.xcb_keysym_t, 0x002d),
+            '=' => @as(c.xcb_keysym_t, 0x003d),
+            ',' => @as(c.xcb_keysym_t, 0x002c),
+            '.' => @as(c.xcb_keysym_t, 0x002e),
+            '/' => @as(c.xcb_keysym_t, 0x002f),
+            ';' => @as(c.xcb_keysym_t, 0x003b),
+            '\'' => @as(c.xcb_keysym_t, 0x0027),
+            '[' => @as(c.xcb_keysym_t, 0x005b),
+            ']' => @as(c.xcb_keysym_t, 0x005d),
+            '\\' => @as(c.xcb_keysym_t, 0x005c),
+            '`' => @as(c.xcb_keysym_t, 0x0060),
+            else => null,
+        };
+    }
+    if (std.ascii.eqlIgnoreCase(name, "Return") or std.ascii.eqlIgnoreCase(name, "Enter")) return 0xff0d;
+    if (std.ascii.eqlIgnoreCase(name, "Tab")) return 0xff09;
+    if (std.ascii.eqlIgnoreCase(name, "Escape") or std.ascii.eqlIgnoreCase(name, "Esc")) return 0xff1b;
+    if (std.ascii.eqlIgnoreCase(name, "Space")) return 0x0020;
+    if (std.ascii.eqlIgnoreCase(name, "BackSpace")) return 0xff08;
+    if (std.ascii.eqlIgnoreCase(name, "Delete")) return 0xffff;
+    if (std.ascii.eqlIgnoreCase(name, "Left")) return 0xff51;
+    if (std.ascii.eqlIgnoreCase(name, "Up")) return 0xff52;
+    if (std.ascii.eqlIgnoreCase(name, "Right")) return 0xff53;
+    if (std.ascii.eqlIgnoreCase(name, "Down")) return 0xff54;
+    if (std.ascii.eqlIgnoreCase(name, "Home")) return 0xff50;
+    if (std.ascii.eqlIgnoreCase(name, "End")) return 0xff57;
+    if (std.ascii.eqlIgnoreCase(name, "Page_Up") or std.ascii.eqlIgnoreCase(name, "Prior")) return 0xff55;
+    if (std.ascii.eqlIgnoreCase(name, "Page_Down") or std.ascii.eqlIgnoreCase(name, "Next")) return 0xff56;
+    if (name.len >= 2 and (name[0] == 'F' or name[0] == 'f')) {
+        const n = std.fmt.parseInt(u8, name[1..], 10) catch return null;
+        if (n >= 1 and n <= 35) return @as(c.xcb_keysym_t, 0xffbe + @as(c.xcb_keysym_t, n - 1));
+    }
+    return null;
+}
+
+fn bindingIsActiveForDesktop(action: logic.Action, desktop_count: u32) bool {
+    return switch (action.kind) {
+        .switch_ws, .move_to_ws => action.ws >= 1 and @as(u32, action.ws) <= desktop_count,
+        else => true,
+    };
+}
+
+fn grabBinding(conn: *c.xcb_connection_t, root: c.xcb_window_t, syms: *c.xcb_key_symbols_t, binding: logic.Binding) void {
+    const keysym = keysymFromName(binding.spec.keyName()) orelse return;
+    grabKeySym(conn, root, syms, keysym, binding.spec.mods & logic.mod_relevant);
+}
+
+fn ungrabBinding(conn: *c.xcb_connection_t, root: c.xcb_window_t, syms: *c.xcb_key_symbols_t, binding: logic.Binding) void {
+    const keysym = keysymFromName(binding.spec.keyName()) orelse return;
+    const keycodes = c.xcb_key_symbols_get_keycode(syms, keysym) orelse return;
+    defer std.c.free(keycodes);
+    const mod: u16 = binding.spec.mods & logic.mod_relevant;
+    var i: usize = 0;
+    while (keycodes[i] != 0) : (i += 1) {
+        _ = c.xcb_ungrab_key(conn, keycodes[i], root, mod);
+    }
+}
+
 fn grabKeys(conn: *c.xcb_connection_t, root: c.xcb_window_t) void {
     const syms = c.xcb_key_symbols_alloc(conn) orelse return;
     defer c.xcb_key_symbols_free(syms);
-
-    grabKeySym(conn, root, syms, XK_Return, c.XCB_MOD_MASK_4);
-    grabKeySym(conn, root, syms, XK_q, c.XCB_MOD_MASK_4);
-    grabKeySym(conn, root, syms, XK_q, c.XCB_MOD_MASK_4 | c.XCB_MOD_MASK_SHIFT);
-    grabKeySym(conn, root, syms, XK_m, c.XCB_MOD_MASK_4);
-    grabKeySym(conn, root, syms, XK_m, c.XCB_MOD_MASK_4 | c.XCB_MOD_MASK_SHIFT);
-    grabKeySym(conn, root, syms, XK_f, c.XCB_MOD_MASK_4);
-    grabKeySym(conn, root, syms, XK_Tab, c.XCB_MOD_MASK_4);
-    grabKeySym(conn, root, syms, XK_Tab, c.XCB_MOD_MASK_4 | c.XCB_MOD_MASK_SHIFT);
-    grabKeySym(conn, root, syms, XK_F1, c.XCB_MOD_MASK_4);
-    grabKeySym(conn, root, syms, XK_c, c.XCB_MOD_MASK_4 | c.XCB_MOD_MASK_SHIFT);
-    grabDesktopKeys(conn, root, syms, g_config.desktops);
-}
-
-fn grabDesktopKeys(conn: *c.xcb_connection_t, root: c.xcb_window_t, syms: *c.xcb_key_symbols_t, count: u32) void {
-    const desktop_keys = [_]c.xcb_keysym_t{ XK_1, XK_2, XK_3, XK_4, XK_5, XK_6, XK_7, XK_8, XK_9 };
-    for (desktop_keys[0..@min(count, 9)]) |k| {
-        grabKeySym(conn, root, syms, k, c.XCB_MOD_MASK_4);
-        grabKeySym(conn, root, syms, k, c.XCB_MOD_MASK_4 | c.XCB_MOD_MASK_SHIFT);
+    for (g_config.bindings[0..g_config.bindings_len]) |b| {
+        if (!bindingIsActiveForDesktop(b.action, g_config.desktops)) continue;
+        grabBinding(conn, root, syms, b);
     }
 }
 
-fn ungrabDesktopKeys(conn: *c.xcb_connection_t, root: c.xcb_window_t, syms: *c.xcb_key_symbols_t) void {
-    const desktop_keys = [_]c.xcb_keysym_t{ XK_1, XK_2, XK_3, XK_4, XK_5, XK_6, XK_7, XK_8, XK_9 };
-    const masks = [_]u16{ c.XCB_MOD_MASK_4, c.XCB_MOD_MASK_4 | c.XCB_MOD_MASK_SHIFT };
-    for (desktop_keys) |k| {
-        const keycodes = c.xcb_key_symbols_get_keycode(syms, k) orelse continue;
-        defer std.c.free(keycodes);
-        var i: usize = 0;
-        while (keycodes[i] != 0) : (i += 1) {
-            for (masks) |m| _ = c.xcb_ungrab_key(conn, keycodes[i], root, m);
-        }
-    }
-}
 
 fn grabKeySym(
     conn: *c.xcb_connection_t,
@@ -1774,6 +1795,7 @@ const default_focus_color: u32 = 0x4a90d9;
 const default_normal_color: u32 = 0x2d2d2d;
 const default_focus_follows_mouse = false;
 const default_border_width: u32 = 0;
+const max_bindings: usize = 64;
 
 const Config = struct {
     terminal: [256]u8 = [_]u8{0} ** 256,
@@ -1783,10 +1805,36 @@ const Config = struct {
     normal_color: u32 = default_normal_color,
     focus_follows_mouse: bool = default_focus_follows_mouse,
     border_width: u32 = default_border_width,
+    bindings: [max_bindings]logic.Binding = undefined,
+    bindings_len: usize = 0,
 
     fn terminalCmd(self: *const Config) []const u8 {
         if (self.terminal_len == 0) return default_terminal_cmd;
         return self.terminal[0..self.terminal_len];
+    }
+
+    fn loadDefaultBindings(self: *Config) void {
+        self.bindings_len = 0;
+        for (logic.default_bindings) |d| {
+            const spec = logic.parseBindingSpec(d.spec) orelse continue;
+            if (self.bindings_len >= self.bindings.len) break;
+            self.bindings[self.bindings_len] = .{ .action = d.action, .spec = spec };
+            self.bindings_len += 1;
+        }
+    }
+
+    fn setBinding(self: *Config, action: logic.Action, spec: logic.BindingSpec) void {
+        // Replace existing binding for this action.
+        for (self.bindings[0..self.bindings_len]) |*b| {
+            if (b.action.eql(action)) {
+                b.spec = spec;
+                return;
+            }
+        }
+        if (self.bindings_len < self.bindings.len) {
+            self.bindings[self.bindings_len] = .{ .action = action, .spec = spec };
+            self.bindings_len += 1;
+        }
     }
 };
 var g_config: Config = .{};
@@ -2444,8 +2492,59 @@ fn handleButtonPress(
     _ = c.xcb_flush(conn);
 }
 
+fn formatBindingSpec(buf: []u8, spec: logic.BindingSpec) ?[]const u8 {
+    var n: usize = 0;
+    const parts = [_]struct { mask: u16, name: []const u8 }{
+        .{ .mask = logic.mod_shift, .name = "Shift" },
+        .{ .mask = logic.mod_control, .name = "Control" },
+        .{ .mask = logic.mod_mod1, .name = "Mod1" },
+        .{ .mask = logic.mod_mod4, .name = "Mod4" },
+        .{ .mask = logic.mod_mod5, .name = "Mod5" },
+    };
+    var first = true;
+    for (parts) |p| {
+        if ((spec.mods & p.mask) != 0) {
+            if (!first) {
+                if (n >= buf.len) return null;
+                buf[n] = '+';
+                n += 1;
+            }
+            if (n + p.name.len > buf.len) return null;
+            @memcpy(buf[n .. n + p.name.len], p.name);
+            n += p.name.len;
+            first = false;
+        }
+    }
+    if (!first) {
+        if (n >= buf.len) return null;
+        buf[n] = '+';
+        n += 1;
+    }
+    const key = spec.keyName();
+    if (n + key.len > buf.len) return null;
+    @memcpy(buf[n .. n + key.len], key);
+    n += key.len;
+    return buf[0..n];
+}
+
+fn actionDisplayName(action: logic.Action, buf: []u8) []const u8 {
+    return switch (action.kind) {
+        .switch_ws => std.fmt.bufPrint(buf, "ws_{d}", .{action.ws}) catch "ws_?",
+        .move_to_ws => std.fmt.bufPrint(buf, "move_to_ws_{d}", .{action.ws}) catch "move_to_ws_?",
+        else => logic.actionName(action.kind),
+    };
+}
+
 fn printShortcuts() void {
-    std.log.info("keybinds: Mod4+Return terminal | Mod4+Q close | Mod4+M minimize | Mod4+Shift+M maximize | Mod4+F fullscreen | Mod4+Tab cycle | Mod4+Shift+Tab cycle-back | Mod4+1..{d} workspace | Mod4+Shift+1..{d} move-to-workspace | Mod4+Shift+Q quit | Mod4+F1 shortcuts | Mod4+Shift+C reload config", .{ g_config.desktops, g_config.desktops });
+    std.log.info("keybinds (configurable: bind_<action>=Mod+Key in config; reload applies bindings):", .{});
+    for (g_config.bindings[0..g_config.bindings_len]) |b| {
+        if (!bindingIsActiveForDesktop(b.action, g_config.desktops)) continue;
+        var spec_buf: [80]u8 = undefined;
+        var action_buf: [32]u8 = undefined;
+        const spec = formatBindingSpec(&spec_buf, b.spec) orelse b.spec.keyName();
+        const name = actionDisplayName(b.action, &action_buf);
+        std.log.info("  bind_{s}={s}", .{ name, spec });
+    }
 }
 
 fn publishDesktopCount(conn: *c.xcb_connection_t, root: c.xcb_window_t, count: u32) void {
@@ -2462,16 +2561,29 @@ fn reloadConfig(
     current_desktop: *u32,
     desktop_count: *u32,
 ) void {
+    var old_bindings: [max_bindings]logic.Binding = undefined;
+    const old_bindings_len = g_config.bindings_len;
+    @memcpy(old_bindings[0..old_bindings_len], g_config.bindings[0..old_bindings_len]);
     const old_count = desktop_count.*;
+
     g_config = .{};
     loadConfig();
     const new_count: u32 = @max(@as(u32, 1), @min(g_config.desktops, 9));
-    if (new_count != old_count) {
-        if (c.xcb_key_symbols_alloc(conn)) |syms| {
-            defer c.xcb_key_symbols_free(syms);
-            ungrabDesktopKeys(conn, screen.root, syms);
-            grabDesktopKeys(conn, screen.root, syms, new_count);
+
+    // Regrab keybindings (bindings or desktop count may have changed).
+    if (c.xcb_key_symbols_alloc(conn)) |syms| {
+        defer c.xcb_key_symbols_free(syms);
+        for (old_bindings[0..old_bindings_len]) |b| {
+            if (!bindingIsActiveForDesktop(b.action, old_count)) continue;
+            ungrabBinding(conn, screen.root, syms, b);
         }
+        for (g_config.bindings[0..g_config.bindings_len]) |b| {
+            if (!bindingIsActiveForDesktop(b.action, new_count)) continue;
+            grabBinding(conn, screen.root, syms, b);
+        }
+    }
+
+    if (new_count != old_count) {
         desktop_count.* = new_count;
         const last = new_count - 1;
         var reassigned = false;
@@ -2522,128 +2634,131 @@ fn handleKeyAction(
     defer c.xcb_key_symbols_free(syms);
     const keysym = c.xcb_key_symbols_get_keysym(syms, keycode, 0);
 
-    const mod4 = (state & c.XCB_MOD_MASK_4) != 0;
-    const shift = (state & c.XCB_MOD_MASK_SHIFT) != 0;
-    if (!mod4) return false;
+    const state_rel: u16 = state & logic.mod_relevant;
+    var matched: ?logic.Action = null;
+    for (g_config.bindings[0..g_config.bindings_len]) |b| {
+        if (!bindingIsActiveForDesktop(b.action, desktop_count.*)) continue;
+        const bks = keysymFromName(b.spec.keyName()) orelse continue;
+        if (bks == keysym and (b.spec.mods & logic.mod_relevant) == state_rel) {
+            matched = b.action;
+            break;
+        }
+    }
+    const action = matched orelse return false;
 
-    if (keysym == XK_Return and !shift) {
-        spawnTerminal();
-        return false;
-    }
-    if (keysym == XK_F1) {
-        printShortcuts();
-        return false;
-    }
-    if (keysym == XK_c and shift) {
-        reloadConfig(conn, screen, clients, focused, current_desktop, desktop_count);
-        return false;
-    }
-    if (keysym == XK_q and shift) {
-        std.log.info("quit requested", .{});
-        return true;
-    }
-    if (keysym == XK_q and !shift) {
-        if (focused.* != 0 and focused.* != screen.root and clients.contains(focused.*)) {
-            closeWindow(conn, focused.*);
-            std.log.info("close requested 0x{x}", .{focused.*});
-        }
-        return false;
-    }
-    if (keysym == XK_m and !shift) {
-        if (focused.* != 0 and focused.* != screen.root and clients.contains(focused.*)) {
-            toggleMinimize(conn, screen, clients, monitors, focused.*, current_desktop.*, focused);
-        }
-        return false;
-    }
-    if (keysym == XK_m and shift) {
-        if (focused.* != 0 and focused.* != screen.root and clients.contains(focused.*)) {
-            toggleMaximize(conn, screen, clients, monitors, focused.*);
-        }
-        return false;
-    }
-    if (keysym == XK_f and !shift) {
-        if (focused.* != 0 and focused.* != screen.root and clients.contains(focused.*)) {
-            toggleFullscreen(conn, screen, clients, monitors, focused.*);
-        }
-        return false;
-    }
-    if (keysym == XK_Tab and !shift) {
-        if (clients.mruNext(focused.*, current_desktop.*)) |next| {
-            const focus_target = focusWindow(conn, clients, current_desktop.*, focused.*, next);
-            raiseWindow(conn, clients, focus_target);
-            publishActiveWindow(conn, screen.root, focus_target);
-            publishClientList(conn, screen.root, clients);
-            if (focus_target != 0) clients.mruBump(focus_target);
-            focused.* = focus_target;
-        }
-        return false;
-    }
-    if (keysym == XK_Tab and shift) {
-        if (clients.mruPrev(focused.*, current_desktop.*)) |next| {
-            const focus_target = focusWindow(conn, clients, current_desktop.*, focused.*, next);
-            raiseWindow(conn, clients, focus_target);
-            publishActiveWindow(conn, screen.root, focus_target);
-            publishClientList(conn, screen.root, clients);
-            if (focus_target != 0) clients.mruBump(focus_target);
-            focused.* = focus_target;
-        }
-        return false;
-    }
-    const desk: ?u32 = switch (keysym) {
-        XK_1 => 0,
-        XK_2 => 1,
-        XK_3 => 2,
-        XK_4 => 3,
-        XK_5 => 4,
-        XK_6 => 5,
-        XK_7 => 6,
-        XK_8 => 7,
-        XK_9 => 8,
-        else => null,
-    };
-    if (desk) |d| {
-        if (d < desktop_count.*) {
-            if (shift) {
-                const win = focused.*;
-                if (win != 0 and win != screen.root and clients.contains(win)) {
-                    const cur_d = clients.desktopOf(win) orelse current_desktop.*;
-                    if (cur_d == 0xFFFFFFFF) return false; // sticky
-                    clients.setDesktop(win, d);
-                    setWindowDesktop(conn, win, d);
-                    if (d != current_desktop.*) {
-                        const target = if (clients.frameOf(win)) |f| (if (f != 0) f else win) else win;
-                        var st = clients.state(win) orelse model.StateFlags{};
-                        st.ignore_unmap = true;
-                        clients.setState(win, st);
-                        _ = c.xcb_unmap_window(conn, target);
-                        if (target != win) _ = c.xcb_unmap_window(conn, win);
-                        // focus next on current desktop
-                        focused.* = 0;
-                        var i: usize = clients.len;
-                        while (i > 0) {
-                            i -= 1;
-                            const cd = clients.desktops[i];
-                            if ((cd == current_desktop.* or cd == 0xFFFFFFFF) and clients.items[i] != win and !clients.states[i].hidden) {
-                                focused.* = clients.items[i];
-                                break;
-                            }
-                        }
-                        const focus_target = focusWindow(conn, clients, current_desktop.*, win, focused.*);
-                        if (focus_target != 0) raiseWindow(conn, clients, focus_target);
-                        focused.* = focus_target;
-                        publishActiveWindow(conn, screen.root, focus_target);
-                        publishClientList(conn, screen.root, clients);
-                        _ = c.xcb_flush(conn);
-                    }
-                }
-            } else if (d != current_desktop.*) {
+    switch (action.kind) {
+        .terminal => {
+            spawnTerminal();
+            return false;
+        },
+        .show_shortcuts => {
+            printShortcuts();
+            return false;
+        },
+        .reload_config => {
+            reloadConfig(conn, screen, clients, focused, current_desktop, desktop_count);
+            return false;
+        },
+        .quit => {
+            std.log.info("quit requested", .{});
+            return true;
+        },
+        .close => {
+            if (focused.* != 0 and focused.* != screen.root and clients.contains(focused.*)) {
+                closeWindow(conn, focused.*);
+                std.log.info("close requested 0x{x}", .{focused.*});
+            }
+            return false;
+        },
+        .minimize => {
+            if (focused.* != 0 and focused.* != screen.root and clients.contains(focused.*)) {
+                toggleMinimize(conn, screen, clients, monitors, focused.*, current_desktop.*, focused);
+            }
+            return false;
+        },
+        .toggle_maximize => {
+            if (focused.* != 0 and focused.* != screen.root and clients.contains(focused.*)) {
+                toggleMaximize(conn, screen, clients, monitors, focused.*);
+            }
+            return false;
+        },
+        .fullscreen => {
+            if (focused.* != 0 and focused.* != screen.root and clients.contains(focused.*)) {
+                toggleFullscreen(conn, screen, clients, monitors, focused.*);
+            }
+            return false;
+        },
+        .cycle_next => {
+            if (clients.mruNext(focused.*, current_desktop.*)) |next| {
+                const focus_target = focusWindow(conn, clients, current_desktop.*, focused.*, next);
+                raiseWindow(conn, clients, focus_target);
+                publishActiveWindow(conn, screen.root, focus_target);
+                publishClientList(conn, screen.root, clients);
+                if (focus_target != 0) clients.mruBump(focus_target);
+                focused.* = focus_target;
+            }
+            return false;
+        },
+        .cycle_prev => {
+            if (clients.mruPrev(focused.*, current_desktop.*)) |next| {
+                const focus_target = focusWindow(conn, clients, current_desktop.*, focused.*, next);
+                raiseWindow(conn, clients, focus_target);
+                publishActiveWindow(conn, screen.root, focus_target);
+                publishClientList(conn, screen.root, clients);
+                if (focus_target != 0) clients.mruBump(focus_target);
+                focused.* = focus_target;
+            }
+            return false;
+        },
+        .move_left, .move_right, .move_up, .move_down, .resize_left, .resize_right, .resize_up, .resize_down => {
+            // Slice B: keyboard move/resize. Binding is configurable now; action is a no-op until Slice B.
+            return false;
+        },
+        .switch_ws => {
+            const d: u32 = action.ws - 1;
+            if (d < desktop_count.* and d != current_desktop.*) {
                 focused.* = switchDesktop(conn, screen, clients, focused.*, d);
                 current_desktop.* = d;
             }
-        }
-        return false;
+            return false;
+        },
+        .move_to_ws => {
+            const d: u32 = action.ws - 1;
+            if (d >= desktop_count.*) return false;
+            const win = focused.*;
+            if (win == 0 or win == screen.root or !clients.contains(win)) return false;
+            const cur_d = clients.desktopOf(win) orelse current_desktop.*;
+            if (cur_d == 0xFFFFFFFF) return false; // sticky (e.g. dock/desktop)
+            clients.setDesktop(win, d);
+            setWindowDesktop(conn, win, d);
+            if (d != current_desktop.*) {
+                const target = if (clients.frameOf(win)) |f| (if (f != 0) f else win) else win;
+                var st = clients.state(win) orelse model.StateFlags{};
+                st.ignore_unmap = true;
+                clients.setState(win, st);
+                _ = c.xcb_unmap_window(conn, target);
+                if (target != win) _ = c.xcb_unmap_window(conn, win);
+                // focus next on current desktop
+                focused.* = 0;
+                var i: usize = clients.len;
+                while (i > 0) {
+                    i -= 1;
+                    const cd = clients.desktops[i];
+                    if ((cd == current_desktop.* or cd == 0xFFFFFFFF) and clients.items[i] != win and !clients.states[i].hidden) {
+                        focused.* = clients.items[i];
+                        break;
+                    }
+                }
+                const focus_target = focusWindow(conn, clients, current_desktop.*, win, focused.*);
+                if (focus_target != 0) raiseWindow(conn, clients, focus_target);
+                focused.* = focus_target;
+                publishActiveWindow(conn, screen.root, focus_target);
+                publishClientList(conn, screen.root, clients);
+                _ = c.xcb_flush(conn);
+            }
+            return false;
+        },
     }
-    return false;
 }
 
 fn parseColor(s: []const u8) ?u32 {
@@ -2741,13 +2856,50 @@ fn loadConfigFile(path: []const u8) void {
                 continue;
             }
             g_config.border_width = bw;
+        } else if (std.mem.startsWith(u8, l, "bind_")) {
+            const rest = l["bind_".len..];
+            const eq = std.mem.indexOfScalar(u8, rest, '=') orelse {
+                std.log.warn("config {s}:{d}: bind_ requires action and spec (e.g. bind_terminal=Mod4+Return): {s}", .{ path, line_no, l });
+                continue;
+            };
+            const action_name = rest[0..eq];
+            const spec_str = rest[eq + 1 ..];
+            const action = logic.actionFromName(action_name) orelse {
+                std.log.warn("config {s}:{d}: unknown bind action '{s}' (supported: terminal, close, quit, minimize, toggle_maximize, fullscreen, cycle_next, cycle_prev, show_shortcuts, reload_config, ws_1..ws_9, move_to_ws_1..ws_9, move_left/right/up/down, resize_left/right/up/down)", .{ path, line_no, action_name });
+                continue;
+            };
+            const spec = logic.parseBindingSpec(spec_str) orelse {
+                std.log.warn("config {s}:{d}: invalid binding spec for '{s}' (expected Mod+Key, e.g. Mod4+Return): {s}", .{ path, line_no, action_name, spec_str });
+                continue;
+            };
+            if (keysymFromName(spec.keyName()) == null) {
+                std.log.warn("config {s}:{d}: unknown key name '{s}' in binding for '{s}'", .{ path, line_no, spec.keyName(), action_name });
+                continue;
+            }
+            // Reject duplicate mod+key used by a different action (keep previous/default for this entry).
+            var conflict: ?logic.Action = null;
+            for (g_config.bindings[0..g_config.bindings_len]) |b| {
+                if (b.action.eql(action)) continue;
+                if ((b.spec.mods & logic.mod_relevant) == (spec.mods & logic.mod_relevant) and
+                    std.ascii.eqlIgnoreCase(b.spec.keyName(), spec.keyName()))
+                {
+                    conflict = b.action;
+                    break;
+                }
+            }
+            if (conflict) |cact| {
+                std.log.warn("config {s}:{d}: duplicate binding '{s}' conflicts with action '{s}'; keeping previous binding for '{s}'", .{ path, line_no, spec_str, logic.actionName(cact.kind), action_name });
+                continue;
+            }
+            g_config.setBinding(action, spec);
         } else {
-            std.log.warn("config {s}:{d}: unknown key (supported: terminal=, desktops=, focus_color=, normal_color=, focus_follows_mouse=, border_width=): {s}", .{ path, line_no, l });
+            std.log.warn("config {s}:{d}: unknown key (supported: terminal=, desktops=, focus_color=, normal_color=, focus_follows_mouse=, border_width=, bind_<action>=): {s}", .{ path, line_no, l });
         }
     }
 }
 
 fn loadConfig() void {
+    g_config.loadDefaultBindings();
     if (std.c.getenv("XDG_CONFIG_HOME")) |p| {
         const xdg = std.mem.span(@as([*:0]const u8, @ptrCast(p)));
         if (xdg.len > 0) {

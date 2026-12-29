@@ -532,3 +532,296 @@ test "dialogPosition aligns oversized window to work area origin" {
     try std.testing.expectEqual(@as(i16, 10), p.x);
     try std.testing.expectEqual(@as(i16, 30), p.y);
 }
+
+pub const mod_shift: u16 = 1 << 0;
+pub const mod_lock: u16 = 1 << 1;
+pub const mod_control: u16 = 1 << 2;
+pub const mod_mod1: u16 = 1 << 3;
+pub const mod_mod2: u16 = 1 << 4;
+pub const mod_mod3: u16 = 1 << 5;
+pub const mod_mod4: u16 = 1 << 6;
+pub const mod_mod5: u16 = 1 << 7;
+pub const mod_relevant: u16 = mod_shift | mod_control | mod_mod1 | mod_mod4 | mod_mod5;
+
+pub const ActionKind = enum {
+    terminal,
+    close,
+    minimize,
+    toggle_maximize,
+    fullscreen,
+    cycle_next,
+    cycle_prev,
+    quit,
+    show_shortcuts,
+    reload_config,
+    move_left,
+    move_right,
+    move_up,
+    move_down,
+    resize_left,
+    resize_right,
+    resize_up,
+    resize_down,
+    switch_ws,
+    move_to_ws,
+};
+
+pub const Action = struct {
+    kind: ActionKind,
+    ws: u4 = 0,
+
+    pub fn eql(self: Action, other: Action) bool {
+        return self.kind == other.kind and self.ws == other.ws;
+    }
+};
+
+pub const BindingSpec = struct {
+    mods: u16 = 0,
+    key: [32]u8 = [_]u8{0} ** 32,
+    key_len: u8 = 0,
+
+    pub fn keyName(self: *const BindingSpec) []const u8 {
+        return self.key[0..self.key_len];
+    }
+
+    pub fn matches(self: *const BindingSpec, mods: u16, key_name: []const u8) bool {
+        return (self.mods & mod_relevant) == (mods & mod_relevant) and std.ascii.eqlIgnoreCase(self.keyName(), key_name);
+    }
+};
+
+pub const Binding = struct {
+    action: Action,
+    spec: BindingSpec,
+};
+
+pub const BindParseError = error{
+    Empty,
+    MissingKey,
+    UnknownModifier,
+    UnknownAction,
+    InvalidWorkspaceIndex,
+    DuplicateBinding,
+};
+
+pub fn actionName(kind: ActionKind) []const u8 {
+    return switch (kind) {
+        .terminal => "terminal",
+        .close => "close",
+        .minimize => "minimize",
+        .toggle_maximize => "toggle_maximize",
+        .fullscreen => "fullscreen",
+        .cycle_next => "cycle_next",
+        .cycle_prev => "cycle_prev",
+        .quit => "quit",
+        .show_shortcuts => "show_shortcuts",
+        .reload_config => "reload_config",
+        .move_left => "move_left",
+        .move_right => "move_right",
+        .move_up => "move_up",
+        .move_down => "move_down",
+        .resize_left => "resize_left",
+        .resize_right => "resize_right",
+        .resize_up => "resize_up",
+        .resize_down => "resize_down",
+        .switch_ws => "switch_ws",
+        .move_to_ws => "move_to_ws",
+    };
+}
+
+pub fn actionFromName(name: []const u8) ?Action {
+    if (std.mem.eql(u8, name, "terminal")) return .{ .kind = .terminal };
+    if (std.mem.eql(u8, name, "close")) return .{ .kind = .close };
+    if (std.mem.eql(u8, name, "minimize")) return .{ .kind = .minimize };
+    if (std.mem.eql(u8, name, "toggle_maximize")) return .{ .kind = .toggle_maximize };
+    if (std.mem.eql(u8, name, "fullscreen")) return .{ .kind = .fullscreen };
+    if (std.mem.eql(u8, name, "cycle_next")) return .{ .kind = .cycle_next };
+    if (std.mem.eql(u8, name, "cycle_prev")) return .{ .kind = .cycle_prev };
+    if (std.mem.eql(u8, name, "quit")) return .{ .kind = .quit };
+    if (std.mem.eql(u8, name, "show_shortcuts")) return .{ .kind = .show_shortcuts };
+    if (std.mem.eql(u8, name, "reload_config")) return .{ .kind = .reload_config };
+    if (std.mem.eql(u8, name, "move_left")) return .{ .kind = .move_left };
+    if (std.mem.eql(u8, name, "move_right")) return .{ .kind = .move_right };
+    if (std.mem.eql(u8, name, "move_up")) return .{ .kind = .move_up };
+    if (std.mem.eql(u8, name, "move_down")) return .{ .kind = .move_down };
+    if (std.mem.eql(u8, name, "resize_left")) return .{ .kind = .resize_left };
+    if (std.mem.eql(u8, name, "resize_right")) return .{ .kind = .resize_right };
+    if (std.mem.eql(u8, name, "resize_up")) return .{ .kind = .resize_up };
+    if (std.mem.eql(u8, name, "resize_down")) return .{ .kind = .resize_down };
+    if (std.mem.startsWith(u8, name, "ws_")) {
+        const n = parseWsIndex(name["ws_".len..]) orelse return null;
+        return .{ .kind = .switch_ws, .ws = n };
+    }
+    if (std.mem.startsWith(u8, name, "move_to_ws_")) {
+        const n = parseWsIndex(name["move_to_ws_".len..]) orelse return null;
+        return .{ .kind = .move_to_ws, .ws = n };
+    }
+    return null;
+}
+
+fn parseWsIndex(s: []const u8) ?u4 {
+    if (s.len != 1) return null;
+    if (s[0] < '1' or s[0] > '9') return null;
+    return @intCast(s[0] - '0');
+}
+
+pub fn parseBindingSpec(spec: []const u8) ?BindingSpec {
+    const s = std.mem.trim(u8, spec, " \t");
+    if (s.len == 0) return null;
+    var out: BindingSpec = .{};
+    var it = std.mem.splitScalar(u8, s, '+');
+    var saw_key = false;
+    var last: []const u8 = "";
+    var count: usize = 0;
+    // Count parts to identify the key (last token).
+    var itc = std.mem.splitScalar(u8, s, '+');
+    var n_parts: usize = 0;
+    while (itc.next()) |p| {
+        if (std.mem.trim(u8, p, " \t").len == 0) return null;
+        n_parts += 1;
+    }
+    if (n_parts == 0) return null;
+    while (it.next()) |part_raw| : (count += 1) {
+        const part = std.mem.trim(u8, part_raw, " \t");
+        if (part.len == 0) return null;
+        last = part;
+        const is_last = (count + 1 == n_parts);
+        if (!is_last) {
+            const mod = parseModifier(part) orelse return null;
+            out.mods |= mod;
+        } else {
+            if (part.len > out.key.len) return null;
+            @memcpy(out.key[0..part.len], part);
+            out.key_len = @intCast(part.len);
+            saw_key = true;
+        }
+    }
+    if (!saw_key) return null;
+    // Disallow modifier-only specs.
+    if (out.key_len == 0) return null;
+    // Disallow a modifier name used as key with no actual key? e.g. "Mod4+Shift"
+    // If the last token is also a modifier name, reject.
+    if (parseModifier(last) != null) return null;
+    // Require at least one modifier for WM global bindings.
+    if ((out.mods & mod_relevant) == 0) return null;
+    return out;
+}
+
+fn parseModifier(name: []const u8) ?u16 {
+    if (std.ascii.eqlIgnoreCase(name, "shift")) return mod_shift;
+    if (std.ascii.eqlIgnoreCase(name, "control") or std.ascii.eqlIgnoreCase(name, "ctrl")) return mod_control;
+    if (std.ascii.eqlIgnoreCase(name, "mod1") or std.ascii.eqlIgnoreCase(name, "alt")) return mod_mod1;
+    if (std.ascii.eqlIgnoreCase(name, "mod4") or std.ascii.eqlIgnoreCase(name, "super") or std.ascii.eqlIgnoreCase(name, "win")) return mod_mod4;
+    if (std.ascii.eqlIgnoreCase(name, "mod5")) return mod_mod5;
+    return null;
+}
+
+pub fn bindingConflicts(bindings: []const Binding, candidate: Binding) ?usize {
+    for (bindings, 0..) |b, i| {
+        if ((b.spec.mods & mod_relevant) == (candidate.spec.mods & mod_relevant) and
+            std.ascii.eqlIgnoreCase(b.spec.keyName(), candidate.spec.keyName()))
+        {
+            return i;
+        }
+    }
+    return null;
+}
+
+pub const DefaultBinding = struct {
+    action: Action,
+    spec: []const u8,
+};
+
+pub const default_bindings = [_]DefaultBinding{
+    .{ .action = .{ .kind = .terminal }, .spec = "Mod4+Return" },
+    .{ .action = .{ .kind = .close }, .spec = "Mod4+q" },
+    .{ .action = .{ .kind = .quit }, .spec = "Mod4+Shift+q" },
+    .{ .action = .{ .kind = .minimize }, .spec = "Mod4+m" },
+    .{ .action = .{ .kind = .toggle_maximize }, .spec = "Mod4+Shift+m" },
+    .{ .action = .{ .kind = .fullscreen }, .spec = "Mod4+f" },
+    .{ .action = .{ .kind = .cycle_next }, .spec = "Mod4+Tab" },
+    .{ .action = .{ .kind = .cycle_prev }, .spec = "Mod4+Shift+Tab" },
+    .{ .action = .{ .kind = .show_shortcuts }, .spec = "Mod4+F1" },
+    .{ .action = .{ .kind = .reload_config }, .spec = "Mod4+Shift+c" },
+    .{ .action = .{ .kind = .switch_ws, .ws = 1 }, .spec = "Mod4+1" },
+    .{ .action = .{ .kind = .switch_ws, .ws = 2 }, .spec = "Mod4+2" },
+    .{ .action = .{ .kind = .switch_ws, .ws = 3 }, .spec = "Mod4+3" },
+    .{ .action = .{ .kind = .switch_ws, .ws = 4 }, .spec = "Mod4+4" },
+    .{ .action = .{ .kind = .switch_ws, .ws = 5 }, .spec = "Mod4+5" },
+    .{ .action = .{ .kind = .switch_ws, .ws = 6 }, .spec = "Mod4+6" },
+    .{ .action = .{ .kind = .switch_ws, .ws = 7 }, .spec = "Mod4+7" },
+    .{ .action = .{ .kind = .switch_ws, .ws = 8 }, .spec = "Mod4+8" },
+    .{ .action = .{ .kind = .switch_ws, .ws = 9 }, .spec = "Mod4+9" },
+    .{ .action = .{ .kind = .move_to_ws, .ws = 1 }, .spec = "Mod4+Shift+1" },
+    .{ .action = .{ .kind = .move_to_ws, .ws = 2 }, .spec = "Mod4+Shift+2" },
+    .{ .action = .{ .kind = .move_to_ws, .ws = 3 }, .spec = "Mod4+Shift+3" },
+    .{ .action = .{ .kind = .move_to_ws, .ws = 4 }, .spec = "Mod4+Shift+4" },
+    .{ .action = .{ .kind = .move_to_ws, .ws = 5 }, .spec = "Mod4+Shift+5" },
+    .{ .action = .{ .kind = .move_to_ws, .ws = 6 }, .spec = "Mod4+Shift+6" },
+    .{ .action = .{ .kind = .move_to_ws, .ws = 7 }, .spec = "Mod4+Shift+7" },
+    .{ .action = .{ .kind = .move_to_ws, .ws = 8 }, .spec = "Mod4+Shift+8" },
+    .{ .action = .{ .kind = .move_to_ws, .ws = 9 }, .spec = "Mod4+Shift+9" },
+};
+
+test "parseBindingSpec parses modifier+key" {
+    const b = parseBindingSpec("Mod4+Return").?;
+    try std.testing.expectEqual(mod_mod4, b.mods & mod_relevant);
+    try std.testing.expect(std.ascii.eqlIgnoreCase(b.keyName(), "Return"));
+}
+
+test "parseBindingSpec parses multiple modifiers" {
+    const b = parseBindingSpec("Mod4+Shift+q").?;
+    try std.testing.expectEqual(mod_mod4 | mod_shift, b.mods & mod_relevant);
+    try std.testing.expect(std.ascii.eqlIgnoreCase(b.keyName(), "q"));
+}
+
+test "parseBindingSpec rejects missing modifier" {
+    try std.testing.expect(parseBindingSpec("Return") == null);
+}
+
+test "parseBindingSpec rejects unknown modifier" {
+    try std.testing.expect(parseBindingSpec("Mod4+Bogus+Return") == null);
+}
+
+test "parseBindingSpec rejects empty key" {
+    try std.testing.expect(parseBindingSpec("Mod4+") == null);
+    try std.testing.expect(parseBindingSpec("") == null);
+}
+
+test "actionFromName parses workspace actions" {
+    const a = actionFromName("ws_3").?;
+    try std.testing.expectEqual(ActionKind.switch_ws, a.kind);
+    try std.testing.expectEqual(@as(u4, 3), a.ws);
+    const b = actionFromName("move_to_ws_9").?;
+    try std.testing.expectEqual(ActionKind.move_to_ws, b.kind);
+    try std.testing.expectEqual(@as(u4, 9), b.ws);
+    try std.testing.expect(actionFromName("ws_0") == null);
+    try std.testing.expect(actionFromName("ws_10") == null);
+    try std.testing.expect(actionFromName("bogus") == null);
+}
+
+test "bindingConflicts detects duplicate mod+key" {
+    const a = Binding{ .action = .{ .kind = .terminal }, .spec = parseBindingSpec("Mod4+Return").? };
+    const b = Binding{ .action = .{ .kind = .close }, .spec = parseBindingSpec("Mod4+Return").? };
+    var list = [_]Binding{a};
+    try std.testing.expectEqual(@as(?usize, 0), bindingConflicts(&list, b));
+}
+
+test "bindingConflicts allows different key same mod" {
+    const a = Binding{ .action = .{ .kind = .terminal }, .spec = parseBindingSpec("Mod4+Return").? };
+    const b = Binding{ .action = .{ .kind = .close }, .spec = parseBindingSpec("Mod4+q").? };
+    var list = [_]Binding{a};
+    try std.testing.expectEqual(@as(?usize, null), bindingConflicts(&list, b));
+}
+
+test "default bindings parse and have no conflicts" {
+    var parsed: [default_bindings.len]Binding = undefined;
+    var n: usize = 0;
+    for (default_bindings) |d| {
+        const spec = parseBindingSpec(d.spec).?;
+        const b = Binding{ .action = d.action, .spec = spec };
+        try std.testing.expectEqual(@as(?usize, null), bindingConflicts(parsed[0..n], b));
+        parsed[n] = b;
+        n += 1;
+    }
+    try std.testing.expectEqual(default_bindings.len, n);
+}
