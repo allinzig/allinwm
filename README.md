@@ -14,6 +14,7 @@ curl -fsSL https://raw.githubusercontent.com/allinzig/allinwm/master/install.sh 
 ```
 
 Installs the latest `allinwm` binary to `~/.local/bin` (make sure it is on your `PATH`).
+The installer verifies the release SHA256 checksum (`sha256sum` or `shasum`) before installing.
 Runtime X11/EGL libraries are still required (see prerequisites below).
 
 ```sh
@@ -23,6 +24,16 @@ curl -fsSL https://raw.githubusercontent.com/allinzig/allinwm/master/install.sh 
 # Install to a custom directory
 curl -fsSL https://raw.githubusercontent.com/allinzig/allinwm/master/install.sh | ALLINWM_INSTALL_DIR="$HOME/bin" sh
 ```
+
+### Uninstall (prebuilt install)
+
+```sh
+rm -f ~/.local/bin/allinwm
+# custom dir:
+rm -f "$ALLINWM_INSTALL_DIR/allinwm"
+```
+
+Remove optional local config/state if you want a clean slate: `rm -f ~/.config/allinwm/config ~/.config/allinwm/compositor.conf` and `rm -rf ~/.local/state/allinwm`.
 
 ## Start here
 
@@ -442,6 +453,8 @@ Startup continues with defaults for invalid/missing values.
 
 ## Troubleshooting
 
+See also: [`docs/debugging-and-recovery.md`](docs/debugging-and-recovery.md) for safe Xephyr testing, real-session diagnostics, recovery, and uninstall details.
+
 ### Logs
 
 AllinWM logs to stdout/stderr (where you launched it).
@@ -505,7 +518,7 @@ Include:
 5. Config (if any): `~/.config/allinwm/config`
 6. Build info: `git rev-parse --short HEAD` and whether `zig build test` passes.
 
-Report bugs with the info above in the project issue tracker (see repository page).
+Report bugs with the info above in the project issue tracker (use the bug report template). See [`CONTRIBUTING.md`](CONTRIBUTING.md) for the contributor/test workflow.
 
 ### Restore defaults
 

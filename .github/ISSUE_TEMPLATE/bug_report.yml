@@ -1,0 +1,101 @@
+name: Bug report
+description: Report an AllinWM bug (X11 WM or compositor)
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for the report. Please include enough detail to reproduce the issue.
+        AllinWM is X11-only (no Wayland). If possible, test in Xephyr first.
+
+  - type: textarea
+    id: summary
+    attributes:
+      label: What happened?
+      description: What you expected vs what actually happened.
+      placeholder: |
+        Expected: ...
+        Actual: ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: repro
+    attributes:
+      label: Reproduction steps
+      description: Minimal steps to reproduce. Include exact commands if relevant.
+      placeholder: |
+        1. Start Xephyr :1 -screen 1280x720
+        2. Run DISPLAY=:1 ./zig-out/bin/allinwm --replace
+        3. ...
+    validations:
+      required: true
+
+  - type: dropdown
+    id: role
+    attributes:
+      label: Affected component
+      options:
+        - WM (`allinwm`)
+        - Compositor (`allinwm comp`)
+        - Both WM + compositor
+        - Install/build/scripts/docs
+        - Not sure
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: AllinWM version / commit
+      description: Output of `allinwm --version` and/or `git rev-parse --short HEAD`.
+      placeholder: "allinwm 0.0.5 (abc1234) / master@abc1234"
+    validations:
+      required: true
+
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      description: X11 session details, distro, GPU/driver, and how you launched AllinWM.
+      placeholder: |
+        Distro: 
+        X11 session / DE: (Xfce4 / MATE / LXQt / standalone / Xephyr)
+        Launched via: (Xephyr script / startx / display manager / --replace)
+        GPU / driver: 
+        Other WM/compositor involved: (xfwm4/picom/marco/openbox/none)
+        Kernel / uname -a: 
+    validations:
+      required: true
+
+  - type: dropdown
+    id: xephyr
+    attributes:
+      label: Reproduces under Xephyr?
+      options:
+        - "Yes"
+        - "No"
+        - "Not tested"
+        - "Not applicable"
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs / diagnostics
+      description: Relevant stdout/stderr lines, `xprop` output, or `xtrace` snippets. Please redact secrets.
+      render: text
+
+  - type: textarea
+    id: config
+    attributes:
+      label: Config (if relevant)
+      description: Contents of `~/.config/allinwm/config` and/or `~/.config/allinwm/compositor.conf`.
+      render: ini
+
+  - type: textarea
+    id: extra
+    attributes:
+      label: Extra context
+      description: Screenshots, stack traces, bisect notes, or whether `zig build` / `zig build test` passes.

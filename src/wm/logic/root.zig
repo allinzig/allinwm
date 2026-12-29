@@ -1,6 +1,8 @@
 const std = @import("std");
 const model = @import("model");
 
+pub const config = @import("config.zig");
+
 pub fn clampSize(value: u16, min: u16) u16 {
     return if (value < min) min else value;
 }
@@ -944,4 +946,8 @@ test "ellipsizeTitle truncates long text with ellipsis" {
     const got = ellipsizeTitle(&buf, "very long window title", 10);
     try std.testing.expectEqualStrings("very lo...", got);
     try std.testing.expect(got.len <= 10);
+}
+
+test {
+    std.testing.refAllDecls(config);
 }

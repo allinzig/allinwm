@@ -3114,11 +3114,7 @@ fn handleKeyAction(
 }
 
 fn parseColor(s: []const u8) ?u32 {
-    var v = s;
-    if (v.len > 0 and v[0] == '#') v = v[1..];
-    if (v.len > 2 and v[0] == '0' and (v[1] == 'x' or v[1] == 'X')) v = v[2..];
-    if (v.len != 6) return null;
-    return std.fmt.parseInt(u32, v, 16) catch null;
+    return logic.config.parseHexColor(s);
 }
 
 fn loadConfigFile(path: []const u8) void {
@@ -3147,20 +3143,23 @@ fn loadConfigFile(path: []const u8) void {
         if (l.len == 0 or l[0] == '#') continue;
         if (std.mem.startsWith(u8, l, "terminal=")) {
             const val = l["terminal=".len..];
-            if (val.len == 0) {
-                std.log.warn("config {s}:{d}: terminal is empty, using default", .{ path, line_no });
-                g_config.terminal_len = 0;
-                continue;
-            }
-            if (val.len > g_config.terminal.len) {
-                std.log.warn("config {s}:{d}: terminal command too long; truncating", .{ path, line_no });
+            switch (logic.config.terminalCommandLenDecision(val.len, g_config.terminal.len)) {
+                .use_default => {
+                    std.log.warn("config {s}:{d}: terminal is empty, using default", .{ path, line_no });
+                    g_config.terminal_len = 0;
+                    continue;
+                },
+                .truncate => {
+                    std.log.warn("config {s}:{d}: terminal command too long; truncating", .{ path, line_no });
+                },
+                .use_value => {},
             }
             const len = @min(val.len, g_config.terminal.len);
             @memcpy(g_config.terminal[0..len], val[0..len]);
             g_config.terminal_len = len;
         } else if (std.mem.startsWith(u8, l, "launcher_cmd=")) {
             const val = l["launcher_cmd=".len..];
-            if (val.len > g_config.launcher_cmd.len) {
+            if (logic.config.managedCommandLenDecision(val.len, g_config.launcher_cmd.len) == .too_long) {
                 recordConfigError("config {s}:{d}: launcher_cmd too long (max {d})", .{ path, line_no, g_config.launcher_cmd.len });
                 continue;
             }
@@ -3168,7 +3167,7 @@ fn loadConfigFile(path: []const u8) void {
             g_config.launcher_cmd_len = val.len;
         } else if (std.mem.startsWith(u8, l, "volume_up_cmd=")) {
             const val = l["volume_up_cmd=".len..];
-            if (val.len > g_config.volume_up_cmd.len) {
+            if (logic.config.managedCommandLenDecision(val.len, g_config.volume_up_cmd.len) == .too_long) {
                 recordConfigError("config {s}:{d}: volume_up_cmd too long (max {d})", .{ path, line_no, g_config.volume_up_cmd.len });
                 continue;
             }
@@ -3176,7 +3175,7 @@ fn loadConfigFile(path: []const u8) void {
             g_config.volume_up_cmd_len = val.len;
         } else if (std.mem.startsWith(u8, l, "volume_down_cmd=")) {
             const val = l["volume_down_cmd=".len..];
-            if (val.len > g_config.volume_down_cmd.len) {
+            if (logic.config.managedCommandLenDecision(val.len, g_config.volume_down_cmd.len) == .too_long) {
                 recordConfigError("config {s}:{d}: volume_down_cmd too long (max {d})", .{ path, line_no, g_config.volume_down_cmd.len });
                 continue;
             }
@@ -3184,7 +3183,7 @@ fn loadConfigFile(path: []const u8) void {
             g_config.volume_down_cmd_len = val.len;
         } else if (std.mem.startsWith(u8, l, "volume_mute_cmd=")) {
             const val = l["volume_mute_cmd=".len..];
-            if (val.len > g_config.volume_mute_cmd.len) {
+            if (logic.config.managedCommandLenDecision(val.len, g_config.volume_mute_cmd.len) == .too_long) {
                 recordConfigError("config {s}:{d}: volume_mute_cmd too long (max {d})", .{ path, line_no, g_config.volume_mute_cmd.len });
                 continue;
             }
@@ -3192,7 +3191,7 @@ fn loadConfigFile(path: []const u8) void {
             g_config.volume_mute_cmd_len = val.len;
         } else if (std.mem.startsWith(u8, l, "brightness_up_cmd=")) {
             const val = l["brightness_up_cmd=".len..];
-            if (val.len > g_config.brightness_up_cmd.len) {
+            if (logic.config.managedCommandLenDecision(val.len, g_config.brightness_up_cmd.len) == .too_long) {
                 recordConfigError("config {s}:{d}: brightness_up_cmd too long (max {d})", .{ path, line_no, g_config.brightness_up_cmd.len });
                 continue;
             }
@@ -3200,7 +3199,7 @@ fn loadConfigFile(path: []const u8) void {
             g_config.brightness_up_cmd_len = val.len;
         } else if (std.mem.startsWith(u8, l, "brightness_down_cmd=")) {
             const val = l["brightness_down_cmd=".len..];
-            if (val.len > g_config.brightness_down_cmd.len) {
+            if (logic.config.managedCommandLenDecision(val.len, g_config.brightness_down_cmd.len) == .too_long) {
                 recordConfigError("config {s}:{d}: brightness_down_cmd too long (max {d})", .{ path, line_no, g_config.brightness_down_cmd.len });
                 continue;
             }
@@ -3208,16 +3207,11 @@ fn loadConfigFile(path: []const u8) void {
             g_config.brightness_down_cmd_len = val.len;
         } else if (std.mem.startsWith(u8, l, "desktops=")) {
             const val = l["desktops=".len..];
-            const n_desktops = std.fmt.parseInt(u32, val, 10) catch {
+            const n_desktops = logic.config.parseDesktops(val) orelse {
                 std.log.warn("config {s}:{d}: desktops must be 1-9, using default", .{ path, line_no });
                 g_config.desktops = default_desktops;
                 continue;
             };
-            if (n_desktops < 1 or n_desktops > 9) {
-                std.log.warn("config {s}:{d}: desktops must be 1-9, using default", .{ path, line_no });
-                g_config.desktops = default_desktops;
-                continue;
-            }
             g_config.desktops = n_desktops;
         } else if (std.mem.startsWith(u8, l, "focus_color=")) {
             const val = parseColor(l["focus_color=".len..]) orelse {
@@ -3235,26 +3229,19 @@ fn loadConfigFile(path: []const u8) void {
             g_config.normal_color = val;
         } else if (std.mem.startsWith(u8, l, "focus_follows_mouse=")) {
             const val = l["focus_follows_mouse=".len..];
-            if (std.mem.eql(u8, val, "1") or std.mem.eql(u8, val, "true") or std.mem.eql(u8, val, "yes")) {
-                g_config.focus_follows_mouse = true;
-            } else if (std.mem.eql(u8, val, "0") or std.mem.eql(u8, val, "false") or std.mem.eql(u8, val, "no")) {
-                g_config.focus_follows_mouse = false;
-            } else {
+            const parsed = logic.config.parseBoolStrict(val) orelse {
                 std.log.warn("config {s}:{d}: focus_follows_mouse must be 0/1/true/false, using default", .{ path, line_no });
                 g_config.focus_follows_mouse = default_focus_follows_mouse;
-            }
+                continue;
+            };
+            g_config.focus_follows_mouse = parsed;
         } else if (std.mem.startsWith(u8, l, "border_width=")) {
             const val = l["border_width=".len..];
-            const bw = std.fmt.parseInt(u32, val, 10) catch {
+            const bw = logic.config.parseBorderWidth(val) orelse {
                 std.log.warn("config {s}:{d}: border_width must be 0-32, using default", .{ path, line_no });
                 g_config.border_width = default_border_width;
                 continue;
             };
-            if (bw > 32) {
-                std.log.warn("config {s}:{d}: border_width must be 0-32, using default", .{ path, line_no });
-                g_config.border_width = default_border_width;
-                continue;
-            }
             g_config.border_width = bw;
         } else if (std.mem.startsWith(u8, l, "bind_")) {
             const rest = l["bind_".len..];
@@ -3280,9 +3267,7 @@ fn loadConfigFile(path: []const u8) void {
             var conflict: ?logic.Action = null;
             for (g_config.bindings[0..g_config.bindings_len]) |b| {
                 if (b.action.eql(action)) continue;
-                if ((b.spec.mods & logic.mod_relevant) == (spec.mods & logic.mod_relevant) and
-                    std.ascii.eqlIgnoreCase(b.spec.keyName(), spec.keyName()))
-                {
+                if (logic.config.bindingConflicts(b.spec.mods, b.spec.keyName(), spec.mods, spec.keyName(), logic.mod_relevant)) {
                     conflict = b.action;
                     break;
                 }

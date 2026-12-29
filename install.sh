@@ -49,6 +49,17 @@ for cmd in curl tar uname mktemp; do
     fi
 done
 
+SHA256_CMD=""
+if command -v sha256sum >/dev/null 2>&1; then
+    SHA256_CMD="sha256sum"
+elif command -v shasum >/dev/null 2>&1; then
+    SHA256_CMD="shasum"
+fi
+if [ -z "$SHA256_CMD" ]; then
+    echo "error: required command not found: sha256sum (or shasum)" >&2
+    exit 1
+fi
+
 os="$(uname -s)"
 if [ "$os" != "Linux" ]; then
     echo "error: prebuilt AllinWM releases support Linux only (detected: $os)" >&2
@@ -97,7 +108,10 @@ case "$VERSION" in
 esac
 
 asset="allinwm-${VERSION}-linux-${arch}.tar.gz"
-url="https://github.com/${REPO}/releases/download/${VERSION}/${asset}"
+download_base="${ALLINWM_DOWNLOAD_BASE:-https://github.com/${REPO}/releases/download}"
+url="${download_base}/${VERSION}/${asset}"
+checksum_asset="${asset}.sha256"
+checksum_url="${url}.sha256"
 tmpdir="$(mktemp -d "${TMPDIR:-/tmp}/allinwm-install.XXXXXX")"
 install_tmp=""
 
@@ -114,6 +128,41 @@ curl -fsSL --retry 3 --connect-timeout 15 -o "$tmpdir/$asset" "$url" || {
     echo "error: failed to download $url" >&2
     exit 1
 }
+
+echo "Downloading checksum..."
+curl -fsSL --retry 3 --connect-timeout 15 -o "$tmpdir/$checksum_asset" "$checksum_url" || {
+    echo "error: failed to download checksum $checksum_url" >&2
+    echo "If you are installing an older release without checksum metadata, download the archive manually and verify it before installing." >&2
+    exit 1
+}
+
+expected_checksum="$(awk 'NF >= 1 { print $1; exit }' "$tmpdir/$checksum_asset")"
+case "$expected_checksum" in
+    [0-9a-fA-F]*)
+        ;;
+    *)
+        echo "error: invalid checksum file: $checksum_url" >&2
+        exit 1
+        ;;
+esac
+if [ "${#expected_checksum}" -ne 64 ]; then
+    echo "error: invalid SHA256 checksum in $checksum_url" >&2
+    exit 1
+fi
+
+if [ "$SHA256_CMD" = "sha256sum" ]; then
+    actual_checksum="$(sha256sum "$tmpdir/$asset" | awk '{print $1}')"
+else
+    actual_checksum="$(shasum -a 256 "$tmpdir/$asset" | awk '{print $1}')"
+fi
+
+if [ "$actual_checksum" != "$expected_checksum" ]; then
+    echo "error: checksum verification failed for $asset" >&2
+    echo "expected: $expected_checksum" >&2
+    echo "actual:   $actual_checksum" >&2
+    exit 1
+fi
+echo "Checksum verified (SHA256)."
 
 tar -xzf "$tmpdir/$asset" -C "$tmpdir"
 if [ ! -f "$tmpdir/allinwm" ]; then

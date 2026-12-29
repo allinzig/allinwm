@@ -47,10 +47,13 @@ jobs:
           mkdir -p dist
           cp zig-out/bin/allinwm README.md dist/
           tar -C dist -czf "allinwm-${GITHUB_REF_NAME}-linux-x86_64.tar.gz" allinwm README.md
+          sha256sum "allinwm-${GITHUB_REF_NAME}-linux-x86_64.tar.gz" > "allinwm-${GITHUB_REF_NAME}-linux-x86_64.tar.gz.sha256"
 
       - name: Release
         uses: softprops/action-gh-release@v2
         with:
-          files: allinwm-${{ github.ref_name }}-linux-x86_64.tar.gz
+          files: |
+            allinwm-${{ github.ref_name }}-linux-x86_64.tar.gz
+            allinwm-${{ github.ref_name }}-linux-x86_64.tar.gz.sha256
           generate_release_notes: true
           prerelease: ${{ contains(github.ref_name, '-rc') }}
