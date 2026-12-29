@@ -5,4 +5,3 @@ Exec=allinwm
 TryExec=allinwm
 Type=Application
 DesktopNames=AllinWM
-X-GDM-SessionRegisters=true

@@ -14,6 +14,7 @@ curl -fsSL https://raw.githubusercontent.com/allinzig/allinwm/master/install.sh 
 ```
 
 Installs the latest `allinwm` binary to `~/.local/bin` (make sure it is on your `PATH`).
+The installer also writes an X11 session entry (`allinwm.desktop`) pointing at the installed binary; if it cannot write `/usr/share/xsessions`, it prints the `sudo install ...` command needed for SDDM.
 The installer verifies the release SHA256 checksum (`sha256sum` or `shasum`) before installing.
 Runtime X11/EGL libraries are still required (see prerequisites below).
 
@@ -29,6 +30,8 @@ curl -fsSL https://raw.githubusercontent.com/allinzig/allinwm/master/install.sh 
 
 ```sh
 rm -f ~/.local/bin/allinwm
+rm -f ~/.local/share/xsessions/allinwm.desktop
+sudo rm -f /usr/share/xsessions/allinwm.desktop
 # custom dir:
 rm -f "$ALLINWM_INSTALL_DIR/allinwm"
 ```
@@ -149,7 +152,19 @@ DISPLAY=:1 xterm
 ## Use in a real X11 session
 
 - **Standalone (.xinitrc):** copy `session/xinitrc.allinwm` as `~/.xinitrc` (or adapt it), then start with `startx`.
-- **With a display manager:** install `session/allinwm.desktop` to `/usr/share/xsessions/` (or your distro’s session dir) and select “AllinWM” at login.
+- **With a display manager:** install a session entry to `/usr/share/xsessions/` and select “AllinWM” at login. If `allinwm` is in `~/.local/bin` (not on SDDM's system `PATH`), use an absolute `Exec`/`TryExec` path:
+  ```sh
+  sudo install -Dm644 /dev/stdin /usr/share/xsessions/allinwm.desktop <<EOF
+  [Desktop Entry]
+  Name=AllinWM
+  Comment=Modular Zig X11 window manager
+  Exec=$HOME/.local/bin/allinwm
+  TryExec=$HOME/.local/bin/allinwm
+  Type=Application
+  DesktopNames=AllinWM
+  EOF
+  ```
+  If installed system-wide (e.g. `/usr/local/bin/allinwm`), `session/allinwm.desktop` works as-is.
 - **Replace WM inside Xfce:** run `allinwm --replace` (and optionally `allinwm comp --replace`).
 
 ## Startup applications

@@ -191,6 +191,50 @@ mv -f "$install_tmp" "$INSTALL_DIR/allinwm"
 install_tmp=""
 
 echo "Installed allinwm to $INSTALL_DIR/allinwm"
+
+session_dir="${ALLINWM_SESSION_DIR:-}"
+if [ -z "$session_dir" ]; then
+    if [ -w /usr/share/xsessions ]; then
+        session_dir=/usr/share/xsessions
+    elif [ -w /usr/local/share/xsessions ]; then
+        session_dir=/usr/local/share/xsessions
+    else
+        session_dir="${XDG_DATA_HOME:-$HOME/.local/share}/xsessions"
+    fi
+fi
+
+session_tmp="$tmpdir/allinwm.desktop"
+cat > "$session_tmp" <<EOF
+[Desktop Entry]
+Name=AllinWM
+Comment=Modular Zig X11 window manager
+Exec=$INSTALL_DIR/allinwm
+TryExec=$INSTALL_DIR/allinwm
+Type=Application
+DesktopNames=AllinWM
+EOF
+
+installed_session=""
+if mkdir -p "$session_dir" 2>/dev/null && [ -w "$session_dir" ]; then
+    cp "$session_tmp" "$session_dir/allinwm.desktop"
+    chmod 0644 "$session_dir/allinwm.desktop" 2>/dev/null || true
+    installed_session="$session_dir/allinwm.desktop"
+    echo "Installed X11 session entry to $installed_session"
+fi
+
+case "${installed_session:-}" in
+    /usr/share/xsessions/*|/usr/local/share/xsessions/*)
+        ;;
+    *)
+        if [ -n "$installed_session" ]; then
+            echo "SDDM reads /usr/share/xsessions; to make AllinWM appear in SDDM, run:"
+            echo "  sudo install -Dm644 '$installed_session' /usr/share/xsessions/allinwm.desktop"
+        else
+            echo "SDDM reads /usr/share/xsessions; to make AllinWM appear in SDDM, create /usr/share/xsessions/allinwm.desktop with Exec=$INSTALL_DIR/allinwm"
+        fi
+        ;;
+esac
+
 case ":${PATH:-}:" in
     *":$INSTALL_DIR:"*)
         ;;
