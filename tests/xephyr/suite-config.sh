@@ -53,7 +53,7 @@ check_eq "valid reload active window" "$(active_window)" "$W"
 check_eq "valid reload frame border width" "$(border_bw "$FRAME")" "2"
 check_eq "valid reload client border width" "$(border_bw "$W")" "2"
 check_contains "valid reload summary" "$(cat "$BASE/allinwm.log")" \
-  "config reloaded (terminal=xterm -fa Monospace -fs 10, desktops=2)"
+  "config reloaded (terminal=xterm -fa Monospace -fs 10, desktops=2, status=ok: config loaded)"
 FX=$(win_geom_part "$FRAME" 3)
 FY=$(win_geom_part "$FRAME" 4)
 check_eq "valid reload focus frame color" "$(pixel_at $((FX + 5)) $((FY + 5)))" "abcdef"
@@ -81,7 +81,7 @@ check_eq "malformed reload window desktop" "$(win_desktop "$W")" "1"
 check_eq "malformed reload current desktop" "$(current_desktop)" "1"
 LOG=$(cat "$BASE/allinwm.log")
 check_contains "malformed reload summary" "$LOG" \
-  "config reloaded (terminal=xterm -fa Monospace -fs 10, desktops=4)"
+  "config reloaded (terminal=xterm -fa Monospace -fs 10, desktops=4, status=ok: config loaded)"
 check_contains "malformed terminal warning" "$LOG" "terminal is empty, using default"
 check_contains "malformed focus_color warning" "$LOG" "focus_color must be hex"
 check_contains "malformed normal_color warning" "$LOG" "normal_color must be hex"
@@ -112,7 +112,7 @@ check_eq "oversized config window desktop" "$(win_desktop "$W")" "1"
 check_eq "oversized config frame border width" "$(border_bw "$FRAME")" "1"
 check_eq "oversized config client border width" "$(border_bw "$W")" "1"
 check_contains "oversized config summary" "$LOG" \
-  "config reloaded (terminal=xterm -fa Monospace -fs 10, desktops=3)"
+  "config reloaded (terminal=xterm -fa Monospace -fs 10, desktops=3, status=ok: config loaded)"
 FX=$(win_geom_part "$FRAME" 3)
 FY=$(win_geom_part "$FRAME" 4)
 check_eq "oversized config focus frame color" "$(pixel_at $((FX + 5)) $((FY + 5)))" "112233"
@@ -137,7 +137,7 @@ check_contains "bind unknown action warning" "$LOG" "unknown bind action 'bogus'
 check_contains "bind invalid spec warning" "$LOG" "invalid binding spec for 'close'"
 check_contains "bind unknown key warning" "$LOG" "unknown key name 'NoSuchKey' in binding for 'terminal'"
 check_contains "bind conflict warning" "$LOG" "duplicate binding 'Mod4+Shift+n' conflicts with action 'minimize'; keeping previous binding for 'quit'"
-check_contains "rebind reload summary" "$LOG" "config reloaded (terminal=xterm -fa Monospace -fs 10, desktops=2)"
+check_contains "rebind reload summary" "$LOG" "config reloaded (terminal=xterm -fa Monospace -fs 10, desktops=2, status=ok: config loaded)"
 check_eq "rebind reload desktop count" "$(num_desktops)" "2"
 check_eq "rebind reload current desktop" "$(current_desktop)" "1"
 check_eq "rebind reload window desktop" "$(win_desktop "$W")" "1"
@@ -172,7 +172,7 @@ focus_follows_mouse=false
 CFG
 reload
 check_contains "default-restore reload summary" "$(cat "$BASE/allinwm.log")" \
-  "config reloaded (terminal=xterm -fa Monospace -fs 10, desktops=2)"
+  "config reloaded (terminal=xterm -fa Monospace -fs 10, desktops=2, status=ok: config loaded)"
 keys m
 sleep 0.45
 state_has "$W" _NET_WM_STATE_HIDDEN && pass "default minimize binding restored after reload" || fail "default minimize binding not restored after reload"
