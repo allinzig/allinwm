@@ -14,6 +14,7 @@ const c = @cImport({
     @cInclude("stdlib.h");
     @cInclude("stdio.h");
     @cInclude("unistd.h");
+    @cInclude("sys/wait.h");
     @cInclude("sys/timerfd.h");
     @cInclude("poll.h");
 });
@@ -609,7 +610,7 @@ fn eventLoop(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, screen_num: c_i
     var clients: model.ClientList = .{};
     var focused: c.xcb_window_t = 0;
     var current_desktop: u32 = 0;
-    var desktop_count: u32 = g_config.desktops;
+    var desktop_count: u32 = @max(@as(u32, 1), @min(g_config.desktops, 9));
     if (internAtom(conn, shared.atoms.net_current_desktop)) |atom| {
         if (getCardinalProperty(conn, root, atom)) |d| {
             if (d < desktop_count) current_desktop = d;
@@ -622,6 +623,10 @@ fn eventLoop(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, screen_num: c_i
         publishActiveWindow(conn, root, focused);
     }
     publishClientList(conn, root, &clients);
+    publishDesktopCount(conn, root, desktop_count);
+    publishDesktopNames(conn, root, desktop_count);
+    publishCurrentDesktop(conn, root, current_desktop);
+    publishConfigStatus(conn, root, configStatus());
     updateWorkArea(conn, screen, &clients, desktop_count);
     initTitleFont(conn, screen);
     for (clients.items[0..clients.len]) |cw| {
@@ -1831,9 +1836,24 @@ const default_focus_follows_mouse = false;
 const default_border_width: u32 = 0;
 const max_bindings: usize = 64;
 
+const max_cmd_len: usize = 256;
+const max_config_status_len: usize = 512;
+
 const Config = struct {
-    terminal: [256]u8 = [_]u8{0} ** 256,
+    terminal: [max_cmd_len]u8 = [_]u8{0} ** max_cmd_len,
     terminal_len: usize = 0,
+    launcher_cmd: [max_cmd_len]u8 = [_]u8{0} ** max_cmd_len,
+    launcher_cmd_len: usize = 0,
+    volume_up_cmd: [max_cmd_len]u8 = [_]u8{0} ** max_cmd_len,
+    volume_up_cmd_len: usize = 0,
+    volume_down_cmd: [max_cmd_len]u8 = [_]u8{0} ** max_cmd_len,
+    volume_down_cmd_len: usize = 0,
+    volume_mute_cmd: [max_cmd_len]u8 = [_]u8{0} ** max_cmd_len,
+    volume_mute_cmd_len: usize = 0,
+    brightness_up_cmd: [max_cmd_len]u8 = [_]u8{0} ** max_cmd_len,
+    brightness_up_cmd_len: usize = 0,
+    brightness_down_cmd: [max_cmd_len]u8 = [_]u8{0} ** max_cmd_len,
+    brightness_down_cmd_len: usize = 0,
     desktops: u32 = default_desktops,
     focus_color: u32 = default_focus_color,
     normal_color: u32 = default_normal_color,
@@ -1845,6 +1865,21 @@ const Config = struct {
     fn terminalCmd(self: *const Config) []const u8 {
         if (self.terminal_len == 0) return default_terminal_cmd;
         return self.terminal[0..self.terminal_len];
+    }
+
+    fn launcherCmd(self: *const Config) []const u8 {
+        return self.launcher_cmd[0..self.launcher_cmd_len];
+    }
+
+    fn commandForAction(self: *const Config, action: logic.ActionKind) []const u8 {
+        return switch (action) {
+            .volume_up => self.volume_up_cmd[0..self.volume_up_cmd_len],
+            .volume_down => self.volume_down_cmd[0..self.volume_down_cmd_len],
+            .volume_mute => self.volume_mute_cmd[0..self.volume_mute_cmd_len],
+            .brightness_up => self.brightness_up_cmd[0..self.brightness_up_cmd_len],
+            .brightness_down => self.brightness_down_cmd[0..self.brightness_down_cmd_len],
+            else => "",
+        };
     }
 
     fn loadDefaultBindings(self: *Config) void {
@@ -1872,6 +1907,29 @@ const Config = struct {
     }
 };
 var g_config: Config = .{};
+var g_config_status: [max_config_status_len]u8 = [_]u8{0} ** max_config_status_len;
+var g_config_status_len: usize = 0;
+var g_config_had_error: bool = false;
+var g_config_error_count: u32 = 0;
+
+fn setConfigStatus(msg: []const u8, had_error: bool) void {
+    const real_len = @min(msg.len, max_config_status_len);
+    @memcpy(g_config_status[0..real_len], msg[0..real_len]);
+    g_config_status_len = real_len;
+    g_config_had_error = had_error;
+}
+
+fn configStatus() []const u8 {
+    return g_config_status[0..g_config_status_len];
+}
+
+fn recordConfigError(comptime fmt: []const u8, args: anytype) void {
+    g_config_error_count += 1;
+    var buf: [max_config_status_len]u8 = undefined;
+    const msg = std.fmt.bufPrint(&buf, fmt, args) catch "config error";
+    setConfigStatus(msg, true);
+    std.log.warn("{s}", .{configStatus()});
+}
 
 fn manageWindow(conn: *c.xcb_connection_t, clients: *model.ClientList, win: c.xcb_window_t, screen: *c.xcb_screen_t, monitors: *const model.MonitorList, focused: c.xcb_window_t, current_desktop: u32, initial_desktop: ?u32, initial_state: ?model.StateFlags, adopted: bool) c.xcb_window_t {
     if (clients.contains(win)) return win;
@@ -2771,6 +2829,37 @@ fn publishDesktopCount(conn: *c.xcb_connection_t, root: c.xcb_window_t, count: u
     _ = c.xcb_change_property(conn, c.XCB_PROP_MODE_REPLACE, root, atom, c.XCB_ATOM_CARDINAL, 32, 1, &value);
 }
 
+fn publishCurrentDesktop(conn: *c.xcb_connection_t, root: c.xcb_window_t, desktop: u32) void {
+    const atom = internAtom(conn, shared.atoms.net_current_desktop) orelse return;
+    const value = [_]u32{desktop};
+    _ = c.xcb_change_property(conn, c.XCB_PROP_MODE_REPLACE, root, atom, c.XCB_ATOM_CARDINAL, 32, 1, &value);
+}
+
+fn publishDesktopNames(conn: *c.xcb_connection_t, root: c.xcb_window_t, count: u32) void {
+    const atom = internAtom(conn, shared.atoms.net_desktop_names) orelse return;
+    const utf8 = internAtom(conn, shared.atoms.utf8_string) orelse return;
+    var buf: [32]u8 = undefined;
+    var len: usize = 0;
+    var i: u32 = 1;
+    while (i <= count and i <= 9) : (i += 1) {
+        if (len >= buf.len) break;
+        buf[len] = @intCast('0' + i);
+        len += 1;
+        if (len >= buf.len) break;
+        buf[len] = 0;
+        len += 1;
+    }
+    if (len == 0) return;
+    _ = c.xcb_change_property(conn, c.XCB_PROP_MODE_REPLACE, root, atom, utf8, 8, @intCast(len), &buf);
+}
+
+fn publishConfigStatus(conn: *c.xcb_connection_t, root: c.xcb_window_t, msg: []const u8) void {
+    const atom = internAtom(conn, shared.atoms.allinwm_config_status) orelse return;
+    const utf8 = internAtom(conn, shared.atoms.utf8_string) orelse return;
+    const n: u32 = @intCast(@min(msg.len, max_config_status_len));
+    _ = c.xcb_change_property(conn, c.XCB_PROP_MODE_REPLACE, root, atom, utf8, 8, n, msg.ptr);
+}
+
 fn reloadConfig(
     conn: *c.xcb_connection_t,
     screen: *c.xcb_screen_t,
@@ -2814,13 +2903,17 @@ fn reloadConfig(
             }
         }
         publishDesktopCount(conn, screen.root, new_count);
+        publishDesktopNames(conn, screen.root, new_count);
         updateWorkArea(conn, screen, clients, new_count);
         const target: u32 = if (current_desktop.* >= new_count) last else current_desktop.*;
         if (reassigned or target != current_desktop.*) {
             focused.* = switchDesktop(conn, screen, clients, focused.*, target);
             current_desktop.* = target;
         }
+    } else {
+        publishDesktopNames(conn, screen.root, new_count);
     }
+    publishConfigStatus(conn, screen.root, configStatus());
     const bw = [_]u32{g_config.border_width};
     for (clients.items[0..clients.len]) |win| {
         _ = c.xcb_configure_window(conn, win, c.XCB_CONFIG_WINDOW_BORDER_WIDTH, &bw);
@@ -2832,7 +2925,7 @@ fn reloadConfig(
         setFrameColor(conn, clients, win, color);
     }
     _ = c.xcb_flush(conn);
-    std.log.info("config reloaded (terminal={s}, desktops={d})", .{ g_config.terminalCmd(), g_config.desktops });
+    std.log.info("config reloaded (terminal={s}, desktops={d}, status={s})", .{ g_config.terminalCmd(), g_config.desktops, configStatus() });
 }
 
 fn handleKeyAction(
@@ -2869,8 +2962,49 @@ fn handleKeyAction(
             spawnTerminal();
             return false;
         },
+        .launcher => {
+            const cmd = g_config.launcherCmd();
+            if (cmd.len == 0) {
+                recordConfigError("launcher_cmd is not configured (set launcher_cmd= in config)", .{});
+                publishConfigStatus(conn, screen.root, configStatus());
+                _ = c.xcb_flush(conn);
+                std.log.warn("launcher requested but launcher_cmd is not configured", .{});
+                return false;
+            }
+            if (!spawnDetachedShellCommand(cmd)) {
+                recordConfigError("failed to launch launcher_cmd", .{});
+                publishConfigStatus(conn, screen.root, configStatus());
+                _ = c.xcb_flush(conn);
+            }
+            return false;
+        },
         .show_shortcuts => {
             printShortcuts();
+            spawnShellHelp();
+            return false;
+        },
+        .open_actions => {
+            spawnShellActions();
+            return false;
+        },
+        .open_switcher => {
+            spawnShellSwitcher();
+            return false;
+        },
+        .volume_up, .volume_down, .volume_mute, .brightness_up, .brightness_down => {
+            const cmd = g_config.commandForAction(action.kind);
+            if (cmd.len == 0) {
+                recordConfigError("{s} is not configured (set {s}_cmd= in config)", .{ logic.actionName(action.kind), logic.actionName(action.kind) });
+                publishConfigStatus(conn, screen.root, configStatus());
+                _ = c.xcb_flush(conn);
+                std.log.warn("{s} requested but no command configured", .{logic.actionName(action.kind)});
+                return false;
+            }
+            if (!spawnDetachedShellCommand(cmd)) {
+                recordConfigError("failed to run {s} command", .{logic.actionName(action.kind)});
+                publishConfigStatus(conn, screen.root, configStatus());
+                _ = c.xcb_flush(conn);
+            }
             return false;
         },
         .reload_config => {
@@ -3024,6 +3158,54 @@ fn loadConfigFile(path: []const u8) void {
             const len = @min(val.len, g_config.terminal.len);
             @memcpy(g_config.terminal[0..len], val[0..len]);
             g_config.terminal_len = len;
+        } else if (std.mem.startsWith(u8, l, "launcher_cmd=")) {
+            const val = l["launcher_cmd=".len..];
+            if (val.len > g_config.launcher_cmd.len) {
+                recordConfigError("config {s}:{d}: launcher_cmd too long (max {d})", .{ path, line_no, g_config.launcher_cmd.len });
+                continue;
+            }
+            @memcpy(g_config.launcher_cmd[0..val.len], val);
+            g_config.launcher_cmd_len = val.len;
+        } else if (std.mem.startsWith(u8, l, "volume_up_cmd=")) {
+            const val = l["volume_up_cmd=".len..];
+            if (val.len > g_config.volume_up_cmd.len) {
+                recordConfigError("config {s}:{d}: volume_up_cmd too long (max {d})", .{ path, line_no, g_config.volume_up_cmd.len });
+                continue;
+            }
+            @memcpy(g_config.volume_up_cmd[0..val.len], val);
+            g_config.volume_up_cmd_len = val.len;
+        } else if (std.mem.startsWith(u8, l, "volume_down_cmd=")) {
+            const val = l["volume_down_cmd=".len..];
+            if (val.len > g_config.volume_down_cmd.len) {
+                recordConfigError("config {s}:{d}: volume_down_cmd too long (max {d})", .{ path, line_no, g_config.volume_down_cmd.len });
+                continue;
+            }
+            @memcpy(g_config.volume_down_cmd[0..val.len], val);
+            g_config.volume_down_cmd_len = val.len;
+        } else if (std.mem.startsWith(u8, l, "volume_mute_cmd=")) {
+            const val = l["volume_mute_cmd=".len..];
+            if (val.len > g_config.volume_mute_cmd.len) {
+                recordConfigError("config {s}:{d}: volume_mute_cmd too long (max {d})", .{ path, line_no, g_config.volume_mute_cmd.len });
+                continue;
+            }
+            @memcpy(g_config.volume_mute_cmd[0..val.len], val);
+            g_config.volume_mute_cmd_len = val.len;
+        } else if (std.mem.startsWith(u8, l, "brightness_up_cmd=")) {
+            const val = l["brightness_up_cmd=".len..];
+            if (val.len > g_config.brightness_up_cmd.len) {
+                recordConfigError("config {s}:{d}: brightness_up_cmd too long (max {d})", .{ path, line_no, g_config.brightness_up_cmd.len });
+                continue;
+            }
+            @memcpy(g_config.brightness_up_cmd[0..val.len], val);
+            g_config.brightness_up_cmd_len = val.len;
+        } else if (std.mem.startsWith(u8, l, "brightness_down_cmd=")) {
+            const val = l["brightness_down_cmd=".len..];
+            if (val.len > g_config.brightness_down_cmd.len) {
+                recordConfigError("config {s}:{d}: brightness_down_cmd too long (max {d})", .{ path, line_no, g_config.brightness_down_cmd.len });
+                continue;
+            }
+            @memcpy(g_config.brightness_down_cmd[0..val.len], val);
+            g_config.brightness_down_cmd_len = val.len;
         } else if (std.mem.startsWith(u8, l, "desktops=")) {
             const val = l["desktops=".len..];
             const n_desktops = std.fmt.parseInt(u32, val, 10) catch {
@@ -3111,33 +3293,46 @@ fn loadConfigFile(path: []const u8) void {
             }
             g_config.setBinding(action, spec);
         } else {
-            std.log.warn("config {s}:{d}: unknown key (supported: terminal=, desktops=, focus_color=, normal_color=, focus_follows_mouse=, border_width=, bind_<action>=): {s}", .{ path, line_no, l });
+            std.log.warn("config {s}:{d}: unknown key (supported: terminal=, launcher_cmd=, volume_up_cmd=, volume_down_cmd=, volume_mute_cmd=, brightness_up_cmd=, brightness_down_cmd=, desktops=, focus_color=, normal_color=, focus_follows_mouse=, border_width=, bind_<action>=): {s}", .{ path, line_no, l });
         }
     }
 }
 
 fn loadConfig() void {
     g_config.loadDefaultBindings();
+    g_config_error_count = 0;
+    setConfigStatus("ok: defaults (no config file)", false);
+    var loaded = false;
     if (std.c.getenv("XDG_CONFIG_HOME")) |p| {
         const xdg = std.mem.span(@as([*:0]const u8, @ptrCast(p)));
         if (xdg.len > 0) {
             var path: [512]u8 = undefined;
             if (std.fmt.bufPrint(&path, "{s}/allinwm/config", .{xdg})) |cfg| {
                 loadConfigFile(cfg);
-                return;
+                loaded = true;
             } else |_| {
                 std.log.warn("XDG_CONFIG_HOME config path too long; falling back to HOME", .{});
             }
         }
     }
-    if (std.c.getenv("HOME")) |p| {
-        const home = std.mem.span(@as([*:0]const u8, @ptrCast(p)));
-        var path: [512]u8 = undefined;
-        const cfg = std.fmt.bufPrint(&path, "{s}/.config/allinwm/config", .{home}) catch {
-            std.log.warn("HOME config path too long", .{});
-            return;
-        };
-        loadConfigFile(cfg);
+    if (!loaded) {
+        if (std.c.getenv("HOME")) |p| {
+            const home = std.mem.span(@as([*:0]const u8, @ptrCast(p)));
+            var path: [512]u8 = undefined;
+            if (std.fmt.bufPrint(&path, "{s}/.config/allinwm/config", .{home})) |cfg| {
+                loadConfigFile(cfg);
+                loaded = true;
+            } else |_| {
+                std.log.warn("HOME config path too long", .{});
+            }
+        }
+    }
+    if (!g_config_had_error) {
+        if (loaded) {
+            setConfigStatus("ok: config loaded", false);
+        } else {
+            setConfigStatus("ok: defaults (no config file)", false);
+        }
     }
 }
 
@@ -3151,6 +3346,63 @@ fn spawnTerminal() void {
     @memcpy(z[0..line.len], line);
     z[line.len] = 0;
     _ = c.system(@ptrCast(z[0..line.len :0].ptr));
+}
+
+fn spawnDetachedShellCommand(cmd: []const u8) bool {
+    if (cmd.len == 0) return false;
+    var buf: [300]u8 = undefined;
+    const line = std.fmt.bufPrint(&buf, "{s} &", .{cmd}) catch return false;
+    var z: [301]u8 = undefined;
+    @memcpy(z[0..line.len], line);
+    z[line.len] = 0;
+    const rc = c.system(@ptrCast(z[0..line.len :0].ptr));
+    return rc == 0;
+}
+
+fn spawnSelfShell(arg: [*:0]const u8) void {
+    var exe_buf: [4096]u8 = undefined;
+    const n_raw = c.readlink("/proc/self/exe", &exe_buf, exe_buf.len - 1);
+    if (n_raw <= 0) {
+        std.log.warn("shell: could not resolve allinwm executable path", .{});
+        return;
+    }
+    const n: usize = @intCast(n_raw);
+    exe_buf[n] = 0;
+    const pid = c.fork();
+    if (pid < 0) {
+        std.log.warn("shell: fork failed", .{});
+        return;
+    }
+    if (pid == 0) {
+        // Child: detach and double-fork so WM never needs to reap shell overlays.
+        _ = c.setsid();
+        const pid2 = c.fork();
+        if (pid2 < 0) c._exit(127);
+        if (pid2 > 0) c._exit(0);
+        var argv = [_:null]?[*:0]const u8{
+            @ptrCast(exe_buf[0..n :0].ptr),
+            "shell",
+            arg,
+            null,
+        };
+        _ = c.execv(@ptrCast(exe_buf[0..n :0].ptr), @ptrCast(&argv));
+        c._exit(127);
+    }
+    // Reap immediate child to avoid zombies.
+    var status: c_int = 0;
+    _ = c.waitpid(pid, &status, 0);
+}
+
+fn spawnShellActions() void {
+    spawnSelfShell("--actions");
+}
+
+fn spawnShellHelp() void {
+    spawnSelfShell("--help");
+}
+
+fn spawnShellSwitcher() void {
+    spawnSelfShell("--switcher");
 }
 
 fn configureExtras(conn: *c.xcb_connection_t, clients: *const model.ClientList, target: c.xcb_window_t, e: *c.xcb_configure_request_event_t, allow_border: bool) void {

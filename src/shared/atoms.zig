@@ -47,6 +47,7 @@ pub const net_wm_strut_partial = "_NET_WM_STRUT_PARTIAL";
 pub const net_workarea = "_NET_WORKAREA";
 pub const net_number_of_desktops = "_NET_NUMBER_OF_DESKTOPS";
 pub const net_current_desktop = "_NET_CURRENT_DESKTOP";
+pub const net_desktop_names = "_NET_DESKTOP_NAMES";
 pub const net_wm_desktop = "_NET_WM_DESKTOP";
 pub const net_client_list = "_NET_CLIENT_LIST";
 pub const net_client_list_stacking = "_NET_CLIENT_LIST_STACKING";
@@ -54,6 +55,11 @@ pub const net_active_window = "_NET_ACTIVE_WINDOW";
 pub const net_close_window = "_NET_CLOSE_WINDOW";
 pub const net_wm_moveresize = "_NET_WM_MOVERESIZE";
 pub const utf8_string = "UTF8_STRING";
+
+// AllinWM shell/control protocol (v1, optional; X11-only).
+pub const allinwm_ctl = "_ALLINWM_CTL";
+pub const allinwm_config_status = "_ALLINWM_CONFIG_STATUS";
+pub const allinwm_help = "_ALLINWM_HELP";
 
 test "atom names are non-empty" {
     const std = @import("std");

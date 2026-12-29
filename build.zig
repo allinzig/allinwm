@@ -77,6 +77,18 @@ pub fn build(b: *std.Build) void {
     comp_x11.linkSystemLibrary("gbm", .{});
     comp_x11.linkSystemLibrary("drm", .{});
 
+    // --- shell module (XCB-only, no WM/comp imports) ---
+    const shell_x11 = b.addModule("shell_x11", .{
+        .root_source_file = b.path("src/shell/x11/root.zig"),
+        .target = target,
+        .link_libc = true,
+        .imports = &.{
+            .{ .name = "shared", .module = shared },
+        },
+    });
+    shell_x11.linkSystemLibrary("xcb", .{});
+    shell_x11.linkSystemLibrary("xcb-keysyms", .{});
+
     // --- single binary: allinwm (dispatches to wm or comp subcommand) ---
     const main_mod = b.createModule(.{
         .root_source_file = b.path("src/main.zig"),
@@ -89,6 +101,7 @@ pub fn build(b: *std.Build) void {
             .{ .name = "args", .module = args_mod },
             .{ .name = "wm_x11", .module = wm_x11 },
             .{ .name = "comp_x11", .module = comp_x11 },
+            .{ .name = "shell_x11", .module = shell_x11 },
         },
     });
     // link all libs used by wm+comp

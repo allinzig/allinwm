@@ -3,6 +3,7 @@ const shared = @import("shared");
 const args = @import("args");
 const wm_x11 = @import("wm_x11");
 const comp_x11 = @import("comp_x11");
+const shell_x11 = @import("shell_x11");
 
 fn runWm(ctx: *args.Context) !u8 {
     const replace = ctx.flagBool("replace");
@@ -48,6 +49,19 @@ fn runComp(ctx: *args.Context) !u8 {
     return 0;
 }
 
+fn runShellMode(mode: ?[]const u8) !u8 {
+    shell_x11.run(mode) catch |err| {
+        const hint: []const u8 = switch (err) {
+            error.ConnectFailed => "cannot reach the X server; check DISPLAY and that the X server is running",
+            error.NoScreen => "the X display has no usable screen",
+            error.WindowCreationFailed => "could not create the shell overlay window",
+        };
+        std.log.err("shell exiting: {s}: {s}", .{ @errorName(err), hint });
+        return 1;
+    };
+    return 0;
+}
+
 const comp_cmd = args.Command{
     .name = "comp",
     .about = "Run the X11 compositor",
@@ -62,13 +76,23 @@ const comp_cmd = args.Command{
     .run = runComp,
 };
 
+fn runShellCmd(_: *args.Context) !u8 {
+    return try runShellMode(null);
+}
+
+const shell_cmd = args.Command{
+    .name = "shell",
+    .about = "Show discoverable actions/help overlay (independent process)",
+    .run = runShellCmd,
+};
+
 const root = args.Command{
     .name = "allinwm",
     .about = "AllinWM - X11 window manager & compositor (default: wm)",
     .flags = &.{
         .{ .name = "replace", .kind = .bool, .about = "Replace existing WM on WM_S0" },
     },
-    .commands = &.{&comp_cmd},
+    .commands = &.{ &comp_cmd, &shell_cmd },
     .run = runWm,
 };
 
@@ -80,6 +104,8 @@ pub fn main(init: std.process.Init) !void {
     var n: usize = 0;
     var help = false;
     var cmd: ?[]const u8 = null;
+    var shell_mode: ?[]const u8 = null;
+    var saw_shell = false;
     for (raw) |a| {
         const s: []const u8 = a;
         if (std.mem.eql(u8, s, "--version") or std.mem.eql(u8, s, "-V")) {
@@ -87,23 +113,66 @@ pub fn main(init: std.process.Init) !void {
             return;
         }
         if (std.mem.eql(u8, s, "--help") or std.mem.eql(u8, s, "-h")) {
-            help = true;
+            if (saw_shell) {
+                // `allinwm shell --help` => show help overlay (used by WM keybinding).
+                shell_mode = "help";
+            } else {
+                help = true;
+            }
             continue;
         }
         if (cmd == null and std.mem.eql(u8, s, "comp")) cmd = s;
+        if (cmd == null and std.mem.eql(u8, s, "shell")) {
+            cmd = s;
+            saw_shell = true;
+            if (n < buf.len) {
+                buf[n] = s;
+                n += 1;
+            }
+            continue;
+        }
+        if (saw_shell and shell_mode == null) {
+            if (std.mem.eql(u8, s, "--actions") or std.mem.eql(u8, s, "actions") or
+                std.mem.eql(u8, s, "--help-overlay") or std.mem.eql(u8, s, "help") or
+                std.mem.eql(u8, s, "--switcher") or std.mem.eql(u8, s, "switcher") or
+                std.mem.eql(u8, s, "--overview") or std.mem.eql(u8, s, "overview"))
+            {
+                shell_mode = s;
+            }
+        }
         if (n < buf.len) {
             buf[n] = s;
             n += 1;
         }
     }
     if (help) {
-        if (cmd) |c| {
-            const h = [_][]const u8{ "help", c };
+        if (saw_shell) {
+            std.debug.print(
+                \\{s} shell - discoverable shell overlay (independent process)
+                \\
+                \\Usage:
+                \\  allinwm shell [--actions|--help|--switcher]
+                \\
+                \\Options:
+                \\  --actions   Show common actions overlay
+                \\  --help      Show shortcuts/help overlay (default)
+                \\  --switcher  Show window switcher / overview (workspaces)
+                \\
+            , .{shared.brand.name});
+            return;
+        }
+        if (cmd) |cname| {
+            const h = [_][]const u8{ "help", cname };
             _ = root.execute(init.arena.allocator(), &h) catch {};
         } else {
             const h = [_][]const u8{"help"};
             _ = root.execute(init.arena.allocator(), &h) catch {};
         }
+        return;
+    }
+    if (saw_shell) {
+        const code = try runShellMode(shell_mode);
+        if (code != 0) std.process.exit(code);
         return;
     }
 

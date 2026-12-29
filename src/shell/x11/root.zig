@@ -1,0 +1,933 @@
+const std = @import("std");
+const shared = @import("shared");
+
+const c = @cImport({
+    @cInclude("xcb/xcb.h");
+    @cInclude("xcb/xcb_keysyms.h");
+    @cInclude("stdlib.h");
+    @cInclude("string.h");
+});
+
+const Mode = enum { actions, help, switcher };
+
+const max_title = 128;
+const max_filter = 64;
+const max_entries = 256;
+
+const Entry = struct {
+    window: c.xcb_window_t = 0,
+    desktop: i64 = -1,
+    is_active: bool = false,
+    is_hidden: bool = false,
+    is_urgent: bool = false,
+    title_len: usize = 0,
+    title: [max_title]u8 = [_]u8{0} ** max_title,
+
+    fn titleSlice(self: *const Entry) []const u8 {
+        return self.title[0..self.title_len];
+    }
+};
+
+const Atoms = struct {
+    utf8_string: c.xcb_atom_t = 0,
+    net_wm_name: c.xcb_atom_t = 0,
+    wm_name: c.xcb_atom_t = c.XCB_ATOM_WM_NAME,
+    net_client_list: c.xcb_atom_t = 0,
+    net_client_list_stacking: c.xcb_atom_t = 0,
+    net_number_of_desktops: c.xcb_atom_t = 0,
+    net_current_desktop: c.xcb_atom_t = 0,
+    net_desktop_names: c.xcb_atom_t = 0,
+    net_active_window: c.xcb_atom_t = 0,
+    net_wm_desktop: c.xcb_atom_t = 0,
+    net_wm_state: c.xcb_atom_t = 0,
+    net_wm_state_hidden: c.xcb_atom_t = 0,
+    net_wm_state_demands_attention: c.xcb_atom_t = 0,
+    net_close_window: c.xcb_atom_t = 0,
+    net_wm_window_type: c.xcb_atom_t = 0,
+    wm_protocols: c.xcb_atom_t = 0,
+    wm_delete_window: c.xcb_atom_t = 0,
+};
+
+pub fn run(mode_arg: ?[]const u8) !void {
+    var mode: Mode = .help;
+    if (mode_arg) |a| {
+        if (std.mem.eql(u8, a, "--actions") or std.mem.eql(u8, a, "actions")) mode = .actions;
+        if (std.mem.eql(u8, a, "--help") or std.mem.eql(u8, a, "--help-overlay") or std.mem.eql(u8, a, "help")) mode = .help;
+        if (std.mem.eql(u8, a, "--switcher") or std.mem.eql(u8, a, "switcher") or std.mem.eql(u8, a, "--overview") or std.mem.eql(u8, a, "overview")) mode = .switcher;
+    }
+
+    var screen_idx: c_int = 0;
+    const conn = c.xcb_connect(null, &screen_idx) orelse return error.ConnectFailed;
+    defer c.xcb_disconnect(conn);
+    if (c.xcb_connection_has_error(conn) != 0) return error.ConnectFailed;
+
+    const setup = c.xcb_get_setup(conn);
+    var it = c.xcb_setup_roots_iterator(setup);
+    var i: c_int = 0;
+    while (i < screen_idx) : (i += 1) c.xcb_screen_next(&it);
+    const screen = it.data;
+    if (screen == null) return error.NoScreen;
+
+    const atoms = internAtoms(conn);
+
+    // Watch root properties for switcher refresh (per-client mask; safe).
+    if (mode == .switcher) {
+        const root_mask = [_]u32{c.XCB_EVENT_MASK_PROPERTY_CHANGE};
+        _ = c.xcb_change_window_attributes(conn, screen.*.root, c.XCB_CW_EVENT_MASK, &root_mask);
+    }
+
+    const screen_w: u16 = screen.*.width_in_pixels;
+    const screen_h: u16 = screen.*.height_in_pixels;
+    const win_w: u16 = switch (mode) {
+        .switcher => @min(@as(u16, 860), if (screen_w > 120) screen_w - 120 else screen_w),
+        else => @min(@as(u16, 760), if (screen_w > 80) screen_w - 80 else screen_w),
+    };
+    const win_h: u16 = switch (mode) {
+        .switcher => @min(@as(u16, 520), if (screen_h > 120) screen_h - 120 else screen_h),
+        else => @min(@as(u16, 360), if (screen_h > 80) screen_h - 80 else screen_h),
+    };
+    const x: i16 = @intCast(@divTrunc(@as(i32, screen_w) - @as(i32, win_w), 2));
+    const y: i16 = @intCast(@divTrunc(@as(i32, screen_h) - @as(i32, win_h), 3));
+
+    const window = c.xcb_generate_id(conn);
+    const events: u32 = c.XCB_EVENT_MASK_EXPOSURE | c.XCB_EVENT_MASK_KEY_PRESS | c.XCB_EVENT_MASK_BUTTON_PRESS | c.XCB_EVENT_MASK_STRUCTURE_NOTIFY;
+    // Value list MUST follow XCB_CW_* bit order: BACK_PIXEL, BORDER_PIXEL, ..., OVERRIDE_REDIRECT, ..., EVENT_MASK, ...
+    const cw_mask: u32 = c.XCB_CW_BACK_PIXEL | c.XCB_CW_OVERRIDE_REDIRECT | c.XCB_CW_EVENT_MASK;
+    const vals = [_]u32{ 0x1f2328, 1, events };
+    const create_cookie = c.xcb_create_window_checked(
+        conn,
+        c.XCB_COPY_FROM_PARENT,
+        window,
+        screen.*.root,
+        x,
+        y,
+        win_w,
+        win_h,
+        0,
+        c.XCB_WINDOW_CLASS_INPUT_OUTPUT,
+        screen.*.root_visual,
+        cw_mask,
+        &vals,
+    );
+    if (c.xcb_request_check(conn, create_cookie)) |err| {
+        c.free(err);
+        std.log.err("shell: failed to create overlay window", .{});
+        return error.WindowCreationFailed;
+    }
+
+    // WM_DELETE_WINDOW protocol.
+    var protocols = [_]c.xcb_atom_t{atoms.wm_delete_window};
+    _ = c.xcb_change_property(conn, c.XCB_PROP_MODE_REPLACE, window, atoms.wm_protocols, c.XCB_ATOM_ATOM, 32, 1, &protocols);
+
+    const title = switch (mode) {
+        .actions => "allinwm actions",
+        .help => "allinwm shortcuts",
+        .switcher => "allinwm switcher",
+    };
+    _ = c.xcb_change_property(conn, c.XCB_PROP_MODE_REPLACE, window, c.XCB_ATOM_WM_NAME, c.XCB_ATOM_STRING, 8, @intCast(title.len), title.ptr);
+    _ = c.xcb_change_property(conn, c.XCB_PROP_MODE_REPLACE, window, atoms.net_wm_name, atoms.utf8_string, 8, @intCast(title.len), title.ptr);
+
+    const font = c.xcb_generate_id(conn);
+    _ = c.xcb_open_font(conn, font, 6, "fixed");
+
+    const gc = c.xcb_generate_id(conn);
+    const gc_mask: u32 = c.XCB_GC_FOREGROUND | c.XCB_GC_BACKGROUND | c.XCB_GC_FONT | c.XCB_GC_GRAPHICS_EXPOSURES;
+    const gc_vals = [_]u32{ 0xe6edf3, 0x1f2328, @intCast(font), 0 };
+    _ = c.xcb_create_gc(conn, gc, window, gc_mask, &gc_vals);
+
+    _ = c.xcb_map_window(conn, window);
+    _ = c.xcb_set_input_focus(conn, c.XCB_INPUT_FOCUS_POINTER_ROOT, window, c.XCB_CURRENT_TIME);
+    _ = c.xcb_configure_window(conn, window, c.XCB_CONFIG_WINDOW_STACK_MODE, &[_]u32{c.XCB_STACK_MODE_ABOVE});
+    _ = c.xcb_flush(conn);
+
+    // Best-effort async keyboard grab so Escape works even if focus races under the WM.
+    const grab_cookie = c.xcb_grab_keyboard(conn, 0, window, c.XCB_CURRENT_TIME, c.XCB_GRAB_MODE_ASYNC, c.XCB_GRAB_MODE_ASYNC);
+    if (c.xcb_grab_keyboard_reply(conn, grab_cookie, null)) |grab_reply| {
+        defer c.free(grab_reply);
+        // status != SUCCESS is non-fatal (overlay still works when focused).
+    }
+
+    const keysyms = c.xcb_key_symbols_alloc(conn);
+    defer c.xcb_key_symbols_free(keysyms);
+
+    var entries: [max_entries]Entry = undefined;
+    var entry_count: usize = 0;
+    var selected: usize = 0;
+    var filter_len: usize = 0;
+    var filter: [max_filter]u8 = [_]u8{0} ** max_filter;
+
+    if (mode == .switcher) {
+        entry_count = refreshEntries(conn, screen.*.root, &atoms, &entries);
+        selected = initialSelection(&entries, entry_count);
+    }
+
+    var dirty = true;
+    while (true) {
+        if (dirty) {
+            draw(conn, window, gc, win_w, win_h, mode, &atoms, screen.*.root, &entries, entry_count, selected, filter[0..filter_len]);
+            dirty = false;
+        }
+        const ev = c.xcb_wait_for_event(conn) orelse break;
+        defer c.free(ev);
+        const etype = ev.*.response_type & 0x7f;
+        switch (etype) {
+            c.XCB_EXPOSE => {
+                dirty = true;
+            },
+            c.XCB_KEY_PRESS => {
+                const kp: *c.xcb_key_press_event_t = @ptrCast(@alignCast(ev));
+                const ks = keysymOf(keysyms, kp.detail, kp.state);
+                if (ks == 0xff1b) break; // Escape
+                if (mode == .switcher) {
+                    if (handleSwitcherKey(conn, screen.*.root, &atoms, ks, kp.state, &entries, &entry_count, &selected, &filter, &filter_len)) break;
+                    dirty = true;
+                } else {
+                    if (ks == 'q' or ks == 'Q' or ks == 0xff0d or ks == 0x20) break; // q / Enter / Space
+                }
+            },
+            c.XCB_BUTTON_PRESS => {
+                if (mode != .switcher) break;
+                // Click does not activate (keep simple); ignore.
+            },
+            c.XCB_CLIENT_MESSAGE => {
+                const cm: *c.xcb_client_message_event_t = @ptrCast(@alignCast(ev));
+                if (cm.data.data32[0] == atoms.wm_delete_window) break;
+            },
+            c.XCB_PROPERTY_NOTIFY => {
+                if (mode == .switcher) {
+                    const pn: *c.xcb_property_notify_event_t = @ptrCast(@alignCast(ev));
+                    if (pn.window == screen.*.root and isSwitcherRootProperty(&atoms, pn.atom)) {
+                        entry_count = refreshEntries(conn, screen.*.root, &atoms, &entries);
+                        if (selected >= entry_count) selected = if (entry_count == 0) 0 else entry_count - 1;
+                        clampSelection(&entries, entry_count, filter[0..filter_len], &selected);
+                        dirty = true;
+                    }
+                }
+            },
+            c.XCB_DESTROY_NOTIFY, c.XCB_UNMAP_NOTIFY => break,
+            else => {},
+        }
+    }
+
+    _ = c.xcb_ungrab_keyboard(conn, c.XCB_CURRENT_TIME);
+    _ = c.xcb_free_gc(conn, gc);
+    _ = c.xcb_close_font(conn, font);
+    _ = c.xcb_destroy_window(conn, window);
+    _ = c.xcb_flush(conn);
+}
+
+fn internAtom(conn: *c.xcb_connection_t, name: [:0]const u8) c.xcb_atom_t {
+    const cookie = c.xcb_intern_atom(conn, 0, @intCast(name.len), name.ptr);
+    const reply = c.xcb_intern_atom_reply(conn, cookie, null);
+    if (reply == null) return 0;
+    defer c.free(reply);
+    return reply.*.atom;
+}
+
+fn internAtoms(conn: *c.xcb_connection_t) Atoms {
+    var a: Atoms = .{};
+    a.utf8_string = internAtom(conn, shared.atoms.utf8_string);
+    a.net_wm_name = internAtom(conn, shared.atoms.net_wm_name);
+    a.net_client_list = internAtom(conn, shared.atoms.net_client_list);
+    a.net_client_list_stacking = internAtom(conn, shared.atoms.net_client_list_stacking);
+    a.net_number_of_desktops = internAtom(conn, shared.atoms.net_number_of_desktops);
+    a.net_current_desktop = internAtom(conn, shared.atoms.net_current_desktop);
+    a.net_desktop_names = internAtom(conn, shared.atoms.net_desktop_names);
+    a.net_active_window = internAtom(conn, shared.atoms.net_active_window);
+    a.net_wm_desktop = internAtom(conn, shared.atoms.net_wm_desktop);
+    a.net_wm_state = internAtom(conn, shared.atoms.net_wm_state);
+    a.net_wm_state_hidden = internAtom(conn, shared.atoms.net_wm_state_hidden);
+    a.net_wm_state_demands_attention = internAtom(conn, shared.atoms.net_wm_state_demands_attention);
+    a.net_close_window = internAtom(conn, shared.atoms.net_close_window);
+    a.net_wm_window_type = internAtom(conn, shared.atoms.net_wm_window_type);
+    a.wm_protocols = internAtom(conn, shared.atoms.wm_protocols);
+    a.wm_delete_window = internAtom(conn, shared.atoms.wm_delete_window);
+    return a;
+}
+
+fn keysymOf(keysyms: ?*c.xcb_key_symbols_t, keycode: c.xcb_keycode_t, state: u16) c.xcb_keysym_t {
+    _ = state;
+    const ks = keysyms orelse return 0;
+    // Use column 0 (unshifted) for control keys; for text we check shift below.
+    return c.xcb_key_symbols_get_keysym(ks, keycode, 0);
+}
+
+fn keysymOfShift(keysyms: ?*c.xcb_key_symbols_t, keycode: c.xcb_keycode_t, shifted: bool) c.xcb_keysym_t {
+    const ks = keysyms orelse return 0;
+    return c.xcb_key_symbols_get_keysym(ks, keycode, if (shifted) 1 else 0);
+}
+
+fn isSwitcherRootProperty(atoms: *const Atoms, atom: c.xcb_atom_t) bool {
+    return atom == atoms.net_client_list or
+        atom == atoms.net_client_list_stacking or
+        atom == atoms.net_active_window or
+        atom == atoms.net_current_desktop or
+        atom == atoms.net_number_of_desktops or
+        atom == atoms.net_desktop_names;
+}
+
+fn readWindowProperty(conn: *c.xcb_connection_t, window: c.xcb_window_t, prop: c.xcb_atom_t, prop_type: c.xcb_atom_t, long_len: u32) ?*c.xcb_get_property_reply_t {
+    const cookie = c.xcb_get_property(conn, 0, window, prop, prop_type, 0, long_len);
+    const reply = c.xcb_get_property_reply(conn, cookie, null);
+    if (reply == null) return null;
+    if (reply.*.format == 0) {
+        c.free(reply);
+        return null;
+    }
+    return reply;
+}
+
+fn readU32Property(conn: *c.xcb_connection_t, window: c.xcb_window_t, prop: c.xcb_atom_t, prop_type: c.xcb_atom_t) ?u32 {
+    const reply = readWindowProperty(conn, window, prop, prop_type, 1) orelse return null;
+    defer c.free(reply);
+    const len = c.xcb_get_property_value_length(reply);
+    if (len < @sizeOf(u32)) return null;
+    const ptr: [*]const u8 = @ptrCast(c.xcb_get_property_value(reply));
+    var value: u32 = 0;
+    @memcpy(std.mem.asBytes(&value), ptr[0..@sizeOf(u32)]);
+    return value;
+}
+
+fn readI32Property(conn: *c.xcb_connection_t, window: c.xcb_window_t, prop: c.xcb_atom_t, prop_type: c.xcb_atom_t) ?i32 {
+    const v = readU32Property(conn, window, prop, prop_type) orelse return null;
+    return @bitCast(v);
+}
+
+fn readAtomListContains(conn: *c.xcb_connection_t, window: c.xcb_window_t, prop: c.xcb_atom_t, needle: c.xcb_atom_t) bool {
+    if (needle == 0) return false;
+    const reply = readWindowProperty(conn, window, prop, c.XCB_ATOM_ATOM, 64) orelse return false;
+    defer c.free(reply);
+    const len = c.xcb_get_property_value_length(reply);
+    if (len < @sizeOf(c.xcb_atom_t)) return false;
+    const count: usize = @intCast(@divTrunc(len, @as(c_int, @sizeOf(c.xcb_atom_t))));
+    const ptr: [*]const c.xcb_atom_t = @ptrCast(@alignCast(c.xcb_get_property_value(reply)));
+    for (0..count) |idx| {
+        if (ptr[idx] == needle) return true;
+    }
+    return false;
+}
+
+fn copyText(out: []u8, bytes: []const u8) usize {
+    var n: usize = 0;
+    for (bytes) |b| {
+        if (n >= out.len) break;
+        if (b == 0) break;
+        if (b == '\n' or b == '\r' or b == '\t') {
+            out[n] = ' ';
+        } else if (b >= 0x20 and b < 0x7f) {
+            out[n] = b;
+        } else {
+            // keep UTF-8 lead/continuation bytes as-is for basic display; fixed font may miss glyphs
+            out[n] = b;
+        }
+        n += 1;
+    }
+    // trim trailing spaces
+    while (n > 0 and out[n - 1] == ' ') n -= 1;
+    return n;
+}
+
+fn readWindowTitle(conn: *c.xcb_connection_t, window: c.xcb_window_t, atoms: *const Atoms, out: []u8) usize {
+    // Prefer _NET_WM_NAME (UTF8)
+    if (atoms.net_wm_name != 0 and atoms.utf8_string != 0) {
+        if (readWindowProperty(conn, window, atoms.net_wm_name, atoms.utf8_string, 256)) |reply| {
+            defer c.free(reply);
+            const len = c.xcb_get_property_value_length(reply);
+            if (len > 0) {
+                const ptr: [*]const u8 = @ptrCast(c.xcb_get_property_value(reply));
+                const n: usize = @intCast(len);
+                return copyText(out, ptr[0..n]);
+            }
+        }
+    }
+    // Fallback WM_NAME
+    if (readWindowProperty(conn, window, c.XCB_ATOM_WM_NAME, c.XCB_ATOM_STRING, 256)) |reply| {
+        defer c.free(reply);
+        const len = c.xcb_get_property_value_length(reply);
+        if (len > 0) {
+            const ptr: [*]const u8 = @ptrCast(c.xcb_get_property_value(reply));
+            const n: usize = @intCast(len);
+            return copyText(out, ptr[0..n]);
+        }
+    }
+    return 0;
+}
+
+fn desktopLabel(desktop: i64, current: i64, names: []const u8, buf: []u8) []const u8 {
+    if (desktop == -1) return "*";
+    if (desktop < 0) return "?";
+    const idx: usize = @intCast(desktop);
+    // names is a NUL-separated list
+    var pos: usize = 0;
+    var cur_idx: usize = 0;
+    while (pos < names.len) {
+        const end = std.mem.indexOfScalarPos(u8, names, pos, 0) orelse names.len;
+        if (cur_idx == idx) {
+            const name = names[pos..end];
+            if (name.len > 0) return name;
+            break;
+        }
+        cur_idx += 1;
+        if (end >= names.len) break;
+        pos = end + 1;
+    }
+    _ = current;
+    return std.fmt.bufPrint(buf, "{d}", .{desktop + 1}) catch "?";
+}
+
+fn readRootDesktopNames(conn: *c.xcb_connection_t, root: c.xcb_window_t, atoms: *const Atoms, out: []u8) usize {
+    if (atoms.net_desktop_names == 0 or atoms.utf8_string == 0) return 0;
+    const reply = readWindowProperty(conn, root, atoms.net_desktop_names, atoms.utf8_string, 1024) orelse return 0;
+    defer c.free(reply);
+    const len = c.xcb_get_property_value_length(reply);
+    if (len <= 0) return 0;
+    const n: usize = @min(out.len, @as(usize, @intCast(len)));
+    const ptr: [*]const u8 = @ptrCast(c.xcb_get_property_value(reply));
+    @memcpy(out[0..n], ptr[0..n]);
+    return n;
+}
+
+fn refreshEntries(conn: *c.xcb_connection_t, root: c.xcb_window_t, atoms: *const Atoms, out: *[max_entries]Entry) usize {
+    var count: usize = 0;
+    const active = readU32Property(conn, root, atoms.net_active_window, c.XCB_ATOM_WINDOW) orelse 0;
+
+    // Prefer stacking list (top-to-bottom in stacking order; we'll show top first).
+    var list_reply = readWindowProperty(conn, root, atoms.net_client_list_stacking, c.XCB_ATOM_WINDOW, 4096);
+    if (list_reply == null) {
+        list_reply = readWindowProperty(conn, root, atoms.net_client_list, c.XCB_ATOM_WINDOW, 4096);
+    }
+    if (list_reply) |reply| {
+        defer c.free(reply);
+        const value_len = c.xcb_get_property_value_length(reply);
+        if (value_len >= @sizeOf(c.xcb_window_t)) {
+            const n: usize = @intCast(@divTrunc(value_len, @as(c_int, @sizeOf(c.xcb_window_t))));
+            const wins: [*]const c.xcb_window_t = @ptrCast(@alignCast(c.xcb_get_property_value(reply)));
+            // Iterate in reverse so top-most/most-recent stacking appears first.
+            var idx: usize = n;
+            while (idx > 0 and count < max_entries) {
+                idx -= 1;
+                const w = wins[idx];
+                if (w == 0) continue;
+                var e: Entry = .{ .window = w, .desktop = -1, .is_active = (w == active) };
+                if (readI32Property(conn, w, atoms.net_wm_desktop, c.XCB_ATOM_CARDINAL)) |desk| {
+                    e.desktop = desk;
+                } else if (readU32Property(conn, w, atoms.net_wm_desktop, c.XCB_ATOM_CARDINAL)) |desk_u| {
+                    e.desktop = @intCast(desk_u);
+                }
+                e.is_hidden = readAtomListContains(conn, w, atoms.net_wm_state, atoms.net_wm_state_hidden);
+                e.is_urgent = readAtomListContains(conn, w, atoms.net_wm_state, atoms.net_wm_state_demands_attention);
+                e.title_len = readWindowTitle(conn, w, atoms, &e.title);
+                out[count] = e;
+                count += 1;
+            }
+        }
+    }
+    return count;
+}
+
+fn entryMatchesFilter(entry: *const Entry, filter: []const u8) bool {
+    if (filter.len == 0) return true;
+    if (entry.title_len == 0) {
+        // Match "(unnamed)" against filter too.
+        return containsIgnoreCase("(unnamed window)", filter);
+    }
+    return containsIgnoreCase(entry.titleSlice(), filter);
+}
+
+fn containsIgnoreCase(haystack: []const u8, needle: []const u8) bool {
+    if (needle.len == 0) return true;
+    if (needle.len > haystack.len) return false;
+    var i: usize = 0;
+    while (i + needle.len <= haystack.len) : (i += 1) {
+        var ok = true;
+        for (0..needle.len) |j| {
+            if (lowerAscii(haystack[i + j]) != lowerAscii(needle[j])) {
+                ok = false;
+                break;
+            }
+        }
+        if (ok) return true;
+    }
+    return false;
+}
+
+fn lowerAscii(ch: u8) u8 {
+    if (ch >= 'A' and ch <= 'Z') return ch + ('a' - 'A');
+    return ch;
+}
+
+fn filteredCount(entries: []const Entry, count: usize, filter: []const u8) usize {
+    var n: usize = 0;
+    for (entries[0..count]) |*e| {
+        if (entryMatchesFilter(e, filter)) n += 1;
+    }
+    return n;
+}
+
+fn nthFiltered(entries: []const Entry, count: usize, filter: []const u8, nth: usize) ?usize {
+    var n: usize = 0;
+    for (entries[0..count], 0..) |*e, idx| {
+        if (!entryMatchesFilter(e, filter)) continue;
+        if (n == nth) return idx;
+        n += 1;
+    }
+    return null;
+}
+
+fn indexOfWindow(entries: []const Entry, count: usize, window: c.xcb_window_t) ?usize {
+    for (entries[0..count], 0..) |e, idx| {
+        if (e.window == window) return idx;
+    }
+    return null;
+}
+
+fn initialSelection(entries: *const [max_entries]Entry, count: usize) usize {
+    // Prefer active window, else first entry.
+    for (0..count) |idx| {
+        if (entries[idx].is_active) return idx;
+    }
+    return 0;
+}
+
+fn clampSelection(entries: *const [max_entries]Entry, count: usize, filter: []const u8, selected: *usize) void {
+    if (count == 0) {
+        selected.* = 0;
+        return;
+    }
+    if (selected.* < count and entryMatchesFilter(&entries[selected.*], filter)) return;
+    // Move to first filtered entry.
+    if (nthFiltered(entries[0..count], count, filter, 0)) |idx| {
+        selected.* = idx;
+        return;
+    }
+    selected.* = 0;
+}
+
+fn moveSelection(entries: *const [max_entries]Entry, count: usize, filter: []const u8, selected: *usize, delta: i32) void {
+    const total = filteredCount(entries[0..count], count, filter);
+    if (total == 0) {
+        selected.* = 0;
+        return;
+    }
+    // Find current filtered position.
+    var cur_pos: usize = 0;
+    var found = false;
+    var n: usize = 0;
+    for (entries[0..count], 0..) |*e, idx| {
+        if (!entryMatchesFilter(e, filter)) continue;
+        if (idx == selected.*) {
+            cur_pos = n;
+            found = true;
+            break;
+        }
+        n += 1;
+    }
+    if (!found) {
+        if (nthFiltered(entries[0..count], count, filter, 0)) |idx| selected.* = idx;
+        return;
+    }
+    const total_i: i32 = @intCast(total);
+    var next: i32 = @as(i32, @intCast(cur_pos)) + delta;
+    while (next < 0) next += total_i;
+    while (next >= total_i) next -= total_i;
+    if (nthFiltered(entries[0..count], count, filter, @intCast(next))) |idx| {
+        selected.* = idx;
+    }
+}
+
+fn sendActivateWindow(conn: *c.xcb_connection_t, root: c.xcb_window_t, atoms: *const Atoms, target: c.xcb_window_t) void {
+    var ev: c.xcb_client_message_event_t = std.mem.zeroes(c.xcb_client_message_event_t);
+    ev.response_type = c.XCB_CLIENT_MESSAGE;
+    ev.format = 32;
+    ev.sequence = 0;
+    ev.window = target;
+    ev.type = atoms.net_active_window;
+    ev.data.data32[0] = 2; // source indication: pager
+    ev.data.data32[1] = c.XCB_CURRENT_TIME;
+    ev.data.data32[2] = 0;
+    ev.data.data32[3] = 0;
+    ev.data.data32[4] = 0;
+    _ = c.xcb_send_event(
+        conn,
+        0,
+        root,
+        c.XCB_EVENT_MASK_SUBSTRUCTURE_REDIRECT | c.XCB_EVENT_MASK_SUBSTRUCTURE_NOTIFY,
+        @ptrCast(&ev),
+    );
+    _ = c.xcb_flush(conn);
+}
+
+fn handleSwitcherKey(
+    conn: *c.xcb_connection_t,
+    root: c.xcb_window_t,
+    atoms: *const Atoms,
+    keysym: c.xcb_keysym_t,
+    state: u16,
+    entries: *[max_entries]Entry,
+    entry_count: *usize,
+    selected: *usize,
+    filter: *[max_filter]u8,
+    filter_len: *usize,
+) bool {
+    switch (keysym) {
+        0xff0d, 0xff8d => { // Return / KP_Enter
+            if (nthFiltered(entries[0..entry_count.*], entry_count.*, filter[0..filter_len.*], 0) == null) return false;
+            // Make sure selected is valid in filtered set.
+            clampSelection(entries, entry_count.*, filter[0..filter_len.*], selected);
+            if (selected.* < entry_count.* and entryMatchesFilter(&entries[selected.*], filter[0..filter_len.*])) {
+                sendActivateWindow(conn, root, atoms, entries[selected.*].window);
+                return true;
+            }
+            return false;
+        },
+        0xff52 => { // Up
+            moveSelection(entries, entry_count.*, filter[0..filter_len.*], selected, -1);
+            return false;
+        },
+        0xff54, 0xff09 => { // Down / Tab
+            moveSelection(entries, entry_count.*, filter[0..filter_len.*], selected, 1);
+            return false;
+        },
+        0xff08 => { // BackSpace
+            if (filter_len.* > 0) {
+                filter_len.* -= 1;
+                filter[filter_len.*] = 0;
+                clampSelection(entries, entry_count.*, filter[0..filter_len.*], selected);
+            }
+            return false;
+        },
+        0xff15 => { // Sys_Req/Print etc - ignore
+            return false;
+        },
+        else => {},
+    }
+
+    // Printable ASCII (basic latin). Respect shift for letters.
+    if (keysym >= 0x20 and keysym <= 0x7e) {
+        var ch: u8 = @intCast(keysym);
+        const shift = (state & c.XCB_MOD_MASK_SHIFT) != 0;
+        if (shift and ch >= 'a' and ch <= 'z') {
+            ch = ch - ('a' - 'A');
+        } else if (shift) {
+            ch = shiftAscii(ch);
+        }
+        // Keep filter lowercase-insensitive by storing as typed but matching case-insensitively.
+        if (filter_len.* < max_filter) {
+            filter[filter_len.*] = ch;
+            filter_len.* += 1;
+            // Reset selection to top match when filter changes.
+            if (nthFiltered(entries[0..entry_count.*], entry_count.*, filter[0..filter_len.*], 0)) |idx| {
+                selected.* = idx;
+            }
+        }
+        return false;
+    }
+    // letters may come as uppercase keysym already
+    if (keysym >= 'A' and keysym <= 'Z') {
+        const ch: u8 = @intCast(keysym);
+        if (filter_len.* < max_filter) {
+            filter[filter_len.*] = ch;
+            filter_len.* += 1;
+            if (nthFiltered(entries[0..entry_count.*], entry_count.*, filter[0..filter_len.*], 0)) |idx| {
+                selected.* = idx;
+            }
+        }
+    }
+    return false;
+}
+
+fn shiftAscii(ch: u8) u8 {
+    return switch (ch) {
+        '1' => '!',
+        '2' => '@',
+        '3' => '#',
+        '4' => '$',
+        '5' => '%',
+        '6' => '^',
+        '7' => '&',
+        '8' => '*',
+        '9' => '(',
+        '0' => ')',
+        '-' => '_',
+        '=' => '+',
+        '[' => '{',
+        ']' => '}',
+        '\\' => '|',
+        ';' => ':',
+        '\'' => '"',
+        ',' => '<',
+        '.' => '>',
+        '/' => '?',
+        '`' => '~',
+        else => ch,
+    };
+}
+
+
+fn draw(
+    conn: *c.xcb_connection_t,
+    window: c.xcb_window_t,
+    gc: c.xcb_gc_t,
+    win_w: u16,
+    win_h: u16,
+    mode: Mode,
+    atoms: *const Atoms,
+    root: c.xcb_window_t,
+    entries: *const [max_entries]Entry,
+    entry_count: usize,
+    selected: usize,
+    filter: []const u8,
+) void {
+    _ = c.xcb_clear_area(conn, 0, window, 0, 0, win_w, win_h);
+
+    // header bar
+    const bar_mask: u32 = c.XCB_GC_FOREGROUND;
+    const bar_vals = [_]u32{0x30363d};
+    _ = c.xcb_change_gc(conn, gc, bar_mask, &bar_vals);
+    const bar = c.xcb_rectangle_t{ .x = 0, .y = 0, .width = win_w, .height = 40 };
+    _ = c.xcb_poly_fill_rectangle(conn, window, gc, 1, &bar);
+
+    setFg(conn, gc, 0xe6edf3);
+    drawText(conn, window, gc, 18, 26, switch (mode) {
+        .actions => "allinwm — Quick Actions / Discoverability",
+        .help => "allinwm — Keyboard Shortcuts",
+        .switcher => "allinwm — Window Switcher / Overview",
+    });
+    drawText(conn, window, gc, 18, 56, "Esc close   Enter activate/select   Super+P switcher   Super+A actions   Super+/ help");
+
+    var y: i16 = 84;
+
+    if (mode == .switcher) {
+        drawSwitcher(conn, window, gc, win_w, win_h, atoms, root, entries, entry_count, selected, filter, &y);
+    } else {
+        var lines: [40][]const u8 = undefined;
+        var status_buf: [128]u8 = undefined;
+        const line_count = buildLines(mode, conn, root, atoms, &lines, &status_buf);
+        for (lines[0..line_count]) |line| {
+            if (line.len == 0) {
+                y += 10;
+                continue;
+            }
+            drawText(conn, window, gc, 22, y, line);
+            y += 18;
+            if (y > @as(i16, @intCast(win_h)) - 20) break;
+        }
+    }
+
+    _ = c.xcb_flush(conn);
+}
+
+fn drawSwitcher(
+    conn: *c.xcb_connection_t,
+    window: c.xcb_window_t,
+    gc: c.xcb_gc_t,
+    win_w: u16,
+    win_h: u16,
+    atoms: *const Atoms,
+    root: c.xcb_window_t,
+    entries: *const [max_entries]Entry,
+    entry_count: usize,
+    selected: usize,
+    filter: []const u8,
+    y: *i16,
+) void {
+    var status_buf: [128]u8 = undefined;
+    const status = readRootStatus(conn, root, atoms, &status_buf);
+
+    var names_buf: [512]u8 = undefined;
+    const names_len = readRootDesktopNames(conn, root, atoms, &names_buf);
+    const names = names_buf[0..names_len];
+
+    const current_desktop_i32 = readI32Property(conn, root, atoms.net_current_desktop, c.XCB_ATOM_CARDINAL) orelse 0;
+    const current_desktop: i64 = current_desktop_i32;
+
+    // Filter line
+    var filter_buf: [160]u8 = undefined;
+    const filter_line = std.fmt.bufPrint(&filter_buf, "Filter: {s}_", .{filter}) catch "Filter:";
+    setFg(conn, gc, 0x9cdcfe);
+    drawText(conn, window, gc, 22, y.*, filter_line);
+    y.* += 22;
+
+    setFg(conn, gc, 0x8b949e);
+    drawText(conn, window, gc, 22, y.*, status);
+    y.* += 20;
+
+    // Column header
+    setFg(conn, gc, 0xd2a8ff);
+    drawText(conn, window, gc, 22, y.*, "  Ws  State  Title");
+    y.* += 18;
+
+    const visible = filteredCount(entries[0..entry_count], entry_count, filter);
+    if (visible == 0) {
+        setFg(conn, gc, 0xffa657);
+        if (entry_count == 0) {
+            drawText(conn, window, gc, 22, y.*, "No managed windows reported by the WM (_NET_CLIENT_LIST is empty).");
+        } else {
+            drawText(conn, window, gc, 22, y.*, "No windows match this filter.");
+        }
+        y.* += 18;
+        setFg(conn, gc, 0x8b949e);
+        drawText(conn, window, gc, 22, @as(i16, @intCast(win_h)) - 24, "Tip: open windows in the WM, then press Super+P. Up/Down select, Enter activates, Esc closes.");
+        return;
+    }
+
+    // Render rows
+    var shown: usize = 0;
+    const max_rows: usize = blk: {
+        const avail = @as(i32, @intCast(win_h)) - @as(i32, y.*) - 30;
+        if (avail <= 0) break :blk 0;
+        break :blk @intCast(@divTrunc(avail, 18));
+    };
+
+    for (entries[0..entry_count], 0..) |*e, idx| {
+        if (!entryMatchesFilter(e, filter)) continue;
+        if (shown >= max_rows) break;
+
+        const is_selected = idx == selected;
+        const marker: u8 = if (is_selected) '>' else ' ';
+
+        var ws_buf: [16]u8 = undefined;
+        const ws = desktopLabel(e.desktop, current_desktop, names, &ws_buf);
+
+        var state_buf: [8]u8 = undefined;
+        const state_str = makeStateString(e, &state_buf);
+
+        var line_buf: [256]u8 = undefined;
+        const title = if (e.title_len == 0) "(unnamed window)" else e.titleSlice();
+        const line = std.fmt.bufPrint(&line_buf, "{c} [{s:>3}] {s:<6} {s}", .{ marker, ws, state_str, title }) catch continue;
+
+        if (is_selected) {
+            setFg(conn, gc, 0x7ee787);
+        } else if (e.is_active) {
+            setFg(conn, gc, 0xe6edf3);
+        } else if (e.is_urgent) {
+            setFg(conn, gc, 0xff7b72);
+        } else if (e.is_hidden) {
+            setFg(conn, gc, 0x8b949e);
+        } else {
+            setFg(conn, gc, 0xc9d1d9);
+        }
+        drawText(conn, window, gc, 22, y.*, line);
+        y.* += 18;
+        shown += 1;
+    }
+
+    if (shown < visible) {
+        var more_buf: [64]u8 = undefined;
+        const more = std.fmt.bufPrint(&more_buf, "  ... {d} more (type to filter)", .{visible - shown}) catch "  ... more";
+        setFg(conn, gc, 0x8b949e);
+        drawText(conn, window, gc, 22, y.*, more);
+    }
+
+    // Footer
+    setFg(conn, gc, 0x8b949e);
+    var footer_buf: [96]u8 = undefined;
+    const footer = std.fmt.bufPrint(&footer_buf, "{d}/{d} windows shown", .{ shown, entry_count }) catch "";
+    drawText(conn, window, gc, @as(i16, @intCast(win_w)) - 190, @as(i16, @intCast(win_h)) - 14, footer);
+}
+
+fn makeStateString(e: *const Entry, buf: []u8) []const u8 {
+    var n: usize = 0;
+    if (e.is_active and n < buf.len) {
+        buf[n] = 'A';
+        n += 1;
+    }
+    if (e.is_hidden and n < buf.len) {
+        buf[n] = 'H';
+        n += 1;
+    }
+    if (e.is_urgent and n < buf.len) {
+        buf[n] = '!';
+        n += 1;
+    }
+    if (n == 0) return "-";
+    return buf[0..n];
+}
+
+fn setFg(conn: *c.xcb_connection_t, gc: c.xcb_gc_t, color: u32) void {
+    const vals = [_]u32{color};
+    _ = c.xcb_change_gc(conn, gc, c.XCB_GC_FOREGROUND, &vals);
+}
+
+fn buildLines(mode: Mode, conn: *c.xcb_connection_t, root: c.xcb_window_t, atoms: *const Atoms, out: *[40][]const u8, status_buf: *[128]u8) usize {
+    var n: usize = 0;
+    switch (mode) {
+        .actions => {
+            out[n] = "Common actions (configurable in ~/.config/allinwm/config):"; n += 1;
+            out[n] = "  Super + Enter         terminal"; n += 1;
+            out[n] = "  Super + D             launcher (launcher_cmd=...)"; n += 1;
+            out[n] = "  Super + A             this actions overlay"; n += 1;
+            out[n] = "  Super + P             window switcher / overview"; n += 1;
+            out[n] = "  Super + /             shortcut help overlay"; n += 1;
+            out[n] = "  Super + R             reload config"; n += 1;
+            out[n] = "  Super + Q             close focused window"; n += 1;
+            out[n] = "  Super + 1..9          switch workspace"; n += 1;
+            out[n] = "  Super + Shift + 1..9  move window to workspace"; n += 1;
+            out[n] = "  Super + F             fullscreen"; n += 1;
+            out[n] = ""; n += 1;
+            out[n] = "Status:"; n += 1;
+            out[n] = readRootStatus(conn, root, atoms, status_buf); n += 1;
+            out[n] = ""; n += 1;
+            out[n] = "Notes:"; n += 1;
+            out[n] = "  - Shell components are optional; the WM keeps running without them."; n += 1;
+            out[n] = "  - Volume/brightness use configured commands (volume_up_cmd=..., brightness_up_cmd=...)."; n += 1;
+            out[n] = "  - If a command is missing, the WM logs an actionable config error."; n += 1;
+        },
+        .help => {
+            out[n] = "Keyboard shortcuts (WM defaults / common):"; n += 1;
+            out[n] = "  Super + Enter              open terminal"; n += 1;
+            out[n] = "  Super + D                  launcher (configured)"; n += 1;
+            out[n] = "  Super + A                  actions / discoverability overlay"; n += 1;
+            out[n] = "  Super + P                  window switcher / overview (workspaces)"; n += 1;
+            out[n] = "  Super + /                  shortcut help"; n += 1;
+            out[n] = "  Super + Q                  close focused window"; n += 1;
+            out[n] = "  Super + Left/Right         focus window"; n += 1;
+            out[n] = "  Super + Shift + Left/Right move window"; n += 1;
+            out[n] = "  Super + F                  fullscreen"; n += 1;
+            out[n] = "  Super + M                  maximize toggle"; n += 1;
+            out[n] = "  Super + N                  minimize"; n += 1;
+            out[n] = "  Super + 1..9               switch workspace"; n += 1;
+            out[n] = "  Super + Shift + 1..9       move window to workspace"; n += 1;
+            out[n] = "  Super + R                  reload config"; n += 1;
+            out[n] = "  Super + Shift + Backspace  quit WM"; n += 1;
+            out[n] = ""; n += 1;
+            out[n] = "Tip: hold Super and left/right-drag to move/resize floating windows."; n += 1;
+        },
+        .switcher => {
+            out[n] = "Window switcher"; n += 1;
+        },
+    }
+    return n;
+}
+
+fn readRootStatus(conn: *c.xcb_connection_t, root: c.xcb_window_t, atoms: *const Atoms, out: *[128]u8) []const u8 {
+    const desktop_count = readU32Property(conn, root, atoms.net_number_of_desktops, c.XCB_ATOM_CARDINAL);
+
+    var cfg_buf: [96]u8 = undefined;
+    var cfg_len: usize = 0;
+    // Config status is an optional _ALLINWM_* root property (UTF8_STRING). Intern on demand.
+    const cfg_atom = internAtom(conn, shared.atoms.allinwm_config_status);
+    if (cfg_atom != 0 and atoms.utf8_string != 0) {
+        if (readWindowProperty(conn, root, cfg_atom, atoms.utf8_string, 96)) |reply| {
+            defer c.free(reply);
+            const len = c.xcb_get_property_value_length(reply);
+            if (len > 0) {
+                const ptr: [*]const u8 = @ptrCast(c.xcb_get_property_value(reply));
+                cfg_len = @min(cfg_buf.len, @as(usize, @intCast(len)));
+                @memcpy(cfg_buf[0..cfg_len], ptr[0..cfg_len]);
+            }
+        }
+    }
+    const cfg = if (cfg_len == 0) "(no WM config status)" else cfg_buf[0..cfg_len];
+
+    if (desktop_count) |dc| {
+        return std.fmt.bufPrint(out, "desktops={d}  config={s}", .{ dc, cfg }) catch cfg;
+    }
+    return std.fmt.bufPrint(out, "desktops=?  config={s}", .{cfg}) catch cfg;
+}
+
+fn drawText(conn: *c.xcb_connection_t, drawable: c.xcb_drawable_t, gc: c.xcb_gc_t, x: i16, y: i16, text: []const u8) void {
+    if (text.len == 0) return;
+    const max_len: usize = @min(text.len, 255);
+    _ = c.xcb_image_text_8(conn, @intCast(max_len), drawable, gc, x, y, text.ptr);
+}

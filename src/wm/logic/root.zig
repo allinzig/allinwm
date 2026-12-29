@@ -564,6 +564,14 @@ pub const ActionKind = enum {
     resize_down,
     switch_ws,
     move_to_ws,
+    launcher,
+    open_actions,
+    open_switcher,
+    volume_up,
+    volume_down,
+    volume_mute,
+    brightness_up,
+    brightness_down,
 };
 
 pub const Action = struct {
@@ -625,6 +633,14 @@ pub fn actionName(kind: ActionKind) []const u8 {
         .resize_down => "resize_down",
         .switch_ws => "switch_ws",
         .move_to_ws => "move_to_ws",
+        .launcher => "launcher",
+        .open_actions => "open_actions",
+        .open_switcher => "open_switcher",
+        .volume_up => "volume_up",
+        .volume_down => "volume_down",
+        .volume_mute => "volume_mute",
+        .brightness_up => "brightness_up",
+        .brightness_down => "brightness_down",
     };
 }
 
@@ -647,6 +663,16 @@ pub fn actionFromName(name: []const u8) ?Action {
     if (std.mem.eql(u8, name, "resize_right")) return .{ .kind = .resize_right };
     if (std.mem.eql(u8, name, "resize_up")) return .{ .kind = .resize_up };
     if (std.mem.eql(u8, name, "resize_down")) return .{ .kind = .resize_down };
+    if (std.mem.eql(u8, name, "launcher")) return .{ .kind = .launcher };
+    if (std.mem.eql(u8, name, "open_actions")) return .{ .kind = .open_actions };
+    if (std.mem.eql(u8, name, "open_switcher")) return .{ .kind = .open_switcher };
+    if (std.mem.eql(u8, name, "switcher")) return .{ .kind = .open_switcher };
+    if (std.mem.eql(u8, name, "overview")) return .{ .kind = .open_switcher };
+    if (std.mem.eql(u8, name, "volume_up")) return .{ .kind = .volume_up };
+    if (std.mem.eql(u8, name, "volume_down")) return .{ .kind = .volume_down };
+    if (std.mem.eql(u8, name, "volume_mute")) return .{ .kind = .volume_mute };
+    if (std.mem.eql(u8, name, "brightness_up")) return .{ .kind = .brightness_up };
+    if (std.mem.eql(u8, name, "brightness_down")) return .{ .kind = .brightness_down };
     if (std.mem.startsWith(u8, name, "ws_")) {
         const n = parseWsIndex(name["ws_".len..]) orelse return null;
         return .{ .kind = .switch_ws, .ws = n };
@@ -741,6 +767,9 @@ pub const default_bindings = [_]DefaultBinding{
     .{ .action = .{ .kind = .cycle_next }, .spec = "Mod4+Tab" },
     .{ .action = .{ .kind = .cycle_prev }, .spec = "Mod4+Shift+Tab" },
     .{ .action = .{ .kind = .show_shortcuts }, .spec = "Mod4+F1" },
+    .{ .action = .{ .kind = .open_actions }, .spec = "Mod4+a" },
+    .{ .action = .{ .kind = .open_switcher }, .spec = "Mod4+p" },
+    .{ .action = .{ .kind = .launcher }, .spec = "Mod4+d" },
     .{ .action = .{ .kind = .reload_config }, .spec = "Mod4+Shift+c" },
     .{ .action = .{ .kind = .switch_ws, .ws = 1 }, .spec = "Mod4+1" },
     .{ .action = .{ .kind = .switch_ws, .ws = 2 }, .spec = "Mod4+2" },
@@ -797,6 +826,30 @@ test "actionFromName parses workspace actions" {
     try std.testing.expect(actionFromName("ws_0") == null);
     try std.testing.expect(actionFromName("ws_10") == null);
     try std.testing.expect(actionFromName("bogus") == null);
+}
+
+test "actionFromName parses shell/discoverability actions" {
+    const launcher = actionFromName("launcher").?;
+    try std.testing.expectEqual(ActionKind.launcher, launcher.kind);
+    const actions = actionFromName("open_actions").?;
+    try std.testing.expectEqual(ActionKind.open_actions, actions.kind);
+    try std.testing.expectEqual(ActionKind.open_switcher, actionFromName("open_switcher").?.kind);
+    try std.testing.expectEqual(ActionKind.open_switcher, actionFromName("switcher").?.kind);
+    try std.testing.expectEqual(ActionKind.open_switcher, actionFromName("overview").?.kind);
+    try std.testing.expectEqual(ActionKind.volume_up, actionFromName("volume_up").?.kind);
+    try std.testing.expectEqual(ActionKind.volume_down, actionFromName("volume_down").?.kind);
+    try std.testing.expectEqual(ActionKind.volume_mute, actionFromName("volume_mute").?.kind);
+    try std.testing.expectEqual(ActionKind.brightness_up, actionFromName("brightness_up").?.kind);
+    try std.testing.expectEqual(ActionKind.brightness_down, actionFromName("brightness_down").?.kind);
+    try std.testing.expect(actionFromName("nope") == null);
+}
+
+test "actionName round-trips shell actions" {
+    try std.testing.expectEqualStrings("launcher", actionName(.launcher));
+    try std.testing.expectEqualStrings("open_actions", actionName(.open_actions));
+    try std.testing.expectEqualStrings("open_switcher", actionName(.open_switcher));
+    try std.testing.expectEqualStrings("volume_up", actionName(.volume_up));
+    try std.testing.expectEqualStrings("brightness_down", actionName(.brightness_down));
 }
 
 test "bindingConflicts detects duplicate mod+key" {

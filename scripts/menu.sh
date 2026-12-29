@@ -33,17 +33,26 @@ case "$action" in
   7|show-shortcuts) cat <<'KEYS'
 AllinWM shortcuts (Mod4 = Super)
 
-Mod4+Return      Open terminal
-Mod4+Q           Close focused window
-Mod4+M           Minimize focused window
-Mod4+Tab         Cycle windows (MRU)
-Mod4+1..4        Switch workspace 1..4
-Mod4+Shift+Q     Quit window manager
-Mod4+F1          Show shortcuts in log
-Mod4+Shift+C     Reload config
+Mod4+Return           Open terminal
+Mod4+D                Open launcher (launcher_cmd=...)
+Mod4+A                Actions / discoverability overlay
+Mod4+P                Window switcher / overview
+Mod4+/                Shortcut help overlay
+Mod4+Q                Close focused window
+Mod4+N                Minimize focused window
+Mod4+M                Maximize toggle
+Mod4+F                Fullscreen toggle
+Mod4+Left/Right       Focus window
+Mod4+Shift+Left/Right Move window
+Mod4+Tab              Cycle windows (MRU)
+Mod4+1..9             Switch workspace 1..9
+Mod4+Shift+1..9       Move window to workspace
+Mod4+R                Reload config
+Mod4+Shift+BackSpace  Quit window manager
 
 Mouse: drag titlebar = move
        titlebar buttons = minimize / maximize / close
+       Super+drag = move/resize floating windows
 KEYS
     ;;
   8|help) "$BIN" --help 2>/dev/null || echo "Build first: zig build" ;;
