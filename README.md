@@ -147,7 +147,7 @@ AllinWM does not manage autostart apps itself. Use your session method:
 
 - **.xinitrc:** add commands before/around `exec allinwm` (background them with `&`), e.g. `picom &` or `allinwm comp &`.
 - **Xfce/MATE/LXQt session:** use the desktop’s “Startup Applications” / autostart settings.
-- **Compositor:** start `allinwm comp --replace &` if you want the built-in compositor. Add `--no-blur`, `--no-shadow`, `--no-animations`, `--no-round-corners`, or `--no-unredirect` to disable effects.
+- **Compositor:** start `allinwm comp --replace &` if you want the built-in compositor. Add `--no-blur`, `--no-shadow`, `--no-animations`, `--no-round-corners`, or `--no-unredirect` to disable effects. Use `--reduced-effects` to disable blur/shadows/animations/rounded corners together while keeping fullscreen unredirect enabled (unless you also pass `--no-unredirect`); individual `--no-*` flags remain independent.
 
 ## Switch back
 
@@ -404,7 +404,7 @@ Startup continues with defaults for invalid/missing values.
 
 ### Animations / blur (compositor)
 - The compositor (`allinwm comp`) includes animations, blur, shadows, and rounded corners.
-- Disable effects with `--no-animations`, `--no-blur`, `--no-shadow`, `--no-round-corners`, or `--no-unredirect`.
+- Disable effects with `--no-animations`, `--no-blur`, `--no-shadow`, `--no-round-corners`, or `--no-unredirect`, or use `--reduced-effects` for the non-unredirect visual effects (blur/shadows/animations/rounded corners).
 - `_ALLINWM_*` X11 properties exist as optional hints (advanced/integration use).
 
 ## Implemented X11 behavior notes
@@ -538,7 +538,7 @@ Or remove `~/.config/allinwm/config` manually. Then reload (`Mod4+Shift+C`) or r
 - Config supports `terminal=`, `desktops=`, `focus_color=`, `normal_color=`, `focus_follows_mouse=`, `border_width=` only.
 
 ### Compositor
-- Effect toggles are CLI flags (`--no-blur`, `--no-shadow`, `--no-animations`, `--no-round-corners`, `--no-unredirect`); no runtime config file.
+- Effect toggles are CLI flags (`--no-blur`, `--no-shadow`, `--no-animations`, `--no-round-corners`, `--no-unredirect`, `--reduced-effects`); no runtime config file. `--reduced-effects` is equivalent to `--no-blur --no-shadow --no-animations --no-round-corners` and does not disable unredirect; explicit `--no-*` flags also work independently.
 - DRI3 texture import path is preferred; without DRI3 falls back to `xcb_get_image` upload (slower).
 - Blur is a simple whole-scene blur path (not per-region masked).
 - Visual output may vary by GPU/driver; runtime verification is needed.

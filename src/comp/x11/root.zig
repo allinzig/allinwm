@@ -73,6 +73,7 @@ var g_no_blur: bool = false;
 var g_no_unredirect: bool = false;
 var g_no_shadow: bool = false;
 var g_no_animations: bool = false;
+var g_no_round_corners: bool = false;
 var g_corner_radius: f32 = 8.0;
 var g_blur_fallback_logged: bool = false;
 var g_blur_init_failed: bool = false;
@@ -1052,8 +1053,9 @@ fn updateWindowHints(conn: *c.xcb_connection_t, w: *model.Win, atoms: Atoms) voi
     w.opacity = getWindowOpacity(conn, w.id, atoms.net_wm_window_opacity);
 
     // COMP-14: optional _ALLINWM_* hints with sensible defaults
-    const def_radius: f32 = if (w.is_dock or w.is_desktop or w.is_fullscreen) 0 else g_corner_radius;
-    w.corner_radius = readCornerRadius(conn, w.id, atoms.allinwm_corner_radius, def_radius);
+    const corners_enabled = !g_no_round_corners and !(g_corner_radius <= 0.0);
+    const def_radius: f32 = if (w.is_dock or w.is_desktop or w.is_fullscreen or !corners_enabled) 0 else g_corner_radius;
+    w.corner_radius = if (corners_enabled) readCornerRadius(conn, w.id, atoms.allinwm_corner_radius, def_radius) else 0;
     // auto-skip corners for fullscreen/maximized/dock/desktop (COMP-09)
     if (w.is_dock or w.is_desktop or w.is_fullscreen) w.corner_radius = 0;
     w.blur = readBoolHint(conn, w.id, atoms.allinwm_blur, w.argb and !w.is_dock);
@@ -1670,6 +1672,7 @@ pub fn run(replace: bool, no_blur: bool, no_unredirect: bool, no_shadow: bool, n
     g_no_unredirect = no_unredirect;
     g_no_shadow = no_shadow;
     g_no_animations = no_animations;
+    g_no_round_corners = no_round_corners;
     if (no_round_corners) g_corner_radius = 0;
     const conn = c.xcb_connect(null, null) orelse return error.ConnectFailed;
     defer c.xcb_disconnect(conn);

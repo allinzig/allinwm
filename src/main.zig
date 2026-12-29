@@ -23,11 +23,12 @@ fn runWm(ctx: *args.Context) !u8 {
 
 fn runComp(ctx: *args.Context) !u8 {
     const replace = ctx.flagBool("replace");
-    const no_blur = ctx.flagBool("no-blur");
+    const reduced_effects = ctx.flagBool("reduced-effects");
+    const no_blur = ctx.flagBool("no-blur") or reduced_effects;
     const no_unredirect = ctx.flagBool("no-unredirect");
-    const no_shadow = ctx.flagBool("no-shadow");
-    const no_animations = ctx.flagBool("no-animations");
-    const no_round_corners = ctx.flagBool("no-round-corners");
+    const no_shadow = ctx.flagBool("no-shadow") or reduced_effects;
+    const no_animations = ctx.flagBool("no-animations") or reduced_effects;
+    const no_round_corners = ctx.flagBool("no-round-corners") or reduced_effects;
     std.log.info("{s} comp {s} - {s}", .{ shared.brand.name, shared.brand.version, shared.brand.tagline });
     comp_x11.run(replace, no_blur, no_unredirect, no_shadow, no_animations, no_round_corners) catch |err| {
         const hint: []const u8 = switch (err) {
@@ -72,6 +73,7 @@ const comp_cmd = args.Command{
         .{ .name = "no-shadow", .kind = .bool, .about = "Disable window shadows" },
         .{ .name = "no-animations", .kind = .bool, .about = "Disable window animations" },
         .{ .name = "no-round-corners", .kind = .bool, .about = "Disable rounded corners" },
+        .{ .name = "reduced-effects", .kind = .bool, .about = "Disable blur/shadows/animations/rounded corners (keeps unredirect unless --no-unredirect)" },
     },
     .run = runComp,
 };
