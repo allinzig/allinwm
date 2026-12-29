@@ -91,4 +91,105 @@ else
   fail "individual effect-disable flags compositor did not start GL loop"
 fi
 
+# Config file + SIGHUP reload smoke: compositor reads compositor.conf and reloads on SIGHUP.
+kill "$COMP3_PID" 2>/dev/null || true
+wait_pid_exit "$COMP3_PID" 20 || true
+sleep 0.2
+
+CFG_HOME="$BASE/xdg-config"
+mkdir -p "$CFG_HOME/allinwm"
+cat >"$CFG_HOME/allinwm/compositor.conf" <<'CFG'
+# compositor config smoke
+blur=0
+shadow=false
+animations=off
+round_corners=no
+unredirect=1
+corner_radius=12
+CFG
+
+XDG_CONFIG_HOME="$CFG_HOME" "$BIN" comp --replace >>"$BASE/comp-config.log" 2>&1 &
+COMP4_PID=$!
+PIDS+=("$COMP4_PID")
+for i in $(seq 1 60); do
+  if grep -q "entering GL loop" "$BASE/comp-config.log" 2>/dev/null; then break; fi
+  sleep 0.05
+done
+if grep -q "entering GL loop" "$BASE/comp-config.log" 2>/dev/null; then
+  pass "config-file compositor GL loop started"
+else
+  fail "config-file compositor did not start GL loop"
+fi
+
+if grep -q "compositor config loaded" "$BASE/comp-config.log" 2>/dev/null; then
+  pass "compositor config loaded from config file"
+else
+  fail "compositor config load log missing"
+fi
+if grep -q "blur=0 shadow=0 animations=0 round_corners=0 unredirect=1 corner_radius=0.00" "$BASE/comp-config.log" 2>/dev/null; then
+  pass "compositor config file values applied"
+else
+  fail "compositor config file values not applied"
+fi
+
+# Change config and SIGHUP reload.
+cat >"$CFG_HOME/allinwm/compositor.conf" <<'CFG'
+blur=1
+shadow=1
+animations=1
+round_corners=1
+unredirect=0
+corner_radius=6
+CFG
+kill -HUP "$COMP4_PID" 2>/dev/null || true
+for i in $(seq 1 60); do
+  if grep -q "compositor config reloaded (SIGHUP" "$BASE/comp-config.log" 2>/dev/null; then break; fi
+  sleep 0.05
+done
+if grep -q "compositor config reloaded (SIGHUP" "$BASE/comp-config.log" 2>/dev/null; then
+  pass "compositor SIGHUP reload logged"
+else
+  fail "compositor SIGHUP reload log missing"
+fi
+if grep -q "blur=1 shadow=1 animations=1 round_corners=1 unredirect=0 corner_radius=6.00" "$BASE/comp-config.log" 2>/dev/null; then
+  pass "compositor SIGHUP reload applied updated values"
+else
+  fail "compositor SIGHUP reload did not apply updated values"
+fi
+if kill -0 "$COMP4_PID" 2>/dev/null; then
+  pass "compositor alive after SIGHUP reload"
+else
+  fail "compositor exited after SIGHUP reload"
+fi
+
+# Property-notify reload smoke: root _ALLINWM_CONFIG_STATUS NEW_VALUE triggers reload.
+cat >"$CFG_HOME/allinwm/compositor.conf" <<'CFG'
+blur=0
+shadow=0
+animations=0
+round_corners=1
+unredirect=1
+corner_radius=9
+CFG
+xprop -root -f _ALLINWM_CONFIG_STATUS 8s -set _ALLINWM_CONFIG_STATUS "ok: reload smoke" >/dev/null 2>&1 || true
+for i in $(seq 1 60); do
+  if grep -q "compositor config reloaded (root _ALLINWM_CONFIG_STATUS" "$BASE/comp-config.log" 2>/dev/null; then break; fi
+  sleep 0.05
+done
+if grep -q "compositor config reloaded (root _ALLINWM_CONFIG_STATUS" "$BASE/comp-config.log" 2>/dev/null; then
+  pass "compositor root config-status property reload logged"
+else
+  fail "compositor root config-status property reload log missing"
+fi
+if grep -q "blur=0 shadow=0 animations=0 round_corners=1 unredirect=1 corner_radius=9.00" "$BASE/comp-config.log" 2>/dev/null; then
+  pass "compositor property-notify reload applied updated values"
+else
+  fail "compositor property-notify reload did not apply updated values"
+fi
+if kill -0 "$COMP4_PID" 2>/dev/null; then
+  pass "compositor alive after property-notify reload"
+else
+  fail "compositor exited after property-notify reload"
+fi
+
 common_finish

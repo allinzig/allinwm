@@ -14,6 +14,8 @@ const c = @cImport({
     @cInclude("xcb/dri3.h");
     @cInclude("xcb/present.h");
     @cInclude("stdlib.h");
+    @cInclude("stdio.h");
+    @cInclude("string.h");
     @cInclude("unistd.h");
     @cInclude("signal.h");
     @cInclude("sys/signalfd.h");
@@ -54,6 +56,7 @@ const Atoms = struct {
     allinwm_corner_radius: c.xcb_atom_t = 0,
     allinwm_blur: c.xcb_atom_t = 0,
     allinwm_anim_target: c.xcb_atom_t = 0,
+    allinwm_config_status: c.xcb_atom_t = 0,
 };
 
 const WinAnim = struct {
@@ -77,6 +80,159 @@ var g_no_round_corners: bool = false;
 var g_corner_radius: f32 = 8.0;
 var g_blur_fallback_logged: bool = false;
 var g_blur_init_failed: bool = false;
+
+var g_cli_no_blur: bool = false;
+var g_cli_no_unredirect: bool = false;
+var g_cli_no_shadow: bool = false;
+var g_cli_no_animations: bool = false;
+var g_cli_no_round_corners: bool = false;
+var g_cli_corner_radius: f32 = 8.0;
+
+fn configStatusText(cfg: logic.CompConfig) [128]u8 {
+    var buf = [_]u8{0} ** 128;
+    _ = std.fmt.bufPrintZ(&buf, "blur={d} shadow={d} animations={d} round_corners={d} unredirect={d} corner_radius={d:.2}", .{
+        @as(u8, if (cfg.blur) 1 else 0),
+        @as(u8, if (cfg.shadow) 1 else 0),
+        @as(u8, if (cfg.animations) 1 else 0),
+        @as(u8, if (cfg.round_corners) 1 else 0),
+        @as(u8, if (cfg.unredirect) 1 else 0),
+        cfg.corner_radius,
+    }) catch {};
+    return buf;
+}
+
+fn refreshWindowHints(conn: *c.xcb_connection_t, stack: *model.Stack, atoms: Atoms) void {
+    for (stack.items[0..stack.len]) |*w| {
+        updateWindowHints(conn, w, atoms);
+        w.damaged = true;
+    }
+}
+
+fn applyCompConfig(cfg: logic.CompConfig, conn: ?*c.xcb_connection_t, stack: ?*model.Stack, atoms: ?Atoms) void {
+    g_no_blur = !cfg.blur or g_cli_no_blur;
+    g_no_shadow = !cfg.shadow or g_cli_no_shadow;
+    g_no_animations = !cfg.animations or g_cli_no_animations;
+    g_no_round_corners = !cfg.round_corners or g_cli_no_round_corners;
+    g_no_unredirect = !cfg.unredirect or g_cli_no_unredirect;
+    g_corner_radius = if (g_cli_corner_radius != 8.0) g_cli_corner_radius else cfg.corner_radius;
+    if (g_no_round_corners) g_corner_radius = 0.0;
+
+    if (g_no_blur) {
+        // allow clean re-init path later if blur is re-enabled
+        // (resources are freed on disable/reinit failures; keep fail flag reset on explicit reload)
+        g_blur_fallback_logged = false;
+        g_blur_init_failed = false;
+    } else {
+        // explicit reload: allow a retry after prior failure
+        g_blur_init_failed = false;
+    }
+
+    if (conn) |c_conn| {
+        if (stack) |st| {
+            if (atoms) |a| refreshWindowHints(c_conn, st, a);
+        }
+    }
+}
+
+fn loadCompConfigFile(path: [*:0]const u8) logic.CompConfig {
+    var cfg: logic.CompConfig = .{};
+    const file = c.fopen(path, "rb");
+    if (file == null) return cfg;
+    defer _ = c.fclose(file);
+
+    var line_buf: [512]u8 = undefined;
+    var line_len: usize = 0;
+    var read_buf: [256]u8 = undefined;
+
+    while (true) {
+        const n = c.fread(&read_buf, 1, read_buf.len, file);
+        if (n == 0) break;
+        var i: usize = 0;
+        while (i < n) : (i += 1) {
+            const ch = read_buf[i];
+            if (ch == '\n' or ch == '\r') {
+                if (line_len > 0 or ch == '\n') {
+                    const result = logic.applyConfigLine(&cfg, line_buf[0..line_len]);
+                    switch (result) {
+                        .invalid_value => std.log.warn("compositor config: invalid value: {s}", .{line_buf[0..line_len]}),
+                        .unknown_key => std.log.warn("compositor config: unknown key: {s}", .{line_buf[0..line_len]}),
+                        else => {},
+                    }
+                    line_len = 0;
+                }
+            } else if (line_len + 1 < line_buf.len) {
+                line_buf[line_len] = ch;
+                line_len += 1;
+            }
+        }
+    }
+    if (line_len > 0) {
+        const result = logic.applyConfigLine(&cfg, line_buf[0..line_len]);
+        switch (result) {
+            .invalid_value => std.log.warn("compositor config: invalid value: {s}", .{line_buf[0..line_len]}),
+            .unknown_key => std.log.warn("compositor config: unknown key: {s}", .{line_buf[0..line_len]}),
+            else => {},
+        }
+    }
+    return cfg;
+}
+
+fn loadCompConfig() struct { cfg: logic.CompConfig, path: [256]u8, used_default: bool } {
+    var path_buf = [_]u8{0} ** 256;
+    var used_default = false;
+
+    if (c.getenv("XDG_CONFIG_HOME")) |xdg| {
+        const xdg_span = std.mem.span(@as([*:0]const u8, @ptrCast(xdg)));
+        _ = std.fmt.bufPrintZ(&path_buf, "{s}/allinwm/compositor.conf", .{xdg_span}) catch {};
+    } else if (c.getenv("HOME")) |home| {
+        const home_span = std.mem.span(@as([*:0]const u8, @ptrCast(home)));
+        _ = std.fmt.bufPrintZ(&path_buf, "{s}/.config/allinwm/compositor.conf", .{home_span}) catch {};
+    }
+
+    // Check if chosen path exists; if XDG path was set but file missing, also try ~/.config fallback.
+    var file = c.fopen(@ptrCast(&path_buf), "rb");
+    if (file == null) {
+        if (c.getenv("XDG_CONFIG_HOME") != null) {
+            if (c.getenv("HOME")) |home| {
+                var fallback = [_]u8{0} ** 256;
+                const home_span = std.mem.span(@as([*:0]const u8, @ptrCast(home)));
+                _ = std.fmt.bufPrintZ(&fallback, "{s}/.config/allinwm/compositor.conf", .{home_span}) catch {};
+                file = c.fopen(@ptrCast(&fallback), "rb");
+                if (file != null) {
+                    _ = c.fclose(file);
+                    path_buf = fallback;
+                } else {
+                    used_default = true;
+                }
+            } else {
+                used_default = true;
+            }
+        } else {
+            used_default = true;
+        }
+    } else {
+        _ = c.fclose(file);
+    }
+
+    const cfg = loadCompConfigFile(@ptrCast(&path_buf));
+    return .{ .cfg = cfg, .path = path_buf, .used_default = used_default };
+}
+
+fn reloadCompConfig(conn: *c.xcb_connection_t, stack: *model.Stack, atoms: Atoms, reason: []const u8) void {
+    const loaded = loadCompConfig();
+    applyCompConfig(loaded.cfg, conn, stack, atoms);
+    std.log.info("compositor config reloaded ({s}, source={s}{s}): blur={d} shadow={d} animations={d} round_corners={d} unredirect={d} corner_radius={d:.2}", .{
+        reason,
+        std.mem.sliceTo(&loaded.path, 0),
+        if (loaded.used_default) " [default/no-file]" else "",
+        @as(u8, if (!g_no_blur) 1 else 0),
+        @as(u8, if (!g_no_shadow) 1 else 0),
+        @as(u8, if (!g_no_animations) 1 else 0),
+        @as(u8, if (!g_no_round_corners) 1 else 0),
+        @as(u8, if (!g_no_unredirect) 1 else 0),
+        g_corner_radius,
+    });
+}
 
 fn internAtomAny(conn: *c.xcb_connection_t, name: [:0]const u8) c.xcb_atom_t {
     const cookie = c.xcb_intern_atom(conn, 0, @intCast(name.len), name.ptr);
@@ -114,6 +270,7 @@ fn initAtoms(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t) Atoms {
     atoms.allinwm_corner_radius = internAtomAny(conn, "_ALLINWM_CORNER_RADIUS");
     atoms.allinwm_blur = internAtomAny(conn, "_ALLINWM_BLUR");
     atoms.allinwm_anim_target = internAtomAny(conn, "_ALLINWM_ANIM_TARGET");
+    atoms.allinwm_config_status = internAtomAny(conn, "_ALLINWM_CONFIG_STATUS");
     return atoms;
 }
 
@@ -237,6 +394,7 @@ fn setupSignals() c_int {
     _ = c.sigemptyset(&mask);
     _ = c.sigaddset(&mask, c.SIGINT);
     _ = c.sigaddset(&mask, c.SIGTERM);
+    _ = c.sigaddset(&mask, c.SIGHUP);
     _ = c.sigprocmask(c.SIG_BLOCK, &mask, null);
     const fd = c.signalfd(-1, &mask, c.SFD_NONBLOCK | c.SFD_CLOEXEC);
     return fd;
@@ -249,11 +407,31 @@ fn addEpoll(efd: c_int, fd: c_int) void {
     _ = c.epoll_ctl(efd, c.EPOLL_CTL_ADD, fd, &ev);
 }
 
-fn drainSignalfd(sfd: c_int) bool {
-    if (sfd < 0) return false;
-    var buf: [128]u8 = undefined;
-    const n = c.read(sfd, &buf, buf.len);
-    return n > 0;
+const SignalAction = struct {
+    got: bool = false,
+    reload: bool = false,
+    terminate: bool = false,
+};
+
+fn drainSignalfd(sfd: c_int) SignalAction {
+    var action: SignalAction = .{};
+    if (sfd < 0) return action;
+    var infos: [8]c.struct_signalfd_siginfo = undefined;
+    while (true) {
+        const n = c.read(sfd, @ptrCast(&infos), @sizeOf(@TypeOf(infos)));
+        if (n <= 0) break;
+        action.got = true;
+        const count = @divTrunc(@as(usize, @intCast(n)), @sizeOf(c.struct_signalfd_siginfo));
+        for (infos[0..count]) |info| {
+            const signo: c_int = @intCast(info.ssi_signo);
+            if (signo == c.SIGHUP) {
+                action.reload = true;
+            } else {
+                action.terminate = true;
+            }
+        }
+    }
+    return action;
 }
 
 const GlCtx = struct {
@@ -1465,10 +1643,12 @@ fn eventLoop(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, stack: *model.S
     _ = c.clock_gettime(c.CLOCK_MONOTONIC, &last_ts);
     var last_ns: i128 = @as(i128, last_ts.tv_sec) * 1_000_000_000 + last_ts.tv_nsec;
 
+    var pending_ev: ?*c.xcb_generic_event_t = null;
     while (true) {
         // drain all pending events (COMP-08 coalesce)
         while (true) {
-            const ev = c.xcb_poll_for_event(conn);
+            const ev = pending_ev orelse c.xcb_poll_for_event(conn);
+            pending_ev = null;
             if (ev == null) break;
             defer c.free(ev);
             const etype = ev.*.response_type & 0x7f;
@@ -1582,6 +1762,9 @@ fn eventLoop(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, stack: *model.S
                     const e: *c.xcb_property_notify_event_t = @ptrCast(@alignCast(ev));
                     if (e.window == root) {
                         if (e.atom == atoms.xrootpmap_id) updateRootPixmap(conn, screen, gl, atoms);
+                        if (e.atom == atoms.allinwm_config_status and e.state == c.XCB_PROPERTY_NEW_VALUE) {
+                            reloadCompConfig(conn, stack, atoms, "root _ALLINWM_CONFIG_STATUS");
+                        }
                         need_paint = true;
                     } else if (stack.getMut(e.window)) |w| {
                         updateWindowHints(conn, w, atoms);
@@ -1624,22 +1807,30 @@ fn eventLoop(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, stack: *model.S
             need_paint = false;
         }
 
+        _ = c.xcb_flush(conn);
+        // Don't block when XCB already queued an event read during reply processing.
+        pending_ev = c.xcb_poll_for_queued_event(conn);
+        if (pending_ev != null) continue;
+
         // wait: if animating, poll with small timeout for ~60fps; else block
         if (animating) {
             // drain quickly; don't block forever
-            _ = c.xcb_flush(conn);
             var fds = [_]c.struct_pollfd{ .{ .fd = c.xcb_get_file_descriptor(conn), .events = c.POLLIN, .revents = 0 }, .{ .fd = sfd, .events = c.POLLIN, .revents = 0 } };
             const nfds: c.nfds_t = if (sfd >= 0) 2 else 1;
             _ = c.poll(&fds, nfds, 16);
             if (sfd >= 0 and (fds[1].revents & c.POLLIN) != 0) {
-                if (drainSignalfd(sfd)) {
+                const sa = drainSignalfd(sfd);
+                if (sa.terminate) {
                     std.log.info("signal received, exiting compositor", .{});
                     return;
+                }
+                if (sa.reload) {
+                    reloadCompConfig(conn, stack, atoms, "SIGHUP");
+                    need_paint = true;
                 }
             }
         } else {
             // block until xcb event or signal
-            _ = c.xcb_flush(conn);
             if (efd >= 0) {
                 var events: [4]c.struct_epoll_event = undefined;
                 const n = c.epoll_wait(efd, &events, 4, -1);
@@ -1647,9 +1838,14 @@ fn eventLoop(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, stack: *model.S
                     var j: usize = 0;
                     while (j < @as(usize, @intCast(n))) : (j += 1) {
                         if (sfd >= 0 and events[j].data.fd == sfd) {
-                            if (drainSignalfd(sfd)) {
+                            const sa = drainSignalfd(sfd);
+                            if (sa.terminate) {
                                 std.log.info("signal received, exiting compositor", .{});
                                 return;
+                            }
+                            if (sa.reload) {
+                                reloadCompConfig(conn, stack, atoms, "SIGHUP");
+                                need_paint = true;
                             }
                         }
                     }
@@ -1668,12 +1864,25 @@ fn eventLoop(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, stack: *model.S
 }
 
 pub fn run(replace: bool, no_blur: bool, no_unredirect: bool, no_shadow: bool, no_animations: bool, no_round_corners: bool) Error!void {
-    g_no_blur = no_blur;
-    g_no_unredirect = no_unredirect;
-    g_no_shadow = no_shadow;
-    g_no_animations = no_animations;
-    g_no_round_corners = no_round_corners;
-    if (no_round_corners) g_corner_radius = 0;
+    g_cli_no_blur = no_blur;
+    g_cli_no_unredirect = no_unredirect;
+    g_cli_no_shadow = no_shadow;
+    g_cli_no_animations = no_animations;
+    g_cli_no_round_corners = no_round_corners;
+    g_cli_corner_radius = 8.0;
+
+    const loaded = loadCompConfig();
+    applyCompConfig(loaded.cfg, null, null, null);
+    std.log.info("compositor config loaded (source={s}{s}): blur={d} shadow={d} animations={d} round_corners={d} unredirect={d} corner_radius={d:.2}", .{
+        std.mem.sliceTo(&loaded.path, 0),
+        if (loaded.used_default) " [default/no-file]" else "",
+        @as(u8, if (!g_no_blur) 1 else 0),
+        @as(u8, if (!g_no_shadow) 1 else 0),
+        @as(u8, if (!g_no_animations) 1 else 0),
+        @as(u8, if (!g_no_round_corners) 1 else 0),
+        @as(u8, if (!g_no_unredirect) 1 else 0),
+        g_corner_radius,
+    });
     const conn = c.xcb_connect(null, null) orelse return error.ConnectFailed;
     defer c.xcb_disconnect(conn);
     if (c.xcb_connection_has_error(conn) != 0) return error.ConnectFailed;
