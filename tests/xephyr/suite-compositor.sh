@@ -192,4 +192,103 @@ else
   fail "compositor exited after property-notify reload"
 fi
 
+# SIGUSR1 metrics snapshot smoke: emits structured numeric metrics without behavior change.
+kill -USR1 "$COMP4_PID" 2>/dev/null || true
+for i in $(seq 1 60); do
+  if grep -q "comp metrics (SIGUSR1 snapshot):" "$BASE/comp-config.log" 2>/dev/null; then break; fi
+  sleep 0.05
+done
+if grep -q "comp metrics (SIGUSR1 snapshot):" "$BASE/comp-config.log" 2>/dev/null; then
+  pass "compositor SIGUSR1 metrics snapshot logged"
+else
+  fail "compositor SIGUSR1 metrics snapshot log missing"
+fi
+if grep -Eq "comp metrics \\(SIGUSR1 snapshot\\): frames=[0-9]+ .*frame_ms min=[0-9]+\\.[0-9]+ avg=[0-9]+\\.[0-9]+ max=[0-9]+\\.[0-9]+ .*paint_ms min=[0-9]+\\.[0-9]+ avg=[0-9]+\\.[0-9]+ max=[0-9]+\\.[0-9]+ .*latency_ms min=[0-9]+\\.[0-9]+ avg=[0-9]+\\.[0-9]+ max=[0-9]+\\.[0-9]+ samples=[0-9]+ .*anim_frames=[0-9]+ idle_no_paint_wakes=[0-9]+ cpu_pct=[0-9]+\\.[0-9]+ .*gpu_ms min=[0-9]+\\.[0-9]+ avg=[0-9]+\\.[0-9]+ max=[0-9]+\\.[0-9]+ gpu_frames=[0-9]+ gpu_supported=[01] interval_ms=[0-9]+\\.[0-9]+" "$BASE/comp-config.log" 2>/dev/null; then
+  pass "compositor metrics snapshot has numeric fields"
+else
+  fail "compositor metrics snapshot missing expected numeric fields"
+fi
+if kill -0 "$COMP4_PID" 2>/dev/null; then
+  pass "compositor alive after SIGUSR1 metrics snapshot"
+else
+  fail "compositor exited after SIGUSR1 metrics snapshot"
+fi
+
+# Rapid-update smoke: a client that damages its window repeatedly must not crash the compositor.
+RAPID_SRC="$BASE/xcb_rapid_damage.c"
+cat >"$RAPID_SRC" <<'C'
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+#include <xcb/xcb.h>
+
+int main(int argc, char **argv) {
+    int iters = argc > 1 ? atoi(argv[1]) : 300;
+    xcb_connection_t *c = xcb_connect(NULL, NULL);
+    if (!c || xcb_connection_has_error(c)) return 2;
+    const xcb_setup_t *setup = xcb_get_setup(c);
+    xcb_screen_iterator_t it = xcb_setup_roots_iterator(setup);
+    xcb_screen_t *s = it.data;
+    xcb_window_t w = xcb_generate_id(c);
+    uint32_t mask = XCB_CW_BACK_PIXEL | XCB_CW_EVENT_MASK;
+    uint32_t vals[2] = {s->black_pixel, XCB_EVENT_MASK_EXPOSURE};
+    xcb_create_window(c, XCB_COPY_FROM_PARENT, w, s->root, 40, 40, 220, 140, 0,
+                      XCB_WINDOW_CLASS_INPUT_OUTPUT, s->root_visual, mask, vals);
+    xcb_change_property(c, XCB_PROP_MODE_REPLACE, w, XCB_ATOM_WM_NAME, XCB_ATOM_STRING, 8, 5, "RAPID");
+    xcb_map_window(c, w);
+    xcb_gcontext_t gc = xcb_generate_id(c);
+    uint32_t gmask = XCB_GC_FOREGROUND | XCB_GC_GRAPHICS_EXPOSURES;
+    uint32_t gvals[2] = {s->white_pixel, 0};
+    xcb_create_gc(c, gc, w, gmask, gvals);
+    xcb_flush(c);
+    for (int i = 0; i < iters; i++) {
+        uint32_t color = (uint32_t)(0xFF000000u | (uint32_t)(i * 37) | ((uint32_t)(i * 13) << 8) | ((uint32_t)(255 - i) << 16));
+        uint32_t v = color;
+        xcb_change_gc(c, gc, XCB_GC_FOREGROUND, &v);
+        xcb_rectangle_t r = {(int16_t)(i % 180), (int16_t)(i % 100), 40, 40};
+        xcb_poly_fill_rectangle(c, w, gc, 1, &r);
+        if ((i % 20) == 0) {
+            char name[64];
+            snprintf(name, sizeof(name), "RAPID-%d", i);
+            xcb_change_property(c, XCB_PROP_MODE_REPLACE, w, XCB_ATOM_WM_NAME, XCB_ATOM_STRING, 8, (uint8_t)strlen(name), name);
+        }
+        xcb_flush(c);
+        usleep(5000);
+    }
+    usleep(100000);
+    xcb_disconnect(c);
+    return 0;
+}
+C
+cc -O2 -o "$BASE/bin/xcb_rapid_damage" "$RAPID_SRC" -lxcb || {
+  fail "failed to compile xcb_rapid_damage helper"
+  common_finish
+  exit 0
+}
+"$BASE/bin/xcb_rapid_damage" 300 >/dev/null 2>&1
+RAPID_RC=$?
+if [ "$RAPID_RC" -eq 0 ]; then
+  pass "rapid-damage client completed"
+else
+  fail "rapid-damage client exited with rc=$RAPID_RC"
+fi
+if kill -0 "$COMP4_PID" 2>/dev/null; then
+  pass "compositor alive after rapid-damage updates"
+else
+  fail "compositor exited during rapid-damage updates"
+fi
+kill -USR1 "$COMP4_PID" 2>/dev/null || true
+for i in $(seq 1 60); do
+  if grep -c "comp metrics (SIGUSR1 snapshot):" "$BASE/comp-config.log" 2>/dev/null | grep -q '[2-9]'; then break; fi
+  sleep 0.05
+done
+SNAP_COUNT=$(grep -c "comp metrics (SIGUSR1 snapshot):" "$BASE/comp-config.log" 2>/dev/null || echo 0)
+if [ "$SNAP_COUNT" -ge 2 ]; then
+  pass "compositor metrics snapshot available after rapid-damage updates"
+else
+  fail "compositor metrics snapshot missing after rapid-damage updates (count=$SNAP_COUNT)"
+fi
+
 common_finish

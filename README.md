@@ -538,10 +538,12 @@ Or remove `~/.config/allinwm/config` manually. Then reload (`Mod4+Shift+C`) or r
 - Config supports `terminal=`, `desktops=`, `focus_color=`, `normal_color=`, `focus_follows_mouse=`, `border_width=` only.
 
 ### Compositor
-- Effect toggles are CLI flags (`--no-blur`, `--no-shadow`, `--no-animations`, `--no-round-corners`, `--no-unredirect`, `--reduced-effects`); no runtime config file. `--reduced-effects` is equivalent to `--no-blur --no-shadow --no-animations --no-round-corners` and does not disable unredirect; explicit `--no-*` flags also work independently.
+- Effect toggles are CLI flags (`--no-blur`, `--no-shadow`, `--no-animations`, `--no-round-corners`, `--no-unredirect`, `--reduced-effects`). `--reduced-effects` is equivalent to `--no-blur --no-shadow --no-animations --no-round-corners` and does not disable unredirect; explicit `--no-*` flags also work independently.
+- Optional compositor config file: `XDG_CONFIG_HOME/allinwm/compositor.conf` or `~/.config/allinwm/compositor.conf` (`blur=`, `shadow=`, `animations=`, `round_corners=`, `unredirect=`, `corner_radius=`). CLI flags override config values. Reload with `SIGHUP` or by updating root `_ALLINWM_CONFIG_STATUS`; invalid values warn and keep previous values.
+- `SIGUSR1` logs an immediate compositor metrics snapshot (frame/paint/latency/CPU/GPU-availability counters); periodic summaries also log during runtime.
 - DRI3 texture import path is preferred; without DRI3 falls back to `xcb_get_image` upload (slower).
 - Blur is a simple whole-scene blur path (not per-region masked).
-- Visual output may vary by GPU/driver; runtime verification is needed.
+- Visual output may vary by GPU/driver; runtime verification is needed. Real-workload verification matrix: `docs/plans/comp-first-class-product.md` (Slice 5).
 
 ### Configuration / UX
 - No GUI settings app (menu script provides common actions).

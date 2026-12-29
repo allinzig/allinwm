@@ -395,6 +395,7 @@ fn setupSignals() c_int {
     _ = c.sigaddset(&mask, c.SIGINT);
     _ = c.sigaddset(&mask, c.SIGTERM);
     _ = c.sigaddset(&mask, c.SIGHUP);
+    _ = c.sigaddset(&mask, c.SIGUSR1);
     _ = c.sigprocmask(c.SIG_BLOCK, &mask, null);
     const fd = c.signalfd(-1, &mask, c.SFD_NONBLOCK | c.SFD_CLOEXEC);
     return fd;
@@ -411,6 +412,7 @@ const SignalAction = struct {
     got: bool = false,
     reload: bool = false,
     terminate: bool = false,
+    snapshot: bool = false,
 };
 
 fn drainSignalfd(sfd: c_int) SignalAction {
@@ -426,6 +428,8 @@ fn drainSignalfd(sfd: c_int) SignalAction {
             const signo: c_int = @intCast(info.ssi_signo);
             if (signo == c.SIGHUP) {
                 action.reload = true;
+            } else if (signo == c.SIGUSR1) {
+                action.snapshot = true;
             } else {
                 action.terminate = true;
             }
@@ -1633,6 +1637,100 @@ fn updateFullscreenUnredirect(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t
     return changed;
 }
 
+fn nowNs() i128 {
+    var ts: c.struct_timespec = undefined;
+    _ = c.clock_gettime(c.CLOCK_MONOTONIC, &ts);
+    return @as(i128, ts.tv_sec) * 1_000_000_000 + ts.tv_nsec;
+}
+
+fn cpuNs() i128 {
+    var ts: c.struct_timespec = undefined;
+    _ = c.clock_gettime(c.CLOCK_PROCESS_CPUTIME_ID, &ts);
+    return @as(i128, ts.tv_sec) * 1_000_000_000 + ts.tv_nsec;
+}
+
+fn nsToMs(ns: i128) f64 {
+    return @as(f64, @floatFromInt(ns)) / 1_000_000.0;
+}
+
+fn glHasExtension(name: []const u8) bool {
+    const ptr = c.glGetString(c.GL_EXTENSIONS) orelse return false;
+    const hay = std.mem.span(@as([*:0]const u8, @ptrCast(ptr)));
+    var it = std.mem.tokenizeScalar(u8, hay, ' ');
+    while (it.next()) |ext| {
+        if (std.mem.eql(u8, ext, name)) return true;
+    }
+    return false;
+}
+
+const GpuTimer = struct {
+    supported: bool = false,
+    unavailable_logged: bool = false,
+    pending: bool = false,
+    query_id: c.GLuint = 0,
+    frames: u64 = 0,
+    total_ms: f64 = 0,
+    min_ms: f64 = 0,
+    max_ms: f64 = 0,
+
+    fn init() GpuTimer {
+        var gt: GpuTimer = .{};
+        if (!glHasExtension("GL_EXT_disjoint_timer_query")) {
+            std.log.info("comp metrics: GPU busy-time unavailable (no GL_EXT_disjoint_timer_query)", .{});
+            gt.unavailable_logged = true;
+            return gt;
+        }
+        // Extension present, but runtime function pointers/types for timer queries are not wired in this GLES2 build.
+        // Keep reporting honest/capability-gated rather than faking measurements.
+        std.log.info("comp metrics: GPU busy-time unavailable (GL_EXT_disjoint_timer_query present but timer-query collection not enabled in this build)", .{});
+        gt.unavailable_logged = true;
+        return gt;
+    }
+
+    fn reset(self: *GpuTimer) void {
+        self.frames = 0;
+        self.total_ms = 0;
+        self.min_ms = 0;
+        self.max_ms = 0;
+        self.pending = false;
+    }
+};
+
+fn logCompMetrics(prefix: []const u8, stats: *const model.FrameStats, wall_ns: i128, cpu_delta_ns: i128, gpu: *const GpuTimer) void {
+    const wall_ms = nsToMs(wall_ns);
+    const cpu_pct = if (wall_ns > 0) (@as(f64, @floatFromInt(cpu_delta_ns)) * 100.0 / @as(f64, @floatFromInt(wall_ns))) else 0.0;
+    const frame_avg = model.FrameStats.avg(stats.frame_ms_total, stats.frames_painted);
+    const paint_avg = model.FrameStats.avg(stats.paint_ms_total, stats.frames_painted);
+    const latency_avg = model.FrameStats.avg(stats.latency_ms_total, stats.latency_samples);
+    const gpu_avg = model.FrameStats.avg(gpu.total_ms, gpu.frames);
+    std.log.info(
+        "comp metrics ({s}): frames={d} frame_ms min={d:.3} avg={d:.3} max={d:.3} paint_ms min={d:.3} avg={d:.3} max={d:.3} latency_ms min={d:.3} avg={d:.3} max={d:.3} samples={d} anim_frames={d} idle_no_paint_wakes={d} cpu_pct={d:.2} (process CPU-time delta / wall-time delta, one-core basis) gpu_ms min={d:.3} avg={d:.3} max={d:.3} gpu_frames={d} gpu_supported={d} interval_ms={d:.1}",
+        .{
+            prefix,
+            stats.frames_painted,
+            stats.frame_ms_min,
+            frame_avg,
+            stats.frame_ms_max,
+            stats.paint_ms_min,
+            paint_avg,
+            stats.paint_ms_max,
+            stats.latency_ms_min,
+            latency_avg,
+            stats.latency_ms_max,
+            stats.latency_samples,
+            stats.anim_frames,
+            stats.idle_no_paint_wakes,
+            cpu_pct,
+            gpu.min_ms,
+            gpu_avg,
+            gpu.max_ms,
+            gpu.frames,
+            @as(u8, if (gpu.supported) 1 else 0),
+            wall_ms,
+        },
+    );
+}
+
 fn eventLoop(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, stack: *model.Stack, gl: *GlCtx, atoms: Atoms, overlay: c.xcb_window_t, sfd: c_int, efd: c_int) void {
     const root = screen.root;
     const damage_base = extensionFirstEvent(conn, "DAMAGE");
@@ -1642,6 +1740,16 @@ fn eventLoop(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, stack: *model.S
     var last_ts: c.struct_timespec = undefined;
     _ = c.clock_gettime(c.CLOCK_MONOTONIC, &last_ts);
     var last_ns: i128 = @as(i128, last_ts.tv_sec) * 1_000_000_000 + last_ts.tv_nsec;
+    var last_paint_ns: i128 = last_ns;
+
+    var stats: model.FrameStats = .{};
+    var gpu_timer = GpuTimer.init();
+    var metrics_wall_start_ns: i128 = last_ns;
+    var metrics_cpu_start_ns: i128 = cpuNs();
+    var damage_pending_ns: ?i128 = null;
+    var metrics_snapshot_requested = false;
+    const metrics_interval_ns: i128 = 5 * std.time.ns_per_s;
+    const metrics_interval_frames: u64 = 300;
 
     var pending_ev: ?*c.xcb_generic_event_t = null;
     while (true) {
@@ -1786,6 +1894,7 @@ fn eventLoop(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, stack: *model.S
                         if (stack.getMut(e.drawable)) |w| {
                             w.damaged = true;
                             need_paint = true;
+                            if (damage_pending_ns == null) damage_pending_ns = nowNs();
                         }
                     }
                 },
@@ -1802,9 +1911,35 @@ fn eventLoop(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, stack: *model.S
         const dt: f32 = @floatCast(@min(@as(f64, @floatFromInt(dt_ns)) / 1_000_000_000.0, 0.05));
 
         const animating = stepAnims(conn, stack, dt);
-        if (need_paint or animating) {
+        const will_paint = need_paint or animating;
+        if (!will_paint) {
+            // Idle wake with no damage/animation work to paint (exclude explicit metrics snapshot wake).
+            if (!metrics_snapshot_requested) stats.recordIdleNoPaintWake();
+        } else {
+            const paint_start_ns = nowNs();
+            if (damage_pending_ns) |damage_ns| {
+                stats.recordLatency(nsToMs(paint_start_ns - damage_ns));
+                damage_pending_ns = null;
+            }
             paintAll(conn, screen, stack, gl, root, atoms);
+            const paint_end_ns = nowNs();
+            stats.recordPaint(nsToMs(paint_start_ns - last_paint_ns), nsToMs(paint_end_ns - paint_start_ns), animating);
+            last_paint_ns = paint_start_ns;
             need_paint = false;
+        }
+
+        const metrics_now_ns = nowNs();
+        const metrics_wall_ns = metrics_now_ns - metrics_wall_start_ns;
+        const metrics_due = stats.frames_painted > 0 and (stats.frames_painted % metrics_interval_frames == 0 or metrics_wall_ns >= metrics_interval_ns);
+        if (metrics_snapshot_requested or metrics_due) {
+            const reason: []const u8 = if (metrics_snapshot_requested) "SIGUSR1 snapshot" else "periodic";
+            const cpu_delta_ns = cpuNs() - metrics_cpu_start_ns;
+            logCompMetrics(reason, &stats, metrics_wall_ns, cpu_delta_ns, &gpu_timer);
+            stats.reset();
+            gpu_timer.reset();
+            metrics_wall_start_ns = metrics_now_ns;
+            metrics_cpu_start_ns = cpuNs();
+            metrics_snapshot_requested = false;
         }
 
         _ = c.xcb_flush(conn);
@@ -1828,6 +1963,7 @@ fn eventLoop(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, stack: *model.S
                     reloadCompConfig(conn, stack, atoms, "SIGHUP");
                     need_paint = true;
                 }
+                if (sa.snapshot) metrics_snapshot_requested = true;
             }
         } else {
             // block until xcb event or signal
@@ -1847,6 +1983,7 @@ fn eventLoop(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, stack: *model.S
                                 reloadCompConfig(conn, stack, atoms, "SIGHUP");
                                 need_paint = true;
                             }
+                            if (sa.snapshot) metrics_snapshot_requested = true;
                         }
                     }
                 }

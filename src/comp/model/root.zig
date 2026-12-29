@@ -121,6 +121,54 @@ pub const Stack = struct {
     }
 };
 
+pub const FrameStats = struct {
+    frames_painted: u64 = 0,
+    anim_frames: u64 = 0,
+    idle_no_paint_wakes: u64 = 0,
+
+    frame_ms_total: f64 = 0,
+    frame_ms_min: f64 = 0,
+    frame_ms_max: f64 = 0,
+    paint_ms_total: f64 = 0,
+    paint_ms_min: f64 = 0,
+    paint_ms_max: f64 = 0,
+    latency_ms_total: f64 = 0,
+    latency_ms_min: f64 = 0,
+    latency_ms_max: f64 = 0,
+    latency_samples: u64 = 0,
+
+    pub fn reset(self: *FrameStats) void {
+        self.* = .{};
+    }
+
+    pub fn recordPaint(self: *FrameStats, frame_ms: f64, paint_ms: f64, animating: bool) void {
+        self.frames_painted += 1;
+        if (animating) self.anim_frames += 1;
+        recordSample(&self.frame_ms_total, &self.frame_ms_min, &self.frame_ms_max, self.frames_painted, frame_ms);
+        recordSample(&self.paint_ms_total, &self.paint_ms_min, &self.paint_ms_max, self.frames_painted, paint_ms);
+    }
+
+    pub fn recordLatency(self: *FrameStats, latency_ms: f64) void {
+        self.latency_samples += 1;
+        recordSample(&self.latency_ms_total, &self.latency_ms_min, &self.latency_ms_max, self.latency_samples, latency_ms);
+    }
+
+    pub fn recordIdleNoPaintWake(self: *FrameStats) void {
+        self.idle_no_paint_wakes += 1;
+    }
+
+    pub fn avg(total: f64, count: u64) f64 {
+        if (count == 0) return 0;
+        return total / @as(f64, @floatFromInt(count));
+    }
+};
+
+fn recordSample(total: *f64, min_v: *f64, max_v: *f64, count: u64, value: f64) void {
+    total.* += value;
+    if (count == 1 or value < min_v.*) min_v.* = value;
+    if (count == 1 or value > max_v.*) max_v.* = value;
+}
+
 test "Stack add/remove/move" {
     var s: Stack = .{};
     try std.testing.expect(s.add(.{ .id = 1 }));
@@ -137,4 +185,24 @@ test "Stack add/remove/move" {
     const r = s.remove(1).?;
     try std.testing.expectEqual(@as(u32, 1), r.id);
     try std.testing.expectEqual(@as(usize, 2), s.len);
+}
+
+test "FrameStats records paint/latency/idle" {
+    var st: FrameStats = .{};
+    st.recordPaint(16.0, 2.0, true);
+    st.recordPaint(8.0, 4.0, false);
+    st.recordLatency(5.0);
+    st.recordLatency(1.0);
+    st.recordIdleNoPaintWake();
+    try std.testing.expectEqual(@as(u64, 2), st.frames_painted);
+    try std.testing.expectEqual(@as(u64, 1), st.anim_frames);
+    try std.testing.expectEqual(@as(u64, 1), st.idle_no_paint_wakes);
+    try std.testing.expectEqual(@as(u64, 2), st.latency_samples);
+    try std.testing.expect(@abs(st.frame_ms_min - 8.0) < 0.001);
+    try std.testing.expect(@abs(st.frame_ms_max - 16.0) < 0.001);
+    try std.testing.expect(@abs(FrameStats.avg(st.paint_ms_total, st.frames_painted) - 3.0) < 0.001);
+    try std.testing.expect(@abs(FrameStats.avg(st.latency_ms_total, st.latency_samples) - 3.0) < 0.001);
+    st.reset();
+    try std.testing.expectEqual(@as(u64, 0), st.frames_painted);
+    try std.testing.expectEqual(@as(u64, 0), st.latency_samples);
 }
