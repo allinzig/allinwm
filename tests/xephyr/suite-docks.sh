@@ -103,4 +103,32 @@ done
 check_eq "removing all docks restores workarea" "$(wa4)" "0,0,1024,600"
 check_eq "client remains active after dock removal" "$(active_window)" "$CLIENT_W"
 
+# A normal-mapped window that becomes a dock later must be promoted in place.
+LATE_LOG="$BASE/LATE_DOCK.log"
+rm -f "$LATE_LOG"
+"$BASE/bin/xcb_late_dock_client" LATE_DOCK "$LATE_LOG" 0 560 1024 40 40 200 >/dev/null 2>&1 &
+LATE_PID=$!
+PIDS+=("$LATE_PID")
+wait_log_window "$LATE_LOG"
+LATE_W=$LAST_WIN
+sleep 0.8
+check_eq "late dock becomes sticky" "$(win_desktop "$LATE_W")" "4294967295"
+check_eq "late dock is unframed" "$(frame_of "$LATE_W")" ""
+check_eq "late dock is mapped" "$(map_of "$LATE_W")" "2"
+check_eq "late dock reserves workarea" "$(wa4)" "0,0,1024,560"
+check_eq "late dock does not steal focus" "$(active_window)" "$CLIENT_W"
+keys 2
+sleep 0.4
+check_eq "desktop switched with late dock present" "$(current_desktop)" "1"
+check_eq "late dock remains mapped after desktop switch" "$(map_of "$LATE_W")" "2"
+check_eq "late dock still sticky after desktop switch" "$(win_desktop "$LATE_W")" "4294967295"
+check_eq "normal client hidden on other desktop" "$(map_of "$CLIENT_F")" "0"
+keys 1
+sleep 0.4
+check_eq "desktop switched back with late dock present" "$(current_desktop)" "0"
+check_eq "late dock still mapped after switch back" "$(map_of "$LATE_W")" "2"
+check_eq "normal client restored after switch back" "$(map_of "$CLIENT_F")" "2"
+stop_dock "$LATE_PID"
+check_eq "removing late dock restores workarea" "$(wa4)" "0,0,1024,600"
+
 common_finish

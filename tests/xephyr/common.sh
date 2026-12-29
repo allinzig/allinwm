@@ -15,7 +15,7 @@ rm -rf "$BASE"
 mkdir -p "$BASE/config/allinwm" "$BASE/run" "$BASE/home" "$BASE/bin"
 chmod 700 "$BASE/run"
 
-for helper in xcb_click_client xcb_dialog_client xcb_dock_client xcb_argb_client xcb_activate xcb_wm_dummy xcb_input_focus xdumptree xcb_winattr; do
+for helper in xcb_click_client xcb_dialog_client xcb_dock_client xcb_late_dock_client xcb_argb_client xcb_activate xcb_wm_dummy xcb_input_focus xdumptree xcb_winattr; do
   cc -O2 -o "$BASE/bin/$helper" "$ROOT/tests/xephyr/helpers/$helper.c" -lxcb || {
     echo "failed to compile helper: $helper" >&2
     exit 1

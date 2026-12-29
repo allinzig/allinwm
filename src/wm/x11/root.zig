@@ -1558,6 +1558,89 @@ fn handlePropertyNotify(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, clie
         return;
     }
     if (e.atom == win_type) {
+        const kind = classifyWindow(conn, win);
+        if (kind == .dock or kind == .desktop) {
+            const old_desktop = clients.desktopOf(win);
+            if (old_desktop == null or old_desktop.? != 0xFFFFFFFF) {
+                clients.setDesktop(win, 0xFFFFFFFF);
+                setWindowDesktop(conn, win, 0xFFFFFFFF);
+            }
+            if (kind == .dock) clients.setStrut(win, readDockStrut(conn, win));
+            if (clients.frameOf(win)) |frame| {
+                if (frame != 0) {
+                    const r = getWindowRect(conn, frame);
+                    const st = clients.state(win) orelse model.StateFlags{};
+                    const y_off: i32 = if (st.fullscreen) 0 else @as(i32, TITLE_H);
+                    const y_i32: i32 = @as(i32, r.y) + y_off;
+                    const y_i16: i16 = @intCast(std.math.clamp(y_i32, std.math.minInt(i16), std.math.maxInt(i16)));
+                    if (clients.indexOf(win)) |idx| {
+                        const bc = clients.btn_close[idx];
+                        const bm = clients.btn_min[idx];
+                        const bx = clients.btn_max[idx];
+                        if (bc != 0) _ = c.xcb_destroy_window(conn, bc);
+                        if (bm != 0) _ = c.xcb_destroy_window(conn, bm);
+                        if (bx != 0) _ = c.xcb_destroy_window(conn, bx);
+                    }
+                    _ = c.xcb_reparent_window(conn, win, screen.root, r.x, y_i16);
+                    _ = c.xcb_destroy_window(conn, frame);
+                    clients.setFrame(win, 0);
+                    clients.setButtons(win, 0, 0, 0);
+                    const bw0 = [_]u32{0};
+                    _ = c.xcb_configure_window(conn, win, c.XCB_CONFIG_WINDOW_BORDER_WIDTH, &bw0);
+                    if (internAtom(conn, shared.atoms.net_frame_extents)) |atom| {
+                        _ = c.xcb_delete_property(conn, win, atom);
+                    }
+                }
+            }
+            const st = clients.state(win) orelse model.StateFlags{};
+            if (!st.hidden) {
+                _ = c.xcb_map_window(conn, win);
+            }
+            const stack = [_]u32{if (kind == .desktop) c.XCB_STACK_MODE_BELOW else c.XCB_STACK_MODE_ABOVE};
+            _ = c.xcb_configure_window(conn, win, c.XCB_CONFIG_WINDOW_STACK_MODE, &stack);
+            if (focused.* == win) {
+                focused.* = 0;
+                var next: c.xcb_window_t = 0;
+                var i: usize = clients.len;
+                while (i > 0) {
+                    i -= 1;
+                    if (clients.items[i] == win) continue;
+                    const d = clients.desktops[i];
+                    if (d == current_desktop and !clients.states[i].hidden) {
+                        next = clients.items[i];
+                        break;
+                    }
+                }
+                if (next == 0) {
+                    i = clients.len;
+                    while (i > 0) {
+                        i -= 1;
+                        if (clients.items[i] == win) continue;
+                        const d = clients.desktops[i];
+                        if (d == 0xFFFFFFFF and !clients.states[i].hidden) {
+                            next = clients.items[i];
+                            break;
+                        }
+                    }
+                }
+                if (next != 0) {
+                    next = focusWindow(conn, clients, current_desktop, 0, next);
+                    if (next != 0) {
+                        clients.mruBump(next);
+                    }
+                } else {
+                    _ = focusWindow(conn, clients, current_desktop, 0, 0);
+                }
+                focused.* = next;
+                publishActiveWindow(conn, screen.root, next);
+                publishClientList(conn, screen.root, clients);
+                _ = c.xcb_configure_window(conn, win, c.XCB_CONFIG_WINDOW_STACK_MODE, &stack);
+            }
+            updateWorkArea(conn, screen, clients, desktop_count);
+            applyWorkAreaToClients(conn, screen, clients, monitors, current_desktop);
+            _ = c.xcb_flush(conn);
+            return;
+        }
         updateWorkArea(conn, screen, clients, desktop_count);
         const cs = clients.state(win) orelse return;
         if (!cs.hidden and isTiledState(cs)) applyTiledGeometry(conn, screen, clients, monitors, win, cs);
@@ -1575,6 +1658,16 @@ fn handlePropertyNotify(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, clie
     const net_wm_state = internAtom(conn, shared.atoms.net_wm_state) orelse c.XCB_ATOM_NONE;
     if (e.atom == net_wm_state) {
         const desired = parseNetWmState(conn, win);
+        if (desired.sticky) {
+            clients.setDesktop(win, 0xFFFFFFFF);
+            setWindowDesktop(conn, win, 0xFFFFFFFF);
+        } else if ((clients.desktopOf(win) orelse 0) == 0xFFFFFFFF) {
+            const kind = classifyWindow(conn, win);
+            if (kind != .dock and kind != .desktop) {
+                clients.setDesktop(win, current_desktop);
+                setWindowDesktop(conn, win, current_desktop);
+            }
+        }
         applyWmState(conn, screen, clients, monitors, win, desired, false, focused.*);
         ensureVisibleFocus(conn, screen, clients, current_desktop, focused);
         _ = c.xcb_flush(conn);

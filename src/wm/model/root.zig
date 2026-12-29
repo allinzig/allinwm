@@ -189,6 +189,11 @@ pub const ClientList = struct {
         return self.frames[i];
     }
 
+    pub fn setFrame(self: *ClientList, win: u32, frame: u32) void {
+        const i = self.indexOf(win) orelse return;
+        self.frames[i] = frame;
+    }
+
     pub fn findByFrame(self: *const ClientList, frame: u32) ?u32 {
         for (self.frames[0..self.len], 0..) |f, i| {
             if (f == frame and f != 0) return self.items[i];
@@ -306,6 +311,17 @@ pub const ClientList = struct {
         var i: usize = self.len;
         while (i > 0) {
             i -= 1;
+            const d = self.desktops[i];
+            if ((d == desktop or d == 0xFFFFFFFF) and !self.states[i].hidden) return self.items[i];
+        }
+        return null;
+    }
+
+    pub fn mruTopOnDesktopExcept(self: *const ClientList, desktop: u32, except: u32) ?u32 {
+        var i: usize = self.len;
+        while (i > 0) {
+            i -= 1;
+            if (self.items[i] == except) continue;
             const d = self.desktops[i];
             if ((d == desktop or d == 0xFFFFFFFF) and !self.states[i].hidden) return self.items[i];
         }
