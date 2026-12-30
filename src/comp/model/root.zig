@@ -248,6 +248,36 @@ test "Stack add/remove/move" {
     try std.testing.expectEqual(@as(usize, 2), s.len);
 }
 
+test "Stack moveToBottom and moveAbove edge cases" {
+    var s: Stack = .{};
+    try std.testing.expect(s.add(.{ .id = 10 }));
+    try std.testing.expect(s.add(.{ .id = 20 }));
+    try std.testing.expect(s.add(.{ .id = 30 }));
+
+    s.moveToBottom(30);
+    try std.testing.expectEqual(@as(u32, 30), s.items[0].id);
+    try std.testing.expectEqual(@as(u32, 10), s.items[1].id);
+    try std.testing.expectEqual(@as(u32, 20), s.items[2].id);
+
+    // above == 0 means bottom (XCB sibling None).
+    s.moveAbove(20, 0);
+    try std.testing.expectEqual(@as(u32, 20), s.items[0].id);
+    try std.testing.expectEqual(@as(u32, 30), s.items[1].id);
+    try std.testing.expectEqual(@as(u32, 10), s.items[2].id);
+
+    // missing sibling: no-op, preserve order.
+    s.moveAbove(30, 999);
+    try std.testing.expectEqual(@as(u32, 20), s.items[0].id);
+    try std.testing.expectEqual(@as(u32, 30), s.items[1].id);
+    try std.testing.expectEqual(@as(u32, 10), s.items[2].id);
+
+    // self sibling: no-op.
+    s.moveAbove(30, 30);
+    try std.testing.expectEqual(@as(u32, 20), s.items[0].id);
+    try std.testing.expectEqual(@as(u32, 30), s.items[1].id);
+    try std.testing.expectEqual(@as(u32, 10), s.items[2].id);
+}
+
 test "FrameStats records paint/latency/idle" {
     var st: FrameStats = .{};
     st.recordPaint(16.0, 2.0, true);
