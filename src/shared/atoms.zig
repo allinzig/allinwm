@@ -42,6 +42,7 @@ pub const gtk_frame_extents = "_GTK_FRAME_EXTENTS";
 pub const allinwm_corner_radius = "_ALLINWM_CORNER_RADIUS";
 pub const allinwm_blur = "_ALLINWM_BLUR";
 pub const allinwm_anim_target = "_ALLINWM_ANIM_TARGET";
+pub const allinwm_frame_client = "_ALLINWM_FRAME_CLIENT";
 pub const net_wm_strut = "_NET_WM_STRUT";
 pub const net_wm_strut_partial = "_NET_WM_STRUT_PARTIAL";
 pub const net_workarea = "_NET_WORKAREA";

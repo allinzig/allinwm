@@ -1331,8 +1331,13 @@ fn addWindow(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, stack: *model.S
         const nn: usize = if (raw_n > 0) @intCast(raw_n) else 0;
         for (0..nn) |j| {
             const child = ch[j];
-            const mask2: u32 = c.XCB_EVENT_MASK_PROPERTY_CHANGE;
+            const mask2: u32 = c.XCB_EVENT_MASK_PROPERTY_CHANGE | c.XCB_EVENT_MASK_STRUCTURE_NOTIFY;
             _ = c.xcb_change_window_attributes(conn, child, c.XCB_CW_EVENT_MASK, &mask2);
+            // Best-effort: subscribe damage on reparented client child so updates repaint the frame.
+            const child_dmg = c.xcb_generate_id(conn);
+            const ck = c.xcb_damage_create_checked(conn, child_dmg, child, c.XCB_DAMAGE_REPORT_LEVEL_NON_EMPTY);
+            const err = c.xcb_request_check(conn, ck);
+            if (err != null) c.free(err);
         }
     }
 }

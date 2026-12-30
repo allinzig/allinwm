@@ -2104,11 +2104,13 @@ fn manageWindow(conn: *c.xcb_connection_t, clients: *model.ClientList, win: c.xc
     const sticky = kind == .dock or kind == .desktop;
     const framed = (kind == .normal or kind == .dialog) and !isCsdWindow(conn, win);
 
+    // Capture geometry before mutating border/position (critical for --replace adoption).
+    const initial_geom = if (framed or kind == .dialog) getWindowRect(conn, win) else model.Rect{};
+
     const border: [1]u32 = .{g_config.border_width};
     _ = c.xcb_configure_window(conn, win, c.XCB_CONFIG_WINDOW_BORDER_WIDTH, &border);
     const bpix = [_]u32{g_config.normal_color};
     _ = c.xcb_change_window_attributes(conn, win, c.XCB_CW_BORDER_PIXEL, &bpix);
-    const initial_geom = if (framed or kind == .dialog) getWindowRect(conn, win) else model.Rect{};
     var dialog_pos: ?logic.WindowPos = null;
     if (kind == .dialog and !adopted) {
         dialog_pos = dialogPlacement(conn, screen, clients, monitors, win, initial_geom, framed, focused);
@@ -2176,6 +2178,10 @@ fn manageWindow(conn: *c.xcb_connection_t, clients: *model.ClientList, win: c.xc
         const frame_mask: u32 = c.XCB_CW_BACK_PIXEL | c.XCB_CW_BORDER_PIXEL | c.XCB_CW_EVENT_MASK;
         const frame_vals = [_]u32{ g_config.normal_color, g_config.normal_color, c.XCB_EVENT_MASK_SUBSTRUCTURE_REDIRECT | c.XCB_EVENT_MASK_SUBSTRUCTURE_NOTIFY | c.XCB_EVENT_MASK_BUTTON_PRESS | c.XCB_EVENT_MASK_EXPOSURE | c.XCB_EVENT_MASK_ENTER_WINDOW | c.XCB_EVENT_MASK_PROPERTY_CHANGE };
         _ = c.xcb_create_window(conn, c.XCB_COPY_FROM_PARENT, frame, screen.root, x, y, w, frameHeight(h), @intCast(g_config.border_width), c.XCB_WINDOW_CLASS_INPUT_OUTPUT, screen.root_visual, frame_mask, &frame_vals);
+        if (internAtom(conn, shared.atoms.allinwm_frame_client)) |frame_atom| {
+            const client_id = win;
+            _ = c.xcb_change_property(conn, c.XCB_PROP_MODE_REPLACE, frame, frame_atom, c.XCB_ATOM_WINDOW, 32, 1, &client_id);
+        }
 
         btn_close = createButton(conn, frame, screen, 0xcc4444, buttonX(w, BTN_W), 0);
         btn_max = createButton(conn, frame, screen, 0x44aa44, buttonX(w, BTN_W * 2), 0);
@@ -2286,6 +2292,18 @@ fn setWindowDesktop(conn: *c.xcb_connection_t, win: c.xcb_window_t, desktop: u32
     _ = c.xcb_change_property(conn, c.XCB_PROP_MODE_REPLACE, win, net_wm_desktop, c.XCB_ATOM_CARDINAL, 32, 1, &desktop);
 }
 
+fn frameClient(conn: *c.xcb_connection_t, frame: c.xcb_window_t) ?c.xcb_window_t {
+    const atom = internAtom(conn, shared.atoms.allinwm_frame_client) orelse return null;
+    const cookie = c.xcb_get_property(conn, 0, frame, atom, c.XCB_ATOM_WINDOW, 0, 1);
+    const reply = c.xcb_get_property_reply(conn, cookie, null) orelse return null;
+    defer std.c.free(reply);
+    const len = c.xcb_get_property_value_length(reply);
+    if (len < @sizeOf(c.xcb_window_t)) return null;
+    const ptr: *align(1) const c.xcb_window_t = @ptrCast(c.xcb_get_property_value(reply));
+    const w = ptr.*;
+    return if (w == 0) null else w;
+}
+
 fn hasChildWithWmState(conn: *c.xcb_connection_t, win: c.xcb_window_t) bool {
     const wm_state = internAtom(conn, shared.atoms.wm_state) orelse return false;
     const cookie = c.xcb_query_tree(conn, win);
@@ -2314,14 +2332,57 @@ fn adoptExistingWindows(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, clie
     const net_wm_desktop = internAtom(conn, shared.atoms.net_wm_desktop);
     var last_focused: c.xcb_window_t = 0;
     for (0..n) |i| {
-        const win = children[i];
+        var win = children[i];
         if (clients.contains(win)) continue;
         const attrs_cookie = c.xcb_get_window_attributes(conn, win);
         const attrs = c.xcb_get_window_attributes_reply(conn, attrs_cookie, null) orelse continue;
         defer std.c.free(attrs);
         if (attrs.*.override_redirect != 0) continue;
-        // Skip frame windows from a previous WM: they contain a client child with WM_STATE.
+
+        // Recover our own stale frame from a previous WM instance by explicit marker.
+        if (frameClient(conn, win)) |client_id| {
+            if (clients.contains(client_id)) continue;
+            // Save geometry before tearing down stale frame (client coords are frame-relative).
+            const cg = getWindowRect(conn, client_id);
+            const fg = getWindowRect(conn, win);
+            const restore_x: i16 = fg.x;
+            const restore_y: i16 = fg.y +| @as(i16, @intCast(@min(@as(u32, TITLE_H), @as(u32, std.math.maxInt(i16)))));
+            const restore_w: u16 = if (cg.w > 0) cg.w else if (fg.w > 0) fg.w else 800;
+            const restore_h: u16 = if (cg.h > 0) cg.h else if (fg.h > TITLE_H) fg.h - TITLE_H else 600;
+            _ = c.xcb_unmap_window(conn, win);
+            _ = c.xcb_reparent_window(conn, client_id, screen.root, restore_x, restore_y);
+            _ = c.xcb_change_save_set(conn, c.XCB_SET_MODE_DELETE, client_id);
+            _ = c.xcb_destroy_window(conn, win);
+            const vals = [_]u32{ @bitCast(@as(i32, restore_x)), @bitCast(@as(i32, restore_y)), @as(u32, restore_w), @as(u32, restore_h) };
+            _ = c.xcb_configure_window(conn, client_id, c.XCB_CONFIG_WINDOW_X | c.XCB_CONFIG_WINDOW_Y | c.XCB_CONFIG_WINDOW_WIDTH | c.XCB_CONFIG_WINDOW_HEIGHT, &vals);
+            win = client_id;
+            // Refresh attributes for the recovered client window.
+            const c_attrs_cookie = c.xcb_get_window_attributes(conn, win);
+            const c_attrs = c.xcb_get_window_attributes_reply(conn, c_attrs_cookie, null);
+            if (c_attrs == null) continue;
+            defer std.c.free(c_attrs);
+            if (c_attrs.*.override_redirect != 0) continue;
+            const old_desktop: ?u32 = if (net_wm_desktop) |atom| getCardinalProperty(conn, win, atom) else null;
+            const preserved: ?u32 = if (old_desktop) |d| (if (d == 0xFFFFFFFF or d < desktop_count) d else null) else null;
+            const viewable = c_attrs.*.map_state == c.XCB_MAP_STATE_VIEWABLE;
+            const initial_state = parseNetWmState(conn, win);
+            if (!viewable) {
+                if (c_attrs.*.map_state != c.XCB_MAP_STATE_UNMAPPED) continue;
+                const hints = getWmHints(conn, win);
+                if (preserved == null and !initial_state.hidden and !hints.iconic) continue;
+            }
+            const new_focused = manageWindow(conn, clients, win, screen, monitors, last_focused, current_desktop, preserved, initial_state, true);
+            if (clients.contains(win)) {
+                const focus_for_state = if (new_focused != 0) new_focused else last_focused;
+                applyWmState(conn, screen, clients, monitors, win, initial_state, true, focus_for_state);
+            }
+            if (new_focused != 0) last_focused = new_focused;
+            continue;
+        }
+
+        // Legacy fallback for older allinwm frames without explicit marker.
         if (hasChildWithWmState(conn, win)) continue;
+
         const old_desktop: ?u32 = if (net_wm_desktop) |atom| getCardinalProperty(conn, win, atom) else null;
         const preserved: ?u32 = if (old_desktop) |d| (if (d == 0xFFFFFFFF or d < desktop_count) d else null) else null;
         const viewable = attrs.*.map_state == c.XCB_MAP_STATE_VIEWABLE;
@@ -3172,10 +3233,19 @@ fn reloadConfig(
 ) void {
     const old_cfg = g_config;
     const old_count = desktop_count.*;
+    const old_error_count = g_config_error_count;
 
     g_config = .{};
     loadConfig();
     const new_count: u32 = @max(@as(u32, 1), @min(g_config.desktops, 9));
+    if (g_config_error_count > old_error_count) {
+        // Keep previous working config/bindings on load failure.
+        g_config = old_cfg;
+        publishConfigStatus(conn, screen.root, configStatus());
+        _ = c.xcb_flush(conn);
+        std.log.warn("config reload failed; keeping previous keybindings/config", .{});
+        return;
+    }
 
     // Apply keybindings transactionally: grab new set first, then ungrab stale old bindings.
     if (c.xcb_key_symbols_alloc(conn)) |syms| {
