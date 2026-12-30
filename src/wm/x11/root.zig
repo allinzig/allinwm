@@ -1990,7 +1990,15 @@ fn publishWindowState(conn: *c.xcb_connection_t, win: c.xcb_window_t, st: model.
 }
 
 fn switchDesktop(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, clients: *model.ClientList, prev: c.xcb_window_t, target: u32) c.xcb_window_t {
-    const next_focus: c.xcb_window_t = clients.mruTopOnDesktop(target) orelse 0;
+    const next_focus: c.xcb_window_t = blk: {
+        const base = clients.mruTopOnDesktop(target) orelse break :blk 0;
+        var cur = base;
+        var guard: usize = 0;
+        while (guard < clients.len) : (guard += 1) {
+            cur = modalBlocker(clients, target, cur) orelse break;
+        }
+        break :blk cur;
+    };
     for (clients.items[0..clients.len], 0..) |win, i| {
         const d = clients.desktops[i];
         if (d == 0xFFFFFFFF) continue; // sticky
