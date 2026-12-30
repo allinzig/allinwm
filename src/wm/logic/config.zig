@@ -144,3 +144,109 @@ test "bindingConflicts compares relevant mods and key case-insensitively" {
     try std.testing.expect(!bindingConflicts(mod_mod4, "Return", mod_mod4 | mod_shift, "Return", mask));
     try std.testing.expect(!bindingConflicts(mod_mod4, "Return", mod_mod4, "t", mask));
 }
+
+pub const max_rule_match_len: usize = 64;
+
+pub const Rule = struct {
+    class: [max_rule_match_len]u8 = [_]u8{0} ** max_rule_match_len,
+    class_len: usize = 0,
+    instance: [max_rule_match_len]u8 = [_]u8{0} ** max_rule_match_len,
+    instance_len: usize = 0,
+    name: [max_rule_match_len]u8 = [_]u8{0} ** max_rule_match_len,
+    name_len: usize = 0,
+    window_type: [max_rule_match_len]u8 = [_]u8{0} ** max_rule_match_len,
+    window_type_len: usize = 0,
+    desktop: ?u32 = null,
+    floating: ?bool = null,
+    fullscreen: ?bool = null,
+    borderless: ?bool = null,
+    opacity: ?u8 = null,
+    skip_focus: ?bool = null,
+
+    pub fn classSlice(self: *const Rule) []const u8 { return self.class[0..self.class_len]; }
+    pub fn instanceSlice(self: *const Rule) []const u8 { return self.instance[0..self.instance_len]; }
+    pub fn nameSlice(self: *const Rule) []const u8 { return self.name[0..self.name_len]; }
+    pub fn typeSlice(self: *const Rule) []const u8 { return self.window_type[0..self.window_type_len]; }
+    pub fn hasMatch(self: *const Rule) bool {
+        return self.class_len > 0 or self.instance_len > 0 or self.name_len > 0 or self.window_type_len > 0;
+    }
+};
+
+pub const RuleParseError = error{ MissingMatch, InvalidToken, ValueTooLong, InvalidValue };
+
+fn copyRuleValue(dst: []u8, value: []const u8) RuleParseError!usize {
+    if (value.len == 0 or value.len > dst.len) return error.ValueTooLong;
+    @memcpy(dst[0..value.len], value);
+    return value.len;
+}
+
+pub fn parseRuleLine(line: []const u8) RuleParseError!Rule {
+    var rule: Rule = .{};
+    var it = std.mem.tokenizeScalar(u8, line, ' ');
+    var saw_any = false;
+    while (it.next()) |tok| {
+        saw_any = true;
+        const eq = std.mem.indexOfScalar(u8, tok, '=') orelse return error.InvalidToken;
+        const key = tok[0..eq];
+        const val = tok[eq + 1 ..];
+        if (val.len == 0) return error.InvalidValue;
+        if (std.mem.eql(u8, key, "class")) {
+            rule.class_len = try copyRuleValue(&rule.class, val);
+        } else if (std.mem.eql(u8, key, "instance")) {
+            rule.instance_len = try copyRuleValue(&rule.instance, val);
+        } else if (std.mem.eql(u8, key, "name")) {
+            rule.name_len = try copyRuleValue(&rule.name, val);
+        } else if (std.mem.eql(u8, key, "type")) {
+            rule.window_type_len = try copyRuleValue(&rule.window_type, val);
+        } else if (std.mem.eql(u8, key, "desktop")) {
+            const n = std.fmt.parseInt(u32, val, 10) catch return error.InvalidValue;
+            if (n < min_desktops or n > max_desktops) return error.InvalidValue;
+            rule.desktop = n;
+        } else if (std.mem.eql(u8, key, "floating")) {
+            rule.floating = parseBoolStrict(val) orelse return error.InvalidValue;
+        } else if (std.mem.eql(u8, key, "fullscreen")) {
+            rule.fullscreen = parseBoolStrict(val) orelse return error.InvalidValue;
+        } else if (std.mem.eql(u8, key, "borderless")) {
+            rule.borderless = parseBoolStrict(val) orelse return error.InvalidValue;
+        } else if (std.mem.eql(u8, key, "skip_focus")) {
+            rule.skip_focus = parseBoolStrict(val) orelse return error.InvalidValue;
+        } else if (std.mem.eql(u8, key, "opacity")) {
+            const n = std.fmt.parseInt(u8, val, 10) catch return error.InvalidValue;
+            rule.opacity = n;
+        } else {
+            return error.InvalidToken;
+        }
+    }
+    if (!saw_any or !rule.hasMatch()) return error.MissingMatch;
+    return rule;
+}
+
+pub fn ruleMatches(rule: *const Rule, class: []const u8, instance: []const u8, name: []const u8, window_type: []const u8) bool {
+    if (!rule.hasMatch()) return false;
+    if (rule.class_len > 0 and !std.mem.eql(u8, rule.classSlice(), class)) return false;
+    if (rule.instance_len > 0 and !std.mem.eql(u8, rule.instanceSlice(), instance)) return false;
+    if (rule.name_len > 0 and !std.mem.eql(u8, rule.nameSlice(), name)) return false;
+    if (rule.window_type_len > 0 and !std.mem.eql(u8, rule.typeSlice(), window_type)) return false;
+    return true;
+}
+
+test "parseRuleLine parses match and actions" {
+    const r = try parseRuleLine("class=Firefox desktop=2 floating=1 skip_focus=0");
+    try std.testing.expectEqualStrings("Firefox", r.classSlice());
+    try std.testing.expectEqual(@as(?u32, 2), r.desktop);
+    try std.testing.expectEqual(@as(?bool, true), r.floating);
+    try std.testing.expectEqual(@as(?bool, false), r.skip_focus);
+}
+
+test "parseRuleLine rejects missing match or bad values" {
+    try std.testing.expectError(error.MissingMatch, parseRuleLine("desktop=2"));
+    try std.testing.expectError(error.InvalidValue, parseRuleLine("class=X desktop=99"));
+    try std.testing.expectError(error.InvalidToken, parseRuleLine("class=X nope=1"));
+}
+
+test "ruleMatches requires all specified fields" {
+    const r = try parseRuleLine("class=Firefox type=dialog desktop=3");
+    try std.testing.expect(ruleMatches(&r, "Firefox", "Navigator", "", "dialog"));
+    try std.testing.expect(!ruleMatches(&r, "Firefox", "Navigator", "", "normal"));
+    try std.testing.expect(!ruleMatches(&r, "Chromium", "Navigator", "", "dialog"));
+}
