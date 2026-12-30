@@ -575,7 +575,22 @@ fn handleSwitcherKey(
             // Make sure selected is valid in filtered set.
             clampSelection(entries, entry_count.*, filter[0..filter_len.*], selected);
             if (selected.* < entry_count.* and entryMatchesFilter(&entries[selected.*], filter[0..filter_len.*])) {
-                sendActivateWindow(conn, root, atoms, entries[selected.*].window);
+                const target = entries[selected.*].window;
+                const attr_cookie = c.xcb_get_window_attributes(conn, target);
+                const attr = c.xcb_get_window_attributes_reply(conn, attr_cookie, null);
+                if (attr == null) {
+                    entry_count.* = refreshEntries(conn, root, atoms, entries);
+                    clampSelection(entries, entry_count.*, filter[0..filter_len.*], selected);
+                    return false;
+                }
+                const viewable = attr.*.map_state == c.XCB_MAP_STATE_VIEWABLE;
+                std.c.free(attr);
+                if (!viewable) {
+                    entry_count.* = refreshEntries(conn, root, atoms, entries);
+                    clampSelection(entries, entry_count.*, filter[0..filter_len.*], selected);
+                    return false;
+                }
+                sendActivateWindow(conn, root, atoms, target);
                 return true;
             }
             return false;
