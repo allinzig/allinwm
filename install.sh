@@ -78,16 +78,26 @@ case "$(uname -m)" in
 esac
 
 if [ -z "$VERSION" ]; then
+    # Prefer the API, but fall back to the web redirect: unauthenticated
+    # api.github.com requests are limited to 60/hour per IP and can return 403.
     release_json="$(curl -fsSL -H 'Accept: application/vnd.github+json' \
-        "https://api.github.com/repos/$REPO/releases/latest")" || {
-        echo "error: failed to query the latest AllinWM release" >&2
-        exit 1
-    }
-    VERSION="$(printf '%s\n' "$release_json" \
-        | sed -n 's/^[[:space:]]*"tag_name":[[:space:]]*"\([^"]*\)".*/\1/p' \
-        | head -n 1)"
+        "https://api.github.com/repos/$REPO/releases/latest" 2>/dev/null)" || release_json=""
+    if [ -n "$release_json" ]; then
+        VERSION="$(printf '%s\n' "$release_json" \
+            | sed -n 's/^[[:space:]]*"tag_name":[[:space:]]*"\([^"]*\)".*/\1/p' \
+            | head -n 1)"
+    fi
     if [ -z "$VERSION" ]; then
-        echo "error: could not determine the latest AllinWM release tag" >&2
+        latest_url="$(curl -fsS -o /dev/null -w '%{redirect_url}' \
+            "https://github.com/$REPO/releases/latest" 2>/dev/null)" || latest_url=""
+        case "$latest_url" in
+            */releases/tag/*)
+                VERSION="${latest_url##*/}"
+                ;;
+        esac
+    fi
+    if [ -z "$VERSION" ]; then
+        echo "error: failed to query the latest AllinWM release" >&2
         exit 1
     fi
 fi
