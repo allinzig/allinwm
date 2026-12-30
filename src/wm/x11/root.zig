@@ -1068,7 +1068,9 @@ fn eventLoop(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, screen_num: c_i
             c.XCB_MOTION_NOTIFY => {
                 const e: *c.xcb_motion_notify_event_t = @ptrCast(@alignCast(ev));
                 if (drag_frame != 0) {
-                    if (!clients.contains(drag_win) or (clients.frameOf(drag_win) orelse 0) != drag_frame) {
+                    const cur_frame = clients.frameOf(drag_win) orelse 0;
+                    const cur_target = if (cur_frame != 0) cur_frame else drag_win;
+                    if (!clients.contains(drag_win) or cur_target != drag_frame) {
                         _ = c.xcb_ungrab_pointer(conn, c.XCB_CURRENT_TIME);
                         drag_frame = 0;
                         drag_win = 0;
