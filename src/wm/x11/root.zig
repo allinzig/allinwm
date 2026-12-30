@@ -2332,6 +2332,24 @@ fn switchDesktop(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, clients: *m
     } else {
         _ = focusWindow(conn, clients, target, prev, 0);
     }
+    // Fallback: ensure some visible window on target desktop is activated.
+    if (focus_target == 0) {
+        var i: usize = clients.len;
+        while (i > 0) {
+            i -= 1;
+            const w = clients.items[i];
+            const st = clients.states[i];
+            const d = clients.desktops[i];
+            if (st.hidden or st.skip_focus) continue;
+            if (d != target and d != 0xFFFFFFFF) continue;
+            focus_target = focusWindow(conn, clients, target, prev, w);
+            if (focus_target != 0) {
+                clients.mruBump(focus_target);
+                raiseWindow(conn, clients, focus_target);
+                break;
+            }
+        }
+    }
     publishActiveWindow(conn, screen.root, focus_target);
     publishClientList(conn, screen.root, clients);
     _ = c.xcb_flush(conn);
