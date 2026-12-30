@@ -1365,12 +1365,27 @@ fn handleClientMessage(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, clien
         const win = e.window;
         if (!clients.contains(win)) return current_desktop;
         const direction = e.data.data32[2];
-        if (direction == 8) { // _NET_WM_MOVERESIZE_MOVE
+        if (direction == 11) { // _NET_WM_MOVERESIZE_CANCEL
+            if (drag_frame.* != 0) {
+                _ = c.xcb_ungrab_pointer(conn, c.XCB_CURRENT_TIME);
+                drag_frame.* = 0;
+                drag_win.* = 0;
+                drag_mode.* = .none;
+            }
+            return current_desktop;
+        }
+        const mode: ?DragMode = if (direction == 8 or direction == 10)
+            .move
+        else if (direction <= 7 or direction == 9)
+            .resize
+        else
+            null;
+        if (mode) |m| {
             const ptr_cookie = c.xcb_query_pointer(conn, screen.root);
             const ptr = c.xcb_query_pointer_reply(conn, ptr_cookie, null);
             if (ptr == null) return current_desktop;
             defer std.c.free(ptr);
-            _ = startFrameDrag(conn, screen, clients, win, ptr.*.root_x, ptr.*.root_y, .move, drag_win, drag_frame, drag_mode, drag_start_rx, drag_start_ry, drag_start_x, drag_start_y, drag_start_w, drag_start_h);
+            _ = startFrameDrag(conn, screen, clients, win, ptr.*.root_x, ptr.*.root_y, m, drag_win, drag_frame, drag_mode, drag_start_rx, drag_start_ry, drag_start_x, drag_start_y, drag_start_w, drag_start_h);
         }
         return current_desktop;
     }
@@ -2590,7 +2605,8 @@ fn killStaleCloseRequests(conn: *c.xcb_connection_t, clients: *model.ClientList)
             std.log.warn("window 0x{x} did not close within 5s; killing client", .{win});
             _ = c.xcb_kill_client(conn, win);
             var ns = st;
-            ns.close_requested_sec = now; // avoid repeated kill spam
+            ns.close_requested = false;
+            ns.close_requested_sec = 0;
             clients.setState(win, ns);
         }
     }
@@ -3517,7 +3533,39 @@ fn handleKeyAction(
             return false;
         },
         .move_left, .move_right, .move_up, .move_down, .resize_left, .resize_right, .resize_up, .resize_down => {
-            // Slice B: keyboard move/resize. Binding is configurable now; action is a no-op until Slice B.
+            if (!isActionTarget(clients, focused.*, current_desktop.*)) return false;
+            const win = focused.*;
+            const st = clients.state(win) orelse return false;
+            if (st.fullscreen or st.maximized_h or st.maximized_v) return false;
+            const wa = workAreaForWindow(conn, screen, clients, monitors, win);
+            var r = windowRect(conn, clients, win);
+            const step: i32 = 32;
+            switch (action.kind) {
+                .move_left => r.x = @intCast(std.math.clamp(@as(i32, r.x) - step, std.math.minInt(i16), std.math.maxInt(i16))),
+                .move_right => r.x = @intCast(std.math.clamp(@as(i32, r.x) + step, std.math.minInt(i16), std.math.maxInt(i16))),
+                .move_up => r.y = @intCast(std.math.clamp(@as(i32, r.y) - step, std.math.minInt(i16), std.math.maxInt(i16))),
+                .move_down => r.y = @intCast(std.math.clamp(@as(i32, r.y) + step, std.math.minInt(i16), std.math.maxInt(i16))),
+                .resize_left => {
+                    const nw = @max(@as(i32, 96), @as(i32, r.w) - step);
+                    r.w = @intCast(@min(nw, @as(i32, std.math.maxInt(u16))));
+                },
+                .resize_right => {
+                    const nw = @min(@as(i32, std.math.maxInt(u16)), @as(i32, r.w) + step);
+                    r.w = @intCast(@max(@as(i32, 96), nw));
+                },
+                .resize_up => {
+                    const nh = @max(@as(i32, 96), @as(i32, r.h) - step);
+                    r.h = @intCast(@min(nh, @as(i32, std.math.maxInt(u16))));
+                },
+                .resize_down => {
+                    const nh = @min(@as(i32, std.math.maxInt(u16)), @as(i32, r.h) + step);
+                    r.h = @intCast(@max(@as(i32, 96), nh));
+                },
+                else => {},
+            }
+            r = logic.rescuesRect(wa, r);
+            applyRectToClient(conn, clients, win, r, false);
+            _ = c.xcb_flush(conn);
             return false;
         },
         .switch_ws => {
