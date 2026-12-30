@@ -295,6 +295,11 @@ fn becomeCompositor(conn: *c.xcb_connection_t, root: c.xcb_window_t, wm_cm_s: c.
     _ = c.xcb_create_window(conn, c.XCB_COPY_FROM_PARENT, owner_win, root, -100, -100, 1, 1, 0, c.XCB_WINDOW_CLASS_INPUT_OUTPUT, c.XCB_COPY_FROM_PARENT, mask, &vals);
 
     if (existing != 0 and replace) {
+        // Ask to be notified when the previous owner window is gone (best-effort).
+        const watch_mask = [_]u32{c.XCB_EVENT_MASK_STRUCTURE_NOTIFY};
+        _ = c.xcb_change_window_attributes(conn, existing, c.XCB_CW_EVENT_MASK, &watch_mask);
+        _ = c.xcb_flush(conn);
+
         _ = c.xcb_set_selection_owner(conn, owner_win, wm_cm_s, c.XCB_CURRENT_TIME);
         _ = c.xcb_flush(conn);
         var i: usize = 0;
@@ -306,7 +311,13 @@ fn becomeCompositor(conn: *c.xcb_connection_t, root: c.xcb_window_t, wm_cm_s: c.
                 owner = r2.*.owner;
                 c.free(r2);
             }
-            if (owner == owner_win) break;
+            if (owner == owner_win) {
+                // Old owner may still be exiting; give it a brief chance to release resources.
+                const c3 = c.xcb_get_selection_owner(conn, wm_cm_s);
+                const r3 = c.xcb_get_selection_owner_reply(conn, c3, null);
+                if (r3 != null) c.free(r3);
+                break;
+            }
             _ = c.usleep(100 * 1000);
             _ = c.xcb_set_selection_owner(conn, owner_win, wm_cm_s, c.XCB_CURRENT_TIME);
             _ = c.xcb_flush(conn);
@@ -323,7 +334,11 @@ fn becomeCompositor(conn: *c.xcb_connection_t, root: c.xcb_window_t, wm_cm_s: c.
         owner = ver_reply.*.owner;
         c.free(ver_reply);
     }
-    if (owner != owner_win) return error.SelectionFailed;
+    if (owner != owner_win) {
+        _ = c.xcb_destroy_window(conn, owner_win);
+        _ = c.xcb_flush(conn);
+        return error.SelectionFailed;
+    }
     g_owner_win = owner_win;
 }
 
