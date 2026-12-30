@@ -204,12 +204,15 @@ if [ -z "$session_dir" ]; then
 fi
 
 session_tmp="$tmpdir/allinwm.desktop"
+exec_path="$INSTALL_DIR/allinwm"
+# Desktop entry Exec/TryExec: escape spaces for paths with spaces.
+exec_escaped=$(printf '%s' "$exec_path" | sed 's/ /\\s/g; s/	/\\t/g')
 cat > "$session_tmp" <<EOF
 [Desktop Entry]
 Name=AllinWM
 Comment=Modular Zig X11 window manager
-Exec=$INSTALL_DIR/allinwm
-TryExec=$INSTALL_DIR/allinwm
+Exec=$exec_escaped
+TryExec=$exec_escaped
 Type=Application
 DesktopNames=AllinWM
 EOF
