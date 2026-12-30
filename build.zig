@@ -4,12 +4,20 @@ pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
 
+    const version = b.option([]const u8, "version", "Version string (defaults to git tag/describe)") orelse gitVersion(b);
+
     const args_dep = b.dependency("args", .{ .target = target, .optimize = optimize });
     const args_mod = args_dep.module("args");
+
+    const options = b.addOptions();
+    options.addOption([]const u8, "version", version);
 
     const shared = b.addModule("shared", .{
         .root_source_file = b.path("src/shared/root.zig"),
         .target = target,
+        .imports = &.{
+            .{ .name = "build_options", .module = options.createModule() },
+        },
     });
 
     // --- wm modules (no GPU, no comp imports) ---
@@ -162,4 +170,15 @@ pub fn build(b: *std.Build) void {
     test_step.dependOn(&b.addRunArtifact(comp_model_tests).step);
     const comp_logic_tests = b.addTest(.{ .root_module = comp_logic });
     test_step.dependOn(&b.addRunArtifact(comp_logic_tests).step);
+}
+
+
+fn gitVersion(b: *std.Build) []const u8 {
+    var code: u8 = undefined;
+    const cmd = b.fmt("git -C '{s}' describe --tags --always --dirty 2>/dev/null || true", .{b.pathFromRoot(".")});
+    const out = b.runAllowFail(&.{ "sh", "-c", cmd }, &code, .ignore) catch return "0.0.0-dev";
+    const v = std.mem.trim(u8, out, " \n\r\t");
+    if (v.len == 0) return "0.0.0-dev";
+    const trimmed = if (v[0] == 'v') v[1..] else v;
+    return b.dupe(trimmed);
 }
