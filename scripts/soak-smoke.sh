@@ -1,0 +1,42 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Short nested-Xephyr soak smoke: create/destroy many clients and ensure WM stays alive.
+# Not a leak profiler; use as a quick stability signal.
+
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+BIN="${ALLINWM_TEST_BIN:-$ROOT/zig-out/bin/allinwm}"
+D="${1:-:22}"
+N="${N:-30}"
+BASE="${TMPDIR:-/tmp}/allinwm-soak-$$"
+mkdir -p "$BASE/config/allinwm" "$BASE/bin"
+cc -O2 -o "$BASE/bin/xcb_click_client" "$ROOT/tests/xephyr/helpers/xcb_click_client.c" -lxcb >/dev/null
+
+cleanup() {
+  for p in ${PIDS:-} ${WPID:-} ${XPID:-}; do kill "$p" 2>/dev/null || true; done
+}
+trap cleanup EXIT
+
+Xephyr "$D" -screen 1024x768 -ac >"$BASE/xephyr.log" 2>&1 &
+XPID=$!
+sleep 1
+DISPLAY="$D" XDG_CONFIG_HOME="$BASE/config" "$BIN" >"$BASE/wm.log" 2>&1 &
+WPID=$!
+sleep 1
+
+PIDS=""
+for i in $(seq 1 "$N"); do
+  DISPLAY="$D" "$BASE/bin/xcb_click_client" "SOAK$i" "$BASE/c$i.log" 100 100 >/dev/null 2>&1 &
+  PIDS="$PIDS $!"
+done
+sleep 2
+for p in $PIDS; do kill "$p" 2>/dev/null || true; done
+sleep 2
+
+if kill -0 "$WPID" 2>/dev/null; then
+  echo "soak-smoke: PASS (wm alive after $N clients)"
+else
+  echo "soak-smoke: FAIL (wm exited)" >&2
+  tail -20 "$BASE/wm.log" >&2 || true
+  exit 1
+fi
