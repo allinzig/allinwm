@@ -128,6 +128,15 @@ test "parseBorderWidth validates 0-32 range" {
     try std.testing.expectEqual(@as(?u32, null), parseBorderWidth("nope"));
 }
 
+test "parseGap validates 0-64 range" {
+    try std.testing.expectEqual(@as(?u32, 0), parseGap("0"));
+    try std.testing.expectEqual(@as(?u32, 8), parseGap("8"));
+    try std.testing.expectEqual(@as(?u32, 64), parseGap("64"));
+    try std.testing.expectEqual(@as(?u32, null), parseGap("65"));
+    try std.testing.expectEqual(@as(?u32, null), parseGap("-1"));
+    try std.testing.expectEqual(@as(?u32, null), parseGap("nope"));
+}
+
 test "terminalCommandLenDecision matches terminal semantics" {
     try std.testing.expectEqual(TerminalCommandLenDecision.use_default, terminalCommandLenDecision(0, 8));
     try std.testing.expectEqual(TerminalCommandLenDecision.use_value, terminalCommandLenDecision(1, 8));

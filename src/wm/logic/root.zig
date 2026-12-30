@@ -957,6 +957,22 @@ test "actionName round-trips workspace next/prev" {
     try std.testing.expectEqualStrings("move_to_ws_prev", actionName(.move_to_ws_prev));
 }
 
+test "actionFromName parses snap actions" {
+    try std.testing.expectEqual(ActionKind.snap_left, actionFromName("snap_left").?.kind);
+    try std.testing.expectEqual(ActionKind.snap_right, actionFromName("snap_right").?.kind);
+    try std.testing.expectEqual(ActionKind.snap_top, actionFromName("snap_top").?.kind);
+    try std.testing.expectEqual(ActionKind.snap_bottom, actionFromName("snap_bottom").?.kind);
+    try std.testing.expectEqual(ActionKind.snap_max, actionFromName("snap_max").?.kind);
+}
+
+test "actionName round-trips snap actions" {
+    try std.testing.expectEqualStrings("snap_left", actionName(.snap_left));
+    try std.testing.expectEqualStrings("snap_right", actionName(.snap_right));
+    try std.testing.expectEqualStrings("snap_top", actionName(.snap_top));
+    try std.testing.expectEqualStrings("snap_bottom", actionName(.snap_bottom));
+    try std.testing.expectEqualStrings("snap_max", actionName(.snap_max));
+}
+
 test "wrapWorkspace wraps forward and backward" {
     try std.testing.expectEqual(@as(u32, 1), wrapWorkspace(0, 4, 1));
     try std.testing.expectEqual(@as(u32, 0), wrapWorkspace(3, 4, 1));
