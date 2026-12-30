@@ -226,8 +226,8 @@ test "applyGravity keeps requested anchor fixed on resize" {
     try std.testing.expectEqual(model.Rect{ .x = 100, .y = 100, .w = 200, .h = 100 }, unknown);
 }
 
-/// Return a rectangle fully inside `bounds` when possible: oversized windows
-/// are shrunk to the work area, otherwise off-screen windows are shifted in.
+/// Return a rectangle inside `bounds` when possible: oversized windows are
+/// shrunk to the work area, fully off-screen windows are shifted in.
 pub fn rescuesRect(bounds: model.Rect, r: model.Rect) model.Rect {
     var w: u32 = @min(r.w, bounds.w);
     var h: u32 = @min(r.h, bounds.h);
@@ -235,12 +235,26 @@ pub fn rescuesRect(bounds: model.Rect, r: model.Rect) model.Rect {
     if (h == 0 and bounds.h > 0) h = @min(@as(u32, 1), bounds.h);
     const bx: i32 = bounds.x;
     const by: i32 = bounds.y;
-    const bw: i32 = bounds.w;
-    const bh: i32 = bounds.h;
+    const bw: i32 = @intCast(bounds.w);
+    const bh: i32 = @intCast(bounds.h);
     const ww: i32 = @intCast(w);
     const hh: i32 = @intCast(h);
     var x: i32 = r.x;
     var y: i32 = r.y;
+
+    const right = x + @as(i32, @intCast(r.w));
+    const bottom = y + @as(i32, @intCast(r.h));
+    const intersects = right > bx and x < bx + bw and bottom > by and y < by + bh;
+    const oversized = r.w > bounds.w or r.h > bounds.h;
+    if (intersects and !oversized) {
+        return .{
+            .x = @intCast(std.math.clamp(x, std.math.minInt(i16), std.math.maxInt(i16))),
+            .y = @intCast(std.math.clamp(y, std.math.minInt(i16), std.math.maxInt(i16))),
+            .w = @intCast(w),
+            .h = @intCast(h),
+        };
+    }
+
     x = if (ww >= bw) bx else std.math.clamp(x, bx, bx + bw - ww);
     y = if (hh >= bh) by else std.math.clamp(y, by, by + bh - hh);
     return .{
