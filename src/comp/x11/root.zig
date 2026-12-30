@@ -1800,9 +1800,19 @@ fn eventLoop(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, stack: *model.S
                         detachDamage(conn, w);
                         freePixmap(conn, w);
                         glDestroyTexture(&w.tex);
+                        _ = stack.remove(e.window);
+                        need_paint = true;
+                    } else {
+                        // Child window of tracked frame: mark parent damaged.
+                        const tree_cookie = c.xcb_query_tree(conn, e.window);
+                        if (c.xcb_query_tree_reply(conn, tree_cookie, null)) |tr| {
+                            defer c.free(tr);
+                            if (stack.getMut(tr.*.parent)) |pw| {
+                                pw.damaged = true;
+                                need_paint = true;
+                            }
+                        }
                     }
-                    _ = stack.remove(e.window);
-                    need_paint = true;
                 },
                 c.XCB_MAP_NOTIFY => {
                     const e: *c.xcb_map_notify_event_t = @ptrCast(@alignCast(ev));
@@ -1827,8 +1837,17 @@ fn eventLoop(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, stack: *model.S
                         w.anim_closing = true;
                         w.mapped = false;
                         detachDamage(conn, w);
+                        need_paint = true;
+                    } else {
+                        const tree_cookie = c.xcb_query_tree(conn, e.window);
+                        if (c.xcb_query_tree_reply(conn, tree_cookie, null)) |tr| {
+                            defer c.free(tr);
+                            if (stack.getMut(tr.*.parent)) |pw| {
+                                pw.damaged = true;
+                                need_paint = true;
+                            }
+                        }
                     }
-                    need_paint = true;
                 },
                 c.XCB_CONFIGURE_NOTIFY => {
                     const e: *c.xcb_configure_notify_event_t = @ptrCast(@alignCast(ev));

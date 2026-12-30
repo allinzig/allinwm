@@ -201,9 +201,9 @@ fn bindingIsActiveForDesktop(action: logic.Action, desktop_count: u32) bool {
     };
 }
 
-fn grabBinding(conn: *c.xcb_connection_t, root: c.xcb_window_t, syms: *c.xcb_key_symbols_t, binding: logic.Binding) void {
-    const keysym = keysymFromName(binding.spec.keyName()) orelse return;
-    grabKeySym(conn, root, syms, keysym, binding.spec.mods & logic.mod_relevant);
+fn grabBinding(conn: *c.xcb_connection_t, root: c.xcb_window_t, syms: *c.xcb_key_symbols_t, binding: logic.Binding) bool {
+    const keysym = keysymFromName(binding.spec.keyName()) orelse return false;
+    return grabKeySym(conn, root, syms, keysym, binding.spec.mods & logic.mod_relevant);
 }
 
 fn ungrabBinding(conn: *c.xcb_connection_t, root: c.xcb_window_t, syms: *c.xcb_key_symbols_t, binding: logic.Binding) void {
@@ -222,7 +222,7 @@ fn grabKeys(conn: *c.xcb_connection_t, root: c.xcb_window_t) void {
     defer c.xcb_key_symbols_free(syms);
     for (g_config.bindings[0..g_config.bindings_len]) |b| {
         if (!bindingIsActiveForDesktop(b.action, g_config.desktops)) continue;
-        grabBinding(conn, root, syms, b);
+        _ = grabBinding(conn, root, syms, b);
     }
 }
 
@@ -233,14 +233,22 @@ fn grabKeySym(
     syms: *c.xcb_key_symbols_t,
     keysym: c.xcb_keysym_t,
     modifiers: u16,
-) void {
+) bool {
     const keycodes = c.xcb_key_symbols_get_keycode(syms, keysym);
-    if (keycodes == null) return;
+    if (keycodes == null) return false;
     defer std.c.free(keycodes);
     var i: usize = 0;
+    var any = false;
+    var ok = true;
     while (keycodes[i] != 0) : (i += 1) {
-        _ = c.xcb_grab_key(conn, 0, root, modifiers, keycodes[i], c.XCB_GRAB_MODE_ASYNC, c.XCB_GRAB_MODE_ASYNC);
+        any = true;
+        const ck = c.xcb_grab_key_checked(conn, 0, root, modifiers, keycodes[i], c.XCB_GRAB_MODE_ASYNC, c.XCB_GRAB_MODE_ASYNC);
+        if (c.xcb_request_check(conn, ck)) |err| {
+            c.free(err);
+            ok = false;
+        }
     }
+    return any and ok;
 }
 
 const RawKeyState = struct {
@@ -3247,13 +3255,38 @@ fn reloadConfig(
         return;
     }
 
-    // Apply keybindings transactionally: grab new set first, then ungrab stale old bindings.
+    // Apply keybindings transactionally: grab only newly-active bindings (checked), rollback on failure.
     if (c.xcb_key_symbols_alloc(conn)) |syms| {
         defer c.xcb_key_symbols_free(syms);
-        // Grab new bindings first so we never leave a gap where no binding is active.
-        for (g_config.bindings[0..g_config.bindings_len]) |b| {
-            if (!bindingIsActiveForDesktop(b.action, new_count)) continue;
-            grabBinding(conn, screen.root, syms, b);
+        var grab_failed = false;
+        var grabbed_new: [g_config.bindings.len]bool = [_]bool{false} ** g_config.bindings.len;
+        for (g_config.bindings[0..g_config.bindings_len], 0..) |nb, ni| {
+            if (!bindingIsActiveForDesktop(nb.action, new_count)) continue;
+            var was_active = false;
+            for (old_cfg.bindings[0..old_cfg.bindings_len]) |ob| {
+                if (!bindingIsActiveForDesktop(ob.action, old_count)) continue;
+                if (ob.action.eql(nb.action) and ob.spec.mods == nb.spec.mods and std.mem.eql(u8, ob.spec.keyName(), nb.spec.keyName())) {
+                    was_active = true;
+                    break;
+                }
+            }
+            if (was_active) continue;
+            if (!grabBinding(conn, screen.root, syms, nb)) {
+                grab_failed = true;
+                for (g_config.bindings[0..ni], 0..) |rb, ri| {
+                    if (!grabbed_new[ri]) continue;
+                    ungrabBinding(conn, screen.root, syms, rb);
+                }
+                break;
+            }
+            grabbed_new[ni] = true;
+        }
+        if (grab_failed) {
+            g_config = old_cfg;
+            publishConfigStatus(conn, screen.root, configStatus());
+            _ = c.xcb_flush(conn);
+            std.log.warn("config reload failed: key grab error; keeping previous keybindings/config", .{});
+            return;
         }
         // Ungrab old bindings that are no longer active.
         for (old_cfg.bindings[0..old_cfg.bindings_len]) |ob| {
