@@ -205,6 +205,12 @@ if [ -n "\${DISPLAY:-}" ] && [ -n "\${XAUTHORITY:-}" ] && [ "\${XAUTHORITY}" != 
     export XAUTHORITY="\$HOME/.Xauthority"
 fi
 export XDG_SESSION_TYPE="\${XDG_SESSION_TYPE:-x11}"
+
+# Start compositor (optional) before WM takes over as session leader.
+if [ "\${ALLINWM_START_COMP:-1}" = "1" ]; then
+    "$INSTALL_DIR/allinwm" comp >/tmp/allinwm-comp.\${USER:-user}.log 2>&1 &
+fi
+
 exec "$INSTALL_DIR/allinwm" "\$@"
 WRAP
 chmod 0755 "$session_wrapper_tmp"
