@@ -566,6 +566,8 @@ pub const ActionKind = enum {
     resize_down,
     switch_ws,
     move_to_ws,
+    ws_next,
+    ws_prev,
     launcher,
     open_actions,
     open_switcher,
@@ -635,6 +637,8 @@ pub fn actionName(kind: ActionKind) []const u8 {
         .resize_down => "resize_down",
         .switch_ws => "switch_ws",
         .move_to_ws => "move_to_ws",
+        .ws_next => "ws_next",
+        .ws_prev => "ws_prev",
         .launcher => "launcher",
         .open_actions => "open_actions",
         .open_switcher => "open_switcher",
@@ -675,6 +679,8 @@ pub fn actionFromName(name: []const u8) ?Action {
     if (std.mem.eql(u8, name, "volume_mute")) return .{ .kind = .volume_mute };
     if (std.mem.eql(u8, name, "brightness_up")) return .{ .kind = .brightness_up };
     if (std.mem.eql(u8, name, "brightness_down")) return .{ .kind = .brightness_down };
+    if (std.mem.eql(u8, name, "ws_next")) return .{ .kind = .ws_next };
+    if (std.mem.eql(u8, name, "ws_prev")) return .{ .kind = .ws_prev };
     if (std.mem.startsWith(u8, name, "ws_")) {
         const n = parseWsIndex(name["ws_".len..]) orelse return null;
         return .{ .kind = .switch_ws, .ws = n };
@@ -690,6 +696,15 @@ fn parseWsIndex(s: []const u8) ?u4 {
     if (s.len != 1) return null;
     if (s[0] < '1' or s[0] > '9') return null;
     return @intCast(s[0] - '0');
+}
+
+/// Wrap-around workspace index (0-based). `count` must be >= 1.
+pub fn wrapWorkspace(current: u32, count: u32, delta: i32) u32 {
+    std.debug.assert(count >= 1);
+    const c_i: i64 = @intCast(count);
+    const cur_i: i64 = @intCast(current % count);
+    const d_i: i64 = @intCast(delta);
+    return @intCast(@mod(cur_i + d_i, c_i));
 }
 
 pub fn parseBindingSpec(spec: []const u8) ?BindingSpec {
@@ -773,6 +788,8 @@ pub const default_bindings = [_]DefaultBinding{
     .{ .action = .{ .kind = .open_switcher }, .spec = "Mod4+p" },
     .{ .action = .{ .kind = .launcher }, .spec = "Mod4+d" },
     .{ .action = .{ .kind = .reload_config }, .spec = "Mod4+Shift+c" },
+    .{ .action = .{ .kind = .ws_next }, .spec = "Mod4+Control+Right" },
+    .{ .action = .{ .kind = .ws_prev }, .spec = "Mod4+Control+Left" },
     .{ .action = .{ .kind = .switch_ws, .ws = 1 }, .spec = "Mod4+1" },
     .{ .action = .{ .kind = .switch_ws, .ws = 2 }, .spec = "Mod4+2" },
     .{ .action = .{ .kind = .switch_ws, .ws = 3 }, .spec = "Mod4+3" },
@@ -852,6 +869,27 @@ test "actionName round-trips shell actions" {
     try std.testing.expectEqualStrings("open_switcher", actionName(.open_switcher));
     try std.testing.expectEqualStrings("volume_up", actionName(.volume_up));
     try std.testing.expectEqualStrings("brightness_down", actionName(.brightness_down));
+}
+
+test "actionFromName parses workspace next/prev" {
+    const n = actionFromName("ws_next").?;
+    try std.testing.expectEqual(ActionKind.ws_next, n.kind);
+    const p = actionFromName("ws_prev").?;
+    try std.testing.expectEqual(ActionKind.ws_prev, p.kind);
+}
+
+test "actionName round-trips workspace next/prev" {
+    try std.testing.expectEqualStrings("ws_next", actionName(.ws_next));
+    try std.testing.expectEqualStrings("ws_prev", actionName(.ws_prev));
+}
+
+test "wrapWorkspace wraps forward and backward" {
+    try std.testing.expectEqual(@as(u32, 1), wrapWorkspace(0, 4, 1));
+    try std.testing.expectEqual(@as(u32, 0), wrapWorkspace(3, 4, 1));
+    try std.testing.expectEqual(@as(u32, 3), wrapWorkspace(0, 4, -1));
+    try std.testing.expectEqual(@as(u32, 2), wrapWorkspace(3, 4, -1));
+    try std.testing.expectEqual(@as(u32, 0), wrapWorkspace(0, 1, 1));
+    try std.testing.expectEqual(@as(u32, 0), wrapWorkspace(0, 1, -1));
 }
 
 test "bindingConflicts detects duplicate mod+key" {

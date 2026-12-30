@@ -3179,6 +3179,18 @@ fn handleKeyAction(
             }
             return false;
         },
+        .ws_next, .ws_prev => {
+            const count = desktop_count.*;
+            if (count > 1) {
+                const delta: i32 = if (action.kind == .ws_next) 1 else -1;
+                const d = logic.wrapWorkspace(current_desktop.*, count, delta);
+                if (d != current_desktop.*) {
+                    focused.* = switchDesktop(conn, screen, clients, focused.*, d);
+                    current_desktop.* = d;
+                }
+            }
+            return false;
+        },
         .move_to_ws => {
             const d: u32 = action.ws - 1;
             if (d >= desktop_count.*) return false;
@@ -3357,7 +3369,7 @@ fn loadConfigFile(path: []const u8) void {
             const action_name = rest[0..eq];
             const spec_str = rest[eq + 1 ..];
             const action = logic.actionFromName(action_name) orelse {
-                std.log.warn("config {s}:{d}: unknown bind action '{s}' (supported: terminal, close, quit, minimize, toggle_maximize, fullscreen, cycle_next, cycle_prev, show_shortcuts, reload_config, ws_1..ws_9, move_to_ws_1..ws_9, move_left/right/up/down, resize_left/right/up/down)", .{ path, line_no, action_name });
+                std.log.warn("config {s}:{d}: unknown bind action '{s}' (supported: terminal, close, quit, minimize, toggle_maximize, fullscreen, cycle_next, cycle_prev, show_shortcuts, reload_config, ws_1..ws_9, move_to_ws_1..ws_9, ws_next, ws_prev, move_left/right/up/down, resize_left/right/up/down)", .{ path, line_no, action_name });
                 continue;
             };
             const spec = logic.parseBindingSpec(spec_str) orelse {
