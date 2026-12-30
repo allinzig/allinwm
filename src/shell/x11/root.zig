@@ -86,8 +86,10 @@ pub fn run(mode_arg: ?[]const u8) !void {
         .switcher => @min(@as(u16, 520), if (screen_h > 120) screen_h - 120 else screen_h),
         else => @min(@as(u16, 360), if (screen_h > 80) screen_h - 80 else screen_h),
     };
-    const x: i16 = @intCast(@divTrunc(@as(i32, screen_w) - @as(i32, win_w), 2));
-    const y: i16 = @intCast(@divTrunc(@as(i32, screen_h) - @as(i32, win_h), 3));
+    const x_i32 = std.math.clamp(@divTrunc(@as(i32, screen_w) - @as(i32, win_w), 2), @as(i32, std.math.minInt(i16)), @as(i32, std.math.maxInt(i16)));
+    const y_i32 = std.math.clamp(@divTrunc(@as(i32, screen_h) - @as(i32, win_h), 3), @as(i32, std.math.minInt(i16)), @as(i32, std.math.maxInt(i16)));
+    const x: i16 = @intCast(x_i32);
+    const y: i16 = @intCast(y_i32);
 
     const window = c.xcb_generate_id(conn);
     const events: u32 = c.XCB_EVENT_MASK_EXPOSURE | c.XCB_EVENT_MASK_KEY_PRESS | c.XCB_EVENT_MASK_BUTTON_PRESS | c.XCB_EVENT_MASK_STRUCTURE_NOTIFY;
@@ -725,7 +727,8 @@ fn draw(
             }
             drawText(conn, window, gc, 22, y, line);
             y += 18;
-            if (y > @as(i16, @intCast(win_h)) - 20) break;
+            const win_h_i16: i16 = @intCast(@min(win_h, @as(u16, std.math.maxInt(i16))));
+            if (y > win_h_i16 - 20) break;
         }
     }
 
@@ -782,14 +785,16 @@ fn drawSwitcher(
         }
         y.* += 18;
         setFg(conn, gc, 0x8b949e);
-        drawText(conn, window, gc, 22, @as(i16, @intCast(win_h)) - 24, "Tip: open windows in the WM, then press Super+P. Up/Down select, Enter activates, Esc closes.");
+        const win_h_i16: i16 = @intCast(@min(win_h, @as(u16, std.math.maxInt(i16))));
+        drawText(conn, window, gc, 22, win_h_i16 - 24, "Tip: open windows in the WM, then press Super+P. Up/Down select, Enter activates, Esc closes.");
         return;
     }
 
     // Render rows
     var shown: usize = 0;
     const max_rows: usize = blk: {
-        const avail = @as(i32, @intCast(win_h)) - @as(i32, y.*) - 30;
+        const win_h_i16: i16 = @intCast(@min(win_h, @as(u16, std.math.maxInt(i16))));
+        const avail = @as(i32, win_h_i16) - @as(i32, y.*) - 30;
         if (avail <= 0) break :blk 0;
         break :blk @intCast(@divTrunc(avail, 18));
     };
@@ -838,7 +843,9 @@ fn drawSwitcher(
     setFg(conn, gc, 0x8b949e);
     var footer_buf: [96]u8 = undefined;
     const footer = std.fmt.bufPrint(&footer_buf, "{d}/{d} windows shown", .{ shown, entry_count }) catch "";
-    drawText(conn, window, gc, @as(i16, @intCast(win_w)) - 190, @as(i16, @intCast(win_h)) - 14, footer);
+    const win_w_i16: i16 = @intCast(@min(win_w, @as(u16, std.math.maxInt(i16))));
+    const win_h_i16: i16 = @intCast(@min(win_h, @as(u16, std.math.maxInt(i16))));
+    drawText(conn, window, gc, win_w_i16 - 190, win_h_i16 - 14, footer);
 }
 
 fn makeStateString(e: *const Entry, buf: []u8) []const u8 {
