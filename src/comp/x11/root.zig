@@ -1833,11 +1833,27 @@ fn eventLoop(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, stack: *model.S
                 c.XCB_UNMAP_NOTIFY => {
                     const e: *c.xcb_unmap_notify_event_t = @ptrCast(@alignCast(ev));
                     if (stack.getMut(e.window)) |w| {
-                        // COMP-13: animate out then remove; keep pixmap/texture for fade-out.
-                        w.anim_closing = true;
-                        w.mapped = false;
-                        detachDamage(conn, w);
-                        need_paint = true;
+                        const attr_cookie = c.xcb_get_window_attributes(conn, e.window);
+                        const attr = c.xcb_get_window_attributes_reply(conn, attr_cookie, null);
+                        var still_viewable = false;
+                        if (attr != null) {
+                            still_viewable = attr.*.map_state == c.XCB_MAP_STATE_VIEWABLE;
+                            c.free(attr);
+                        }
+                        if (still_viewable) {
+                            w.damaged = true;
+                            need_paint = true;
+                        } else {
+                            // COMP-13: animate out then remove; keep pixmap/texture for fade-out.
+                            if (w.unredirected) {
+                                _ = c.xcb_composite_redirect_window(conn, w.id, c.XCB_COMPOSITE_REDIRECT_MANUAL);
+                                w.unredirected = false;
+                            }
+                            w.anim_closing = true;
+                            w.mapped = false;
+                            detachDamage(conn, w);
+                            need_paint = true;
+                        }
                     } else {
                         const tree_cookie = c.xcb_query_tree(conn, e.window);
                         if (c.xcb_query_tree_reply(conn, tree_cookie, null)) |tr| {
@@ -1909,7 +1925,15 @@ fn eventLoop(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, stack: *model.S
                         freePixmap(conn, w);
                         glDestroyTexture(&w.tex);
                         _ = stack.remove(e.window);
+                        if (stack.getMut(e.parent)) |pw| {
+                            pw.damaged = true;
+                        }
                         need_paint = true;
+                    } else {
+                        if (stack.getMut(e.parent)) |pw| {
+                            pw.damaged = true;
+                            need_paint = true;
+                        }
                     }
                 },
                 c.XCB_CIRCULATE_NOTIFY => {
