@@ -1648,10 +1648,7 @@ fn handleWmState(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, clients: *m
         clients.setDesktop(win, current_desktop);
         setWindowDesktop(conn, win, current_desktop);
         const target = if (clients.frameOf(win)) |f| (if (f != 0) f else win) else win;
-        if (desired.hidden) {
-            _ = c.xcb_unmap_window(conn, target);
-            if (target != win) _ = c.xcb_unmap_window(conn, win);
-        } else {
+        if (!desired.hidden) {
             _ = c.xcb_map_window(conn, target);
             if (target != win) _ = c.xcb_map_window(conn, win);
         }
