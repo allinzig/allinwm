@@ -4192,6 +4192,29 @@ fn handleKeyAction(
             _ = c.xcb_flush(conn);
             return false;
         },
+        .snap_left, .snap_right, .snap_top, .snap_bottom, .snap_max => {
+            if (!isActionTarget(clients, focused.*, current_desktop.*)) return false;
+            const win = focused.*;
+            const st = clients.state(win) orelse return false;
+            if (st.fullscreen) return false;
+            const wa = workAreaForWindow(conn, screen, clients, monitors, win);
+            var r = model.Rect{ .x = wa.x, .y = wa.y, .w = wa.w, .h = wa.h };
+            switch (action.kind) {
+                .snap_left => { r.w = wa.w / 2; },
+                .snap_right => { r.x = @intCast(@as(i32, wa.x) + @as(i32, @intCast(wa.w / 2))); r.w = wa.w - (wa.w / 2); },
+                .snap_top => { r.h = wa.h / 2; },
+                .snap_bottom => { r.y = @intCast(@as(i32, wa.y) + @as(i32, @intCast(wa.h / 2))); r.h = wa.h - (wa.h / 2); },
+                .snap_max => {},
+                else => {},
+            }
+            var nst = st;
+            nst.maximized_h = false;
+            nst.maximized_v = false;
+            applyRectToClient(conn, clients, win, r, false);
+            clients.setState(win, nst);
+            _ = c.xcb_flush(conn);
+            return false;
+        },
         .switch_ws => {
             const d: u32 = action.ws - 1;
             if (d < desktop_count.* and d != current_desktop.*) {

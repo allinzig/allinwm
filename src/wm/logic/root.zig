@@ -612,6 +612,11 @@ pub const ActionKind = enum {
     brightness_up,
     brightness_down,
     scratchpad_toggle,
+    snap_left,
+    snap_right,
+    snap_top,
+    snap_bottom,
+    snap_max,
 };
 
 pub const Action = struct {
@@ -690,6 +695,11 @@ pub fn actionName(kind: ActionKind) []const u8 {
         .brightness_up => "brightness_up",
         .brightness_down => "brightness_down",
         .scratchpad_toggle => "scratchpad_toggle",
+        .snap_left => "snap_left",
+        .snap_right => "snap_right",
+        .snap_top => "snap_top",
+        .snap_bottom => "snap_bottom",
+        .snap_max => "snap_max",
     };
 }
 
@@ -723,6 +733,11 @@ pub fn actionFromName(name: []const u8) ?Action {
     if (std.mem.eql(u8, name, "brightness_up")) return .{ .kind = .brightness_up };
     if (std.mem.eql(u8, name, "brightness_down")) return .{ .kind = .brightness_down };
     if (std.mem.eql(u8, name, "scratchpad_toggle")) return .{ .kind = .scratchpad_toggle };
+    if (std.mem.eql(u8, name, "snap_left")) return .{ .kind = .snap_left };
+    if (std.mem.eql(u8, name, "snap_right")) return .{ .kind = .snap_right };
+    if (std.mem.eql(u8, name, "snap_top")) return .{ .kind = .snap_top };
+    if (std.mem.eql(u8, name, "snap_bottom")) return .{ .kind = .snap_bottom };
+    if (std.mem.eql(u8, name, "snap_max")) return .{ .kind = .snap_max };
     if (std.mem.eql(u8, name, "scratchpad")) return .{ .kind = .scratchpad_toggle };
     if (std.mem.eql(u8, name, "ws_next")) return .{ .kind = .ws_next };
     if (std.mem.eql(u8, name, "ws_prev")) return .{ .kind = .ws_prev };
