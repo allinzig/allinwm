@@ -20,6 +20,7 @@ pub const net_wm_window_type_toolbar = "_NET_WM_WINDOW_TYPE_TOOLBAR";
 pub const net_wm_window_type_menu = "_NET_WM_WINDOW_TYPE_MENU";
 pub const net_wm_window_type_utility = "_NET_WM_WINDOW_TYPE_UTILITY";
 pub const net_wm_window_type_dropdown_menu = "_NET_WM_WINDOW_TYPE_DROPDOWN_MENU";
+pub const net_wm_window_type_popup_menu = "_NET_WM_WINDOW_TYPE_POPUP_MENU";
 pub const net_wm_window_type_tooltip = "_NET_WM_WINDOW_TYPE_TOOLTIP";
 pub const net_wm_state = "_NET_WM_STATE";
 pub const net_wm_state_maximized_vert = "_NET_WM_STATE_MAXIMIZED_VERT";

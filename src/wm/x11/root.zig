@@ -1234,6 +1234,7 @@ fn classifyWindow(conn: *c.xcb_connection_t, win: c.xcb_window_t) WindowKind {
     const menu = internAtom(conn, shared.atoms.net_wm_window_type_menu) orelse c.XCB_ATOM_NONE;
     const utility = internAtom(conn, shared.atoms.net_wm_window_type_utility) orelse c.XCB_ATOM_NONE;
     const dropdown = internAtom(conn, shared.atoms.net_wm_window_type_dropdown_menu) orelse c.XCB_ATOM_NONE;
+    const popup = internAtom(conn, shared.atoms.net_wm_window_type_popup_menu) orelse c.XCB_ATOM_NONE;
     const tooltip = internAtom(conn, shared.atoms.net_wm_window_type_tooltip) orelse c.XCB_ATOM_NONE;
 
     if (type_atom == dock) return .dock;
@@ -1242,7 +1243,7 @@ fn classifyWindow(conn: *c.xcb_connection_t, win: c.xcb_window_t) WindowKind {
     if (type_atom == splash) return .splash;
     if (type_atom == dialog) return .dialog;
     if (type_atom == toolbar or type_atom == utility) return .normal;
-    if (type_atom == menu or type_atom == dropdown or type_atom == tooltip) return .notification;
+    if (type_atom == menu or type_atom == dropdown or type_atom == popup or type_atom == tooltip) return .notification;
     return .normal;
 }
 
