@@ -1634,7 +1634,9 @@ fn paintAll(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, stack: *model.St
 fn unredirectEligible(w: *const model.Win, screen: *const c.xcb_screen_t) bool {
     if (!w.mapped or !w.is_fullscreen or w.is_dock or w.is_desktop) return false;
     if (w.argb or w.opacity != 0xFFFFFFFF or !(w.corner_radius <= 0.0) or w.blur or w.anim_closing) return false;
-    if (w.x > 0 or w.y > 0 or w.w < screen.width_in_pixels or w.h < screen.height_in_pixels) return false;
+    if (w.x > 0 or w.y > 0) return false;
+    if (@as(i32, w.x) + @as(i32, w.w) < @as(i32, screen.width_in_pixels)) return false;
+    if (@as(i32, w.y) + @as(i32, w.h) < @as(i32, screen.height_in_pixels)) return false;
     if (@abs(w.anim_alpha - 1.0) >= 0.001 or @abs(w.anim_scale - 1.0) >= 0.001) return false;
     if (@abs(w.anim_alpha_vel) >= 0.01 or @abs(w.anim_scale_vel) >= 0.01) return false;
     return true;
@@ -1644,10 +1646,14 @@ fn updateFullscreenUnredirect(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t
     // COMP-12: unredirect one fullscreen opaque window covering screen, if any.
     if (g_no_unredirect) return false;
     var found: ?*model.Win = null;
-    for (stack.items[0..stack.len]) |*w| {
-        if (unredirectEligible(w, screen)) {
-            found = w; // last (topmost) wins
-        }
+    var i: usize = stack.len;
+    while (i > 0) {
+        i -= 1;
+        const w = &stack.items[i];
+        if (!w.mapped) continue;
+        // Topmost mapped window decides: only unredirect if it is eligible.
+        if (unredirectEligible(w, screen)) found = w;
+        break;
     }
     var changed = false;
     for (stack.items[0..stack.len]) |*w| {
@@ -1660,6 +1666,8 @@ fn updateFullscreenUnredirect(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t
             _ = c.xcb_composite_redirect_window(conn, w.id, c.XCB_COMPOSITE_REDIRECT_MANUAL);
             w.unredirected = false;
             w.damaged = true;
+            freePixmap(conn, w);
+            glDestroyTexture(&w.tex);
             changed = true;
         }
     }
@@ -1804,12 +1812,23 @@ fn eventLoop(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, stack: *model.S
                         need_paint = true;
                     } else {
                         // Child window of tracked frame: mark parent damaged.
-                        const tree_cookie = c.xcb_query_tree(conn, e.window);
-                        if (c.xcb_query_tree_reply(conn, tree_cookie, null)) |tr| {
-                            defer c.free(tr);
-                            if (stack.getMut(tr.*.parent)) |pw| {
+                        // The destroyed window cannot be queried; use event parent when available.
+                        var damaged_parent = false;
+                        if (e.event != e.window and e.event != root) {
+                            if (stack.getMut(e.event)) |pw| {
                                 pw.damaged = true;
                                 need_paint = true;
+                                damaged_parent = true;
+                            }
+                        }
+                        if (!damaged_parent) {
+                            const tree_cookie = c.xcb_query_tree(conn, e.window);
+                            if (c.xcb_query_tree_reply(conn, tree_cookie, null)) |tr| {
+                                defer c.free(tr);
+                                if (stack.getMut(tr.*.parent)) |pw| {
+                                    pw.damaged = true;
+                                    need_paint = true;
+                                }
                             }
                         }
                     }
@@ -1818,13 +1837,16 @@ fn eventLoop(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, stack: *model.S
                     const e: *c.xcb_map_notify_event_t = @ptrCast(@alignCast(ev));
                     if (stack.indexOf(e.window) == null) addWindow(conn, screen, stack, e.window, atoms);
                     if (stack.getMut(e.window)) |w| {
+                        const was_mapped = w.mapped and !w.anim_closing;
                         w.mapped = true;
                         w.damaged = true;
-                        w.anim_closing = false;
-                        w.anim_alpha = 0.0;
-                        w.anim_alpha_vel = 0.0;
-                        w.anim_scale = 0.92;
-                        w.anim_scale_vel = 0.0;
+                        if (!was_mapped) {
+                            w.anim_closing = false;
+                            w.anim_alpha = 0.0;
+                            w.anim_alpha_vel = 0.0;
+                            w.anim_scale = 0.92;
+                            w.anim_scale_vel = 0.0;
+                        }
                         attachDamage(conn, w);
                         updateWindowHints(conn, w, atoms);
                     }
@@ -1843,24 +1865,39 @@ fn eventLoop(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, stack: *model.S
                         if (still_viewable) {
                             w.damaged = true;
                             need_paint = true;
+                        } else if (w.unredirected) {
+                            // Unredirected window has no managed backing store; remove immediately.
+                            _ = c.xcb_composite_redirect_window(conn, w.id, c.XCB_COMPOSITE_REDIRECT_MANUAL);
+                            w.unredirected = false;
+                            detachDamage(conn, w);
+                            freePixmap(conn, w);
+                            glDestroyTexture(&w.tex);
+                            _ = stack.remove(e.window);
+                            need_paint = true;
                         } else {
                             // COMP-13: animate out then remove; keep pixmap/texture for fade-out.
-                            if (w.unredirected) {
-                                _ = c.xcb_composite_redirect_window(conn, w.id, c.XCB_COMPOSITE_REDIRECT_MANUAL);
-                                w.unredirected = false;
-                            }
                             w.anim_closing = true;
                             w.mapped = false;
                             detachDamage(conn, w);
                             need_paint = true;
                         }
                     } else {
-                        const tree_cookie = c.xcb_query_tree(conn, e.window);
-                        if (c.xcb_query_tree_reply(conn, tree_cookie, null)) |tr| {
-                            defer c.free(tr);
-                            if (stack.getMut(tr.*.parent)) |pw| {
+                        var damaged_parent = false;
+                        if (e.event != e.window and e.event != root) {
+                            if (stack.getMut(e.event)) |pw| {
                                 pw.damaged = true;
                                 need_paint = true;
+                                damaged_parent = true;
+                            }
+                        }
+                        if (!damaged_parent) {
+                            const tree_cookie = c.xcb_query_tree(conn, e.window);
+                            if (c.xcb_query_tree_reply(conn, tree_cookie, null)) |tr| {
+                                defer c.free(tr);
+                                if (stack.getMut(tr.*.parent)) |pw| {
+                                    pw.damaged = true;
+                                    need_paint = true;
+                                }
                             }
                         }
                     }
@@ -1869,6 +1906,11 @@ fn eventLoop(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, stack: *model.S
                     const e: *c.xcb_configure_notify_event_t = @ptrCast(@alignCast(ev));
                     if (e.window == root) {
                         const size_changed = (screen.width_in_pixels != e.width or screen.height_in_pixels != e.height);
+                        if (e.width == 0 or e.height == 0) {
+                            screen.width_in_pixels = e.width;
+                            screen.height_in_pixels = e.height;
+                            continue;
+                        }
                         screen.width_in_pixels = e.width;
                         screen.height_in_pixels = e.height;
                         if (size_changed) {
@@ -1886,13 +1928,13 @@ fn eventLoop(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, stack: *model.S
                         w.w = e.width;
                         w.h = e.height;
                         w.border_w = e.border_width;
-                        if (e.override_redirect != 0) w.override_redirect = true;
+                        w.override_redirect = (e.override_redirect != 0);
                         if (size_changed and !w.anim_closing) {
                             freePixmap(conn, w);
                             glDestroyTexture(&w.tex);
                             w.damaged = true;
                         }
-                        if (e.above_sibling == 0) stack.moveToTop(e.window) else stack.moveAbove(e.window, e.above_sibling);
+                        if (e.above_sibling == 0) stack.moveToBottom(e.window) else stack.moveAbove(e.window, e.above_sibling);
                         need_paint = true;
                     }
                 },
@@ -1938,30 +1980,43 @@ fn eventLoop(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, stack: *model.S
                 },
                 c.XCB_CIRCULATE_NOTIFY => {
                     const e: *c.xcb_circulate_notify_event_t = @ptrCast(@alignCast(ev));
-                    if (e.place == c.XCB_PLACE_ON_TOP) stack.moveToTop(e.window);
+                    if (e.place == c.XCB_PLACE_ON_TOP) {
+                        stack.moveToTop(e.window);
+                    } else if (e.place == c.XCB_PLACE_ON_BOTTOM) {
+                        stack.moveToBottom(e.window);
+                    }
                     need_paint = true;
                 },
                 c.XCB_PROPERTY_NOTIFY => {
                     const e: *c.xcb_property_notify_event_t = @ptrCast(@alignCast(ev));
                     if (e.window == root) {
-                        if (e.atom == atoms.xrootpmap_id) updateRootPixmap(conn, screen, gl, atoms);
-                        if (e.atom == atoms.allinwm_config_status and e.state == c.XCB_PROPERTY_NEW_VALUE) {
-                            reloadCompConfig(conn, stack, atoms, "root _ALLINWM_CONFIG_STATUS");
-                        }
-                        need_paint = true;
-                    } else if (stack.getMut(e.window)) |w| {
-                        updateWindowHints(conn, w, atoms);
-                        if (e.atom == atoms.net_wm_window_opacity) w.damaged = true;
+                        const root_pix = (e.atom == atoms.xrootpmap_id);
+                        const config_status = (e.atom == atoms.allinwm_config_status and e.state == c.XCB_PROPERTY_NEW_VALUE);
+                        if (!root_pix and !config_status) continue;
+                        if (root_pix) updateRootPixmap(conn, screen, gl, atoms);
+                        if (config_status) reloadCompConfig(conn, stack, atoms, "root _ALLINWM_CONFIG_STATUS");
                         need_paint = true;
                     } else {
-                        // Reparented client child: apply hint updates to tracked parent frame.
-                        const tree_cookie = c.xcb_query_tree(conn, e.window);
-                        if (c.xcb_query_tree_reply(conn, tree_cookie, null)) |tr| {
-                            defer c.free(tr);
-                            if (stack.getMut(tr.*.parent)) |w| {
-                                updateWindowHints(conn, w, atoms);
-                                if (e.atom == atoms.net_wm_window_opacity) w.damaged = true;
-                                need_paint = true;
+                        const relevant = (e.atom == atoms.net_wm_window_opacity or
+                            e.atom == atoms.net_wm_window_type or
+                            e.atom == atoms.net_wm_state or
+                            e.atom == atoms.allinwm_corner_radius or
+                            e.atom == atoms.allinwm_blur);
+                        if (!relevant) continue;
+                        if (stack.getMut(e.window)) |w| {
+                            updateWindowHints(conn, w, atoms);
+                            if (e.atom == atoms.net_wm_window_opacity) w.damaged = true;
+                            need_paint = true;
+                        } else {
+                            // Reparented client child: apply hint updates to tracked parent frame.
+                            const tree_cookie = c.xcb_query_tree(conn, e.window);
+                            if (c.xcb_query_tree_reply(conn, tree_cookie, null)) |tr| {
+                                defer c.free(tr);
+                                if (stack.getMut(tr.*.parent)) |w| {
+                                    updateWindowHints(conn, w, atoms);
+                                    if (e.atom == atoms.net_wm_window_opacity) w.damaged = true;
+                                    need_paint = true;
+                                }
                             }
                         }
                     }
