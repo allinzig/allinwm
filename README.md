@@ -445,6 +445,7 @@ Startup continues with defaults for invalid/missing values.
 ### Animations / blur (compositor)
 - The compositor (`allinwm comp`) includes animations, blur, shadows, and rounded corners.
 - Disable effects with `--no-animations`, `--no-blur`, `--no-shadow`, `--no-round-corners`, or `--no-unredirect`, or use `--reduced-effects` for the non-unredirect visual effects (blur/shadows/animations/rounded corners).
+- Live reload: edit `~/.config/allinwm/compositor.conf` (or `$XDG_CONFIG_HOME/allinwm/compositor.conf`) and send `SIGHUP` to `allinwm comp` (or update `_ALLINWM_CONFIG_STATUS` on the root window). Runtime flags keep precedence over config values.
 - `_ALLINWM_*` X11 properties exist as optional hints (advanced/integration use).
 
 ## Implemented X11 behavior notes
