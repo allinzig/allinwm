@@ -2645,7 +2645,7 @@ fn unmanageWindow(conn: *c.xcb_connection_t, clients: *model.ClientList, win: c.
                 const pst = clients.state(parent);
                 const pd = clients.desktopOf(parent);
                 const pok = if (pst) |st| !st.hidden else false;
-                const pdesk = if (pd) |d| d == 0xFFFFFFFF or d == current_desktop else false;
+                const pdesk = if (pd) |pdv| pdv == 0xFFFFFFFF or pdv == current_desktop else false;
                 if (pok and pdesk) next = parent;
             }
         }
