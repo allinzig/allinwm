@@ -2077,6 +2077,18 @@ fn getWindowRect(conn: *c.xcb_connection_t, win: c.xcb_window_t) model.Rect {
     return .{ .x = reply.*.x, .y = reply.*.y, .w = reply.*.width, .h = reply.*.height };
 }
 
+fn hasPositionHint(conn: *c.xcb_connection_t, win: c.xcb_window_t) bool {
+    const cookie = c.xcb_get_property(conn, 0, win, c.XCB_ATOM_WM_NORMAL_HINTS, c.XCB_ATOM_WM_SIZE_HINTS, 0, 18);
+    const reply = c.xcb_get_property_reply(conn, cookie, null);
+    if (reply == null) return false;
+    defer std.c.free(reply);
+    const raw_len = c.xcb_get_property_value_length(reply);
+    if (raw_len < @as(c_int, @sizeOf(u32))) return false;
+    const p: [*]align(1) const u32 = @ptrCast(c.xcb_get_property_value(reply));
+    const flags = p[0];
+    return (flags & 0x1) != 0 or (flags & 0x2) != 0; // USPosition or PPosition
+}
+
 fn getSizeHints(conn: *c.xcb_connection_t, win: c.xcb_window_t) logic.SizeHints {
     var h: logic.SizeHints = .{};
     const cookie = c.xcb_get_property(conn, 0, win, c.XCB_ATOM_WM_NORMAL_HINTS, c.XCB_ATOM_WM_SIZE_HINTS, 0, 18);
@@ -2549,12 +2561,27 @@ fn manageWindow(conn: *c.xcb_connection_t, clients: *model.ClientList, win: c.xc
             if (g.w == 0 or g.h == 0) {
                 std.log.warn("adopted window 0x{x} had invalid geometry; using fallback {d}x{d}", .{ win, w, h });
             }
-        } else if (kind == .normal and g.x == 0 and g.y == 0 and g.w == 0 and g.h == 0) {
+        } else if (kind == .normal and g.x == 0 and g.y == 0 and g.w == 0 and g.h == 0 and !hasPositionHint(conn, win)) {
             const cx: i16 = @intCast(@min(@divTrunc(@as(i32, screen.width_in_pixels), 2), @as(i32, std.math.maxInt(i16))));
             const cy: i16 = @intCast(@min(@divTrunc(@as(i32, screen.height_in_pixels), 2), @as(i32, std.math.maxInt(i16))));
             const mon = monitorForRect(monitors, screen, .{ .x = cx, .y = cy, .w = 1, .h = 1 });
             const wa = workAreaForMonitor(conn, clients, mon);
-            const pos = logic.centeredPlacement(wa, w, @as(u16, frameHeight(h)));
+            var pos = logic.centeredPlacement(wa, w, @as(u16, frameHeight(h)));
+            var existing: i32 = 0;
+            for (clients.items[0..clients.len]) |cw| {
+                if (clients.desktopOf(cw)) |cd| {
+                    if (cd == desktop) {
+                        if (clients.frameOf(cw)) |cf| {
+                            if (cf != 0) existing += 1;
+                        }
+                    }
+                }
+            }
+            if (existing > 0) {
+                const off: i32 = @mod(existing, 10) * 24;
+                pos.x = @intCast(std.math.clamp(@as(i32, pos.x) + off, std.math.minInt(i16), std.math.maxInt(i16)));
+                pos.y = @intCast(std.math.clamp(@as(i32, pos.y) + off, std.math.minInt(i16), std.math.maxInt(i16)));
+            }
             x = pos.x;
             y = pos.y;
         } else if (dialog_pos) |pos| {
