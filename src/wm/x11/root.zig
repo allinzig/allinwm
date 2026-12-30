@@ -3261,7 +3261,7 @@ fn drawTitle(conn: *c.xcb_connection_t, clients: *const model.ClientList, win: c
     }
     if (shown.len == 0) return;
 
-    const fg: u32 = 0xf2f2f2;
+    const fg: u32 = if (st.urgent) 0x1a1a1a else 0xf2f2f2;
     const gc_vals = [_]u32{ fg, bg };
     _ = c.xcb_change_gc(conn, g_title_gc, c.XCB_GC_FOREGROUND | c.XCB_GC_BACKGROUND, &gc_vals);
 
