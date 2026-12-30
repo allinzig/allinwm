@@ -2474,6 +2474,7 @@ fn manageWindow(conn: *c.xcb_connection_t, clients: *model.ClientList, win: c.xc
     var rule_skip_focus: ?bool = null;
     var rule_fullscreen: ?bool = null;
     var rule_borderless: ?bool = null;
+    var rule_opacity: ?u32 = null;
     {
         var class_buf: [64]u8 = undefined;
         var inst_buf: [64]u8 = undefined;
@@ -2494,6 +2495,11 @@ fn manageWindow(conn: *c.xcb_connection_t, clients: *model.ClientList, win: c.xc
                 if (r.skip_focus) |v| rule_skip_focus = v;
                 if (r.fullscreen) |v| rule_fullscreen = v;
                 if (r.borderless) |v| rule_borderless = v;
+                if (r.opacity) |o| {
+                    // 0-100 percent -> 0..0xFFFFFFFF
+                    const pct: u32 = @min(@as(u32, o), 100);
+                    rule_opacity = (pct * 0xFFFFFFFF) / 100;
+                }
             }
         }
     }
@@ -2508,6 +2514,12 @@ fn manageWindow(conn: *c.xcb_connection_t, clients: *model.ClientList, win: c.xc
     _ = c.xcb_configure_window(conn, win, c.XCB_CONFIG_WINDOW_BORDER_WIDTH, &border);
     const bpix = [_]u32{g_config.normal_color};
     _ = c.xcb_change_window_attributes(conn, win, c.XCB_CW_BORDER_PIXEL, &bpix);
+    if (rule_opacity) |op| {
+        if (internAtom(conn, shared.atoms.net_wm_window_opacity)) |atom| {
+            const val = [_]u32{op};
+            _ = c.xcb_change_property(conn, c.XCB_PROP_MODE_REPLACE, win, atom, c.XCB_ATOM_CARDINAL, 32, 1, &val);
+        }
+    }
     var dialog_pos: ?logic.WindowPos = null;
     if (kind == .dialog) {
         dialog_pos = dialogPlacement(conn, screen, clients, monitors, win, initial_geom, framed, focused);
