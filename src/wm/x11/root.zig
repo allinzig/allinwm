@@ -2788,6 +2788,8 @@ fn startFrameDrag(
     drag_start_w: *u16,
     drag_start_h: *u16,
 ) bool {
+    const st = clients.state(win) orelse return false;
+    if (isTiledState(st)) return false;
     const frame = clients.frameOf(win) orelse return false;
     const target = if (frame != 0) frame else win;
     const geom_cookie = c.xcb_get_geometry(conn, target);
