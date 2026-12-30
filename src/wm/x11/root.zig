@@ -16,6 +16,8 @@ const c = @cImport({
     @cInclude("unistd.h");
     @cInclude("sys/wait.h");
     @cInclude("sys/timerfd.h");
+    @cInclude("sys/signalfd.h");
+    @cInclude("signal.h");
     @cInclude("poll.h");
 });
 
@@ -198,9 +200,13 @@ pub fn run(replace: bool) Error!void {
         _ = c.close(tfd);
         g_sync_tfd = -1;
     };
+    const sfd = setupSignals();
+    defer if (sfd >= 0) {
+        _ = c.close(sfd);
+    };
 
     std.log.info("wm: claimed WM_S{d} and SubstructureRedirect, entering event loop", .{screen_num});
-    if (eventLoop(conn, screen, screen_num, wm_s_atom, &monitors, randr, tfd)) {
+    if (eventLoop(conn, screen, screen_num, wm_s_atom, &monitors, randr, tfd, sfd)) {
         return error.ConnectionLost;
     }
 }
@@ -743,26 +749,66 @@ fn getWmHints(conn: *c.xcb_connection_t, win: c.xcb_window_t) WmHints {
     return h;
 }
 
-fn nextEvent(conn: *c.xcb_connection_t, tfd: c_int) ?*c.xcb_generic_event_t {
+const SignalAction = struct { terminate: bool = false };
+
+fn setupSignals() c_int {
+    var mask: c.sigset_t = undefined;
+    _ = c.sigemptyset(&mask);
+    _ = c.sigaddset(&mask, c.SIGINT);
+    _ = c.sigaddset(&mask, c.SIGTERM);
+    _ = c.sigprocmask(c.SIG_BLOCK, &mask, null);
+    return c.signalfd(-1, &mask, c.SFD_NONBLOCK | c.SFD_CLOEXEC);
+}
+
+fn drainSignalfd(sfd: c_int) SignalAction {
+    var action: SignalAction = .{};
+    if (sfd < 0) return action;
+    var infos: [8]c.struct_signalfd_siginfo = undefined;
+    while (true) {
+        const n = c.read(sfd, @ptrCast(&infos), @sizeOf(@TypeOf(infos)));
+        if (n <= 0) break;
+        const count = @divTrunc(@as(usize, @intCast(n)), @sizeOf(c.struct_signalfd_siginfo));
+        for (infos[0..count]) |info| {
+            const signo: c_int = @intCast(info.ssi_signo);
+            if (signo == c.SIGINT or signo == c.SIGTERM) action.terminate = true;
+        }
+    }
+    return action;
+}
+
+fn nextEvent(conn: *c.xcb_connection_t, tfd: c_int, sfd: c_int) ?*c.xcb_generic_event_t {
     if (c.xcb_connection_has_error(conn) != 0) return null;
     const ev = c.xcb_poll_for_event(conn);
     if (ev != null) return ev;
     if (c.xcb_connection_has_error(conn) != 0) return null;
     _ = c.xcb_flush(conn);
     if (c.xcb_connection_has_error(conn) != 0) return null;
-    var fds = [_]c.struct_pollfd{
+    var pfds = [_]c.struct_pollfd{
         .{ .fd = c.xcb_get_file_descriptor(conn), .events = c.POLLIN, .revents = 0 },
-        .{ .fd = tfd, .events = c.POLLIN, .revents = 0 },
+        .{ .fd = -1, .events = 0, .revents = 0 },
+        .{ .fd = -1, .events = 0, .revents = 0 },
     };
-    const nfds: c.nfds_t = if (tfd >= 0) 2 else 1;
-    // 1s timeout gives periodic wake for close-request escalation.
-    const pr = c.poll(&fds, nfds, 1000);
-    if (pr < 0) return null;
-    if (tfd >= 0 and (fds[1].revents & c.POLLIN) != 0) {
-        var expirations: u64 = 0;
-        _ = c.read(tfd, &expirations, @sizeOf(u64));
+    var pn: c.nfds_t = 1;
+    var tfd_idx: ?usize = null;
+    if (tfd >= 0) {
+        pfds[pn] = .{ .fd = tfd, .events = c.POLLIN, .revents = 0 };
+        tfd_idx = pn;
+        pn += 1;
     }
-    if ((fds[0].revents & (c.POLLERR | c.POLLHUP | c.POLLNVAL)) != 0) {
+    if (sfd >= 0) {
+        pfds[pn] = .{ .fd = sfd, .events = c.POLLIN, .revents = 0 };
+        pn += 1;
+    }
+    // 1s timeout gives periodic wake for close-request escalation.
+    const pr = c.poll(&pfds, pn, 1000);
+    if (pr < 0) return null;
+    if (tfd_idx) |ti| {
+        if ((pfds[ti].revents & c.POLLIN) != 0) {
+            var expirations: u64 = 0;
+            _ = c.read(tfd, &expirations, @sizeOf(u64));
+        }
+    }
+    if ((pfds[0].revents & (c.POLLERR | c.POLLHUP | c.POLLNVAL)) != 0) {
         const pending = c.xcb_poll_for_event(conn);
         if (pending != null) return pending;
         _ = c.xcb_flush(conn);
@@ -771,7 +817,7 @@ fn nextEvent(conn: *c.xcb_connection_t, tfd: c_int) ?*c.xcb_generic_event_t {
     return c.xcb_poll_for_event(conn);
 }
 
-fn eventLoop(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, screen_num: c_int, wm_s_atom: c.xcb_atom_t, monitors: *model.MonitorList, randr: RandrInfo, tfd: c_int) bool {
+fn eventLoop(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, screen_num: c_int, wm_s_atom: c.xcb_atom_t, monitors: *model.MonitorList, randr: RandrInfo, tfd: c_int, sfd: c_int) bool {
     const root = screen.root;
     var clients: model.ClientList = .{};
     defer clients.deinit();
@@ -814,7 +860,13 @@ fn eventLoop(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, screen_num: c_i
     var clean_quit = false;
     var connection_lost = false;
     event_loop: while (true) {
-        const ev = nextEvent(conn, tfd) orelse {
+        const sa = drainSignalfd(sfd);
+        if (sa.terminate) {
+            std.log.info("signal received, exiting wm", .{});
+            clean_quit = true;
+            break :event_loop;
+        }
+        const ev = nextEvent(conn, tfd, sfd) orelse {
             if (c.xcb_connection_has_error(conn) != 0) {
                 std.log.err("X connection lost (error {d}); exiting without cleanup; check the X server and rerun allinwm", .{c.xcb_connection_has_error(conn)});
                 connection_lost = true;
