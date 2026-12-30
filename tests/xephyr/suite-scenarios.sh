@@ -28,6 +28,18 @@ check_eq "multiple windows: second window active" "$(active_window)" "$WB"
 check_eq "multiple windows: first window still mapped" "$(map_of "$WA")" "2"
 check_eq "multiple windows: second window still mapped" "$(map_of "$WB")" "2"
 
+# --- Scenario: CSD vs SSD consistency ---
+start_client SCEN_CSD 120 360 csd
+WCSD=$LAST_WIN
+sleep 0.5
+check_eq "csd/ssd: CSD client has no frame" "$(frame_of "$WCSD")" ""
+check_eq "csd/ssd: CSD client mapped" "$(map_of "$WCSD")" "2"
+check_eq "csd/ssd: CSD client active" "$(active_window)" "$WCSD"
+check_eq "csd/ssd: SSD client still framed" "$(frame_of "$WB")" "$FB"
+keys q
+sleep 0.4
+check_eq "csd/ssd: closing CSD restores SSD focus" "$(active_window)" "$WB"
+
 # --- Scenario: common shortcuts (minimize/restore via Super+m) ---
 keys m
 sleep 0.45
