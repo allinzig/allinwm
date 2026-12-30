@@ -2933,8 +2933,26 @@ fn focusWindow(conn: *c.xcb_connection_t, clients: *model.ClientList, current_de
     const mode = logic.focusInputMode(hints.input, take_focus_supported);
     setFrameColor(conn, clients, win, g_config.focus_color);
     switch (mode) {
-        .input => _ = c.xcb_set_input_focus(conn, c.XCB_INPUT_FOCUS_POINTER_ROOT, win, c.XCB_CURRENT_TIME),
+        .input => {
+            _ = c.xcb_set_input_focus(conn, c.XCB_INPUT_FOCUS_POINTER_ROOT, win, c.XCB_CURRENT_TIME);
+            // Locally Active apps may also listen for WM_TAKE_FOCUS.
+            if (take_focus_supported) {
+                if (internAtom(conn, shared.atoms.wm_protocols)) |wm_protocols| {
+                    if (internAtom(conn, shared.atoms.wm_take_focus)) |take_focus| {
+                        var ev: c.xcb_client_message_event_t = std.mem.zeroes(c.xcb_client_message_event_t);
+                        ev.response_type = c.XCB_CLIENT_MESSAGE;
+                        ev.format = 32;
+                        ev.window = win;
+                        ev.type = wm_protocols;
+                        ev.data.data32[0] = take_focus;
+                        ev.data.data32[1] = c.XCB_CURRENT_TIME;
+                        _ = c.xcb_send_event(conn, 0, win, c.XCB_EVENT_MASK_NO_EVENT, @ptrCast(&ev));
+                    }
+                }
+            }
+        },
         .take_focus => {
+            // Globally Active: do not set input focus; send WM_TAKE_FOCUS.
             if (internAtom(conn, shared.atoms.wm_protocols)) |wm_protocols| {
                 if (internAtom(conn, shared.atoms.wm_take_focus)) |take_focus| {
                     var ev: c.xcb_client_message_event_t = std.mem.zeroes(c.xcb_client_message_event_t);
@@ -3476,23 +3494,25 @@ fn handleKeyAction(
         },
         .cycle_next => {
             if (clients.mruNext(focused.*, current_desktop.*)) |next| {
+                raiseWindow(conn, clients, next);
                 const focus_target = focusWindow(conn, clients, current_desktop.*, focused.*, next);
-                raiseWindow(conn, clients, focus_target);
                 publishActiveWindow(conn, screen.root, focus_target);
                 publishClientList(conn, screen.root, clients);
                 if (focus_target != 0) clients.mruBump(focus_target);
                 focused.* = focus_target;
+                _ = c.xcb_flush(conn);
             }
             return false;
         },
         .cycle_prev => {
             if (clients.mruPrev(focused.*, current_desktop.*)) |next| {
+                raiseWindow(conn, clients, next);
                 const focus_target = focusWindow(conn, clients, current_desktop.*, focused.*, next);
-                raiseWindow(conn, clients, focus_target);
                 publishActiveWindow(conn, screen.root, focus_target);
                 publishClientList(conn, screen.root, clients);
                 if (focus_target != 0) clients.mruBump(focus_target);
                 focused.* = focus_target;
+                _ = c.xcb_flush(conn);
             }
             return false;
         },
