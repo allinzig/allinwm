@@ -4248,7 +4248,7 @@ fn loadConfigFile(path: []const u8) bool {
     path_z[path.len] = 0;
     const f = c.fopen(@ptrCast(path_z[0..path.len :0].ptr), "r") orelse return false;
     defer _ = c.fclose(f);
-    var buf: [16384]u8 = undefined;
+    var buf: [1024]u8 = undefined;
     const raw_n = c.fread(&buf, 1, buf.len, f);
     if (raw_n == 0) return true;
     var n: usize = @intCast(raw_n);
@@ -4269,7 +4269,9 @@ fn loadConfigFile(path: []const u8) bool {
             const val = l["terminal=".len..];
             switch (logic.config.terminalCommandLenDecision(val.len, g_config.terminal.len)) {
                 .use_default => {
-                    recordConfigError("config {s}:{d}: terminal is empty", .{ path, line_no });
+                    std.log.warn("config {s}:{d}: terminal is empty, using default", .{ path, line_no });
+                    @memcpy(g_config.terminal[0..default_terminal_cmd.len], default_terminal_cmd);
+                    g_config.terminal_len = default_terminal_cmd.len;
                     continue;
                 },
                 .truncate => {
@@ -4332,26 +4334,30 @@ fn loadConfigFile(path: []const u8) bool {
         } else if (std.mem.startsWith(u8, l, "desktops=")) {
             const val = l["desktops=".len..];
             const n_desktops = logic.config.parseDesktops(val) orelse {
-                recordConfigError("config {s}:{d}: desktops must be 1-9", .{ path, line_no });
+                std.log.warn("config {s}:{d}: desktops must be 1-9", .{ path, line_no });
+                g_config.desktops = default_desktops;
                 continue;
             };
             g_config.desktops = n_desktops;
         } else if (std.mem.startsWith(u8, l, "focus_color=")) {
             const val = parseColor(l["focus_color=".len..]) orelse {
-                recordConfigError("config {s}:{d}: focus_color must be hex (e.g. 4a90d9)", .{ path, line_no });
+                std.log.warn("config {s}:{d}: focus_color must be hex (e.g. 4a90d9)", .{ path, line_no });
+                g_config.focus_color = default_focus_color;
                 continue;
             };
             g_config.focus_color = val;
         } else if (std.mem.startsWith(u8, l, "normal_color=")) {
             const val = parseColor(l["normal_color=".len..]) orelse {
-                recordConfigError("config {s}:{d}: normal_color must be hex (e.g. 2d2d2d)", .{ path, line_no });
+                std.log.warn("config {s}:{d}: normal_color must be hex (e.g. 2d2d2d)", .{ path, line_no });
+                g_config.normal_color = default_normal_color;
                 continue;
             };
             g_config.normal_color = val;
         } else if (std.mem.startsWith(u8, l, "focus_follows_mouse=")) {
             const val = l["focus_follows_mouse=".len..];
             const parsed = logic.config.parseBoolStrict(val) orelse {
-                recordConfigError("config {s}:{d}: focus_follows_mouse must be 0/1/true/false", .{ path, line_no });
+                std.log.warn("config {s}:{d}: focus_follows_mouse must be 0/1/true/false", .{ path, line_no });
+                g_config.focus_follows_mouse = default_focus_follows_mouse;
                 continue;
             };
             g_config.focus_follows_mouse = parsed;
@@ -4365,7 +4371,8 @@ fn loadConfigFile(path: []const u8) bool {
         } else if (std.mem.startsWith(u8, l, "border_width=")) {
             const val = l["border_width=".len..];
             const bw = logic.config.parseBorderWidth(val) orelse {
-                recordConfigError("config {s}:{d}: border_width must be 0-32", .{ path, line_no });
+                std.log.warn("config {s}:{d}: border_width must be 0-32", .{ path, line_no });
+                g_config.border_width = default_border_width;
                 continue;
             };
             g_config.border_width = bw;
@@ -4390,15 +4397,15 @@ fn loadConfigFile(path: []const u8) bool {
             const action_name = rest[0..eq];
             const spec_str = rest[eq + 1 ..];
             const action = logic.actionFromName(action_name) orelse {
-                recordConfigError("config {s}:{d}: unknown bind action '{s}'", .{ path, line_no, action_name });
+                std.log.warn("config {s}:{d}: unknown bind action '{s}'", .{ path, line_no, action_name });
                 continue;
             };
             const spec = logic.parseBindingSpec(spec_str) orelse {
-                recordConfigError("config {s}:{d}: invalid binding spec for '{s}': {s}", .{ path, line_no, action_name, spec_str });
+                std.log.warn("config {s}:{d}: invalid binding spec for '{s}': {s}", .{ path, line_no, action_name, spec_str });
                 continue;
             };
             if (keysymFromName(spec.keyName()) == null) {
-                recordConfigError("config {s}:{d}: unknown key name '{s}' in binding for '{s}'", .{ path, line_no, spec.keyName(), action_name });
+                std.log.warn("config {s}:{d}: unknown key name '{s}' in binding for '{s}'", .{ path, line_no, spec.keyName(), action_name });
                 continue;
             }
             // Reject duplicate mod+key used by a different action (keep previous/default for this entry).
@@ -4411,7 +4418,7 @@ fn loadConfigFile(path: []const u8) bool {
                 }
             }
             if (conflict) |cact| {
-                recordConfigError("config {s}:{d}: duplicate binding '{s}' conflicts with action '{s}'", .{ path, line_no, spec_str, logic.actionName(cact.kind) });
+                std.log.warn("config {s}:{d}: duplicate binding '{s}' conflicts with action '{s}'; keeping previous binding for '{s}'", .{ path, line_no, spec_str, logic.actionName(cact.kind), action_name });
                 continue;
             }
             g_config.setBinding(action, spec);
