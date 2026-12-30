@@ -1218,20 +1218,39 @@ fn readBoolHint(conn: *c.xcb_connection_t, win: c.xcb_window_t, atom: c.xcb_atom
     return p[0] != 0;
 }
 
+fn hintSourceWindow(conn: *c.xcb_connection_t, win: c.xcb_window_t, atoms: Atoms) c.xcb_window_t {
+    const cookie = c.xcb_query_tree(conn, win);
+    const tree = c.xcb_query_tree_reply(conn, cookie, null) orelse return win;
+    defer c.free(tree);
+    const children = c.xcb_query_tree_children(tree);
+    const raw_len = c.xcb_query_tree_children_length(tree);
+    const n: usize = if (raw_len > 0) @intCast(raw_len) else 0;
+    for (0..n) |j| {
+        const child = children[j];
+        if (getAtomProp(conn, child, atoms.net_wm_window_type) != 0) return child;
+        if (getWindowOpacity(conn, child, atoms.net_wm_window_opacity) != 0xFFFFFFFF) return child;
+        // Frame buttons created by AllinWM have no EWMH type; skip them.
+        // A managed client child usually has _NET_WM_STATE or _NET_WM_WINDOW_TYPE.
+        if (hasAtom(conn, child, atoms.net_wm_state, atoms.net_wm_state_fullscreen)) return child;
+    }
+    return win;
+}
+
 fn updateWindowHints(conn: *c.xcb_connection_t, w: *model.Win, atoms: Atoms) void {
-    const wtype = getAtomProp(conn, w.id, atoms.net_wm_window_type);
+    const hint_win = hintSourceWindow(conn, w.id, atoms);
+    const wtype = getAtomProp(conn, hint_win, atoms.net_wm_window_type);
     w.is_dock = (wtype != 0 and wtype == atoms.net_wm_window_type_dock);
     w.is_desktop = (wtype != 0 and wtype == atoms.net_wm_window_type_desktop);
-    w.is_fullscreen = hasAtom(conn, w.id, atoms.net_wm_state, atoms.net_wm_state_fullscreen);
-    w.opacity = getWindowOpacity(conn, w.id, atoms.net_wm_window_opacity);
+    w.is_fullscreen = hasAtom(conn, hint_win, atoms.net_wm_state, atoms.net_wm_state_fullscreen);
+    w.opacity = getWindowOpacity(conn, hint_win, atoms.net_wm_window_opacity);
 
     // COMP-14: optional _ALLINWM_* hints with sensible defaults
     const corners_enabled = !g_no_round_corners and !(g_corner_radius <= 0.0);
     const def_radius: f32 = if (w.is_dock or w.is_desktop or w.is_fullscreen or !corners_enabled) 0 else g_corner_radius;
-    w.corner_radius = if (corners_enabled) readCornerRadius(conn, w.id, atoms.allinwm_corner_radius, def_radius) else 0;
+    w.corner_radius = if (corners_enabled) readCornerRadius(conn, hint_win, atoms.allinwm_corner_radius, def_radius) else 0;
     // auto-skip corners for fullscreen/maximized/dock/desktop (COMP-09)
     if (w.is_dock or w.is_desktop or w.is_fullscreen) w.corner_radius = 0;
-    w.blur = readBoolHint(conn, w.id, atoms.allinwm_blur, w.argb and !w.is_dock);
+    w.blur = readBoolHint(conn, hint_win, atoms.allinwm_blur, w.argb and !w.is_dock);
 }
 
 fn attachDamage(conn: *c.xcb_connection_t, w: *model.Win) void {
