@@ -160,4 +160,14 @@ xdotool key super+1
 sleep 0.35
 check_eq "chord returns to desktop 1" "$(current_desktop)" "0"
 
+# ctl ws-next/ws-prev must reliably deliver ClientMessages and wrap desktops.
+for i in 1 2 3 4; do
+  "$BIN" ctl ws-next
+  sleep 0.2
+  check_eq "ctl ws-next step $i" "$(current_desktop)" "$(( i % 4 ))"
+done
+"$BIN" ctl ws-prev
+sleep 0.2
+check_eq "ctl ws-prev wraps back" "$(current_desktop)" "3"
+
 common_finish

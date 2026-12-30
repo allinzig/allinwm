@@ -167,7 +167,11 @@ pub fn runCtl(argv: []const []const u8) CtlError!u8 {
             ev.data.data32[1] = @intCast(wire.arg);
             const mask: u32 = c.XCB_EVENT_MASK_SUBSTRUCTURE_REDIRECT | c.XCB_EVENT_MASK_SUBSTRUCTURE_NOTIFY;
             _ = c.xcb_send_event(conn, 0, root, mask, @ptrCast(&ev));
-            _ = c.xcb_flush(conn);
+            // Round-trip so the X server has processed the SendEvent request before
+            // disconnect; xcb_flush alone can leave it unsent when the socket would block.
+            const focus_cookie = c.xcb_get_input_focus(conn);
+            const focus_reply = c.xcb_get_input_focus_reply(conn, focus_cookie, null);
+            if (focus_reply != null) std.c.free(focus_reply);
             return 0;
         },
     }
