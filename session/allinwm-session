@@ -1,0 +1,14 @@
+#!/bin/sh
+# Session wrapper for AllinWM under SDDM/Xinit.
+# SDDM often sets XAUTHORITY to a temp file; some apps expect ~/.Xauthority.
+if [ -n "${DISPLAY:-}" ] && [ -n "${XAUTHORITY:-}" ] && [ "${XAUTHORITY}" != "${HOME:-}/.Xauthority" ]; then
+    if command -v xauth >/dev/null 2>&1; then
+        xauth -f "$XAUTHORITY" nextract - "$DISPLAY" 2>/dev/null | xauth -f "$HOME/.Xauthority" nmerge - 2>/dev/null || true
+    else
+        cp "$XAUTHORITY" "$HOME/.Xauthority" 2>/dev/null || true
+    fi
+    chmod 600 "$HOME/.Xauthority" 2>/dev/null || true
+    export XAUTHORITY="$HOME/.Xauthority"
+fi
+export XDG_SESSION_TYPE="${XDG_SESSION_TYPE:-x11}"
+exec allinwm "$@"

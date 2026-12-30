@@ -190,7 +190,28 @@ chmod 0755 "$install_tmp"
 mv -f "$install_tmp" "$INSTALL_DIR/allinwm"
 install_tmp=""
 
+# Session wrapper: SDDM often uses a temp XAUTHORITY; some apps expect ~/.Xauthority.
+session_wrapper_tmp="$(mktemp "$INSTALL_DIR/.allinwm-session.XXXXXX")"
+cat > "$session_wrapper_tmp" <<WRAP
+#!/bin/sh
+# Session wrapper for AllinWM under SDDM/Xinit.
+if [ -n "\${DISPLAY:-}" ] && [ -n "\${XAUTHORITY:-}" ] && [ "\${XAUTHORITY}" != "\${HOME:-}/.Xauthority" ]; then
+    if command -v xauth >/dev/null 2>&1; then
+        xauth -f "\$XAUTHORITY" nextract - "\$DISPLAY" 2>/dev/null | xauth -f "\$HOME/.Xauthority" nmerge - 2>/dev/null || true
+    else
+        cp "\$XAUTHORITY" "\$HOME/.Xauthority" 2>/dev/null || true
+    fi
+    chmod 600 "\$HOME/.Xauthority" 2>/dev/null || true
+    export XAUTHORITY="\$HOME/.Xauthority"
+fi
+export XDG_SESSION_TYPE="\${XDG_SESSION_TYPE:-x11}"
+exec "$INSTALL_DIR/allinwm" "\$@"
+WRAP
+chmod 0755 "$session_wrapper_tmp"
+mv -f "$session_wrapper_tmp" "$INSTALL_DIR/allinwm-session"
+
 echo "Installed allinwm to $INSTALL_DIR/allinwm"
+echo "Installed session wrapper to $INSTALL_DIR/allinwm-session"
 
 session_dir="${ALLINWM_SESSION_DIR:-}"
 if [ -z "$session_dir" ]; then
@@ -204,17 +225,20 @@ if [ -z "$session_dir" ]; then
 fi
 
 session_tmp="$tmpdir/allinwm.desktop"
-exec_path="$INSTALL_DIR/allinwm"
+exec_path="$INSTALL_DIR/allinwm-session"
+tryexec_path="$INSTALL_DIR/allinwm"
 # Desktop entry Exec/TryExec: escape spaces for paths with spaces.
 exec_escaped=$(printf '%s' "$exec_path" | sed 's/ /\\s/g; s/	/\\t/g')
+tryexec_escaped=$(printf '%s' "$tryexec_path" | sed 's/ /\\s/g; s/	/\\t/g')
 cat > "$session_tmp" <<EOF
 [Desktop Entry]
 Name=AllinWM
 Comment=Modular Zig X11 window manager
 Exec=$exec_escaped
-TryExec=$exec_escaped
+TryExec=$tryexec_escaped
 Type=Application
 DesktopNames=AllinWM
+X-GDM-SessionRegisters=true
 EOF
 
 installed_session=""
@@ -233,7 +257,7 @@ case "${installed_session:-}" in
             echo "SDDM reads /usr/share/xsessions; to make AllinWM appear in SDDM, run:"
             echo "  sudo install -Dm644 '$installed_session' /usr/share/xsessions/allinwm.desktop"
         else
-            echo "SDDM reads /usr/share/xsessions; to make AllinWM appear in SDDM, create /usr/share/xsessions/allinwm.desktop with Exec=$INSTALL_DIR/allinwm"
+            echo "SDDM reads /usr/share/xsessions; to make AllinWM appear in SDDM, create /usr/share/xsessions/allinwm.desktop with Exec=$INSTALL_DIR/allinwm-session"
         fi
         ;;
 esac

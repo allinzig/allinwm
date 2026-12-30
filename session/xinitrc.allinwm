@@ -1,4 +1,13 @@
 #!/bin/sh
 # Example ~/.xinitrc for standalone AllinWM (X11)
-export XDG_SESSION_TYPE=x11
+export XDG_SESSION_TYPE="${XDG_SESSION_TYPE:-x11}"
+if [ -n "${DISPLAY:-}" ] && [ -n "${XAUTHORITY:-}" ] && [ "${XAUTHORITY}" != "${HOME:-}/.Xauthority" ]; then
+    if command -v xauth >/dev/null 2>&1; then
+        xauth -f "$XAUTHORITY" nextract - "$DISPLAY" 2>/dev/null | xauth -f "$HOME/.Xauthority" nmerge - 2>/dev/null || true
+    else
+        cp "$XAUTHORITY" "$HOME/.Xauthority" 2>/dev/null || true
+    fi
+    chmod 600 "$HOME/.Xauthority" 2>/dev/null || true
+    export XAUTHORITY="$HOME/.Xauthority"
+fi
 exec allinwm

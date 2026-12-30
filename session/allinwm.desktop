@@ -1,7 +1,8 @@
 [Desktop Entry]
 Name=AllinWM
 Comment=Modular Zig X11 window manager
-Exec=allinwm
+Exec=allinwm-session
 TryExec=allinwm
 Type=Application
 DesktopNames=AllinWM
+X-GDM-SessionRegisters=true
