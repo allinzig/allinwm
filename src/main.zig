@@ -133,7 +133,7 @@ pub fn main(init: std.process.Init) !void {
     var ctl_n: usize = 0;
     for (raw) |a| {
         const s: []const u8 = a;
-        if (std.mem.eql(u8, s, "--version") or std.mem.eql(u8, s, "-V")) {
+        if (std.mem.eql(u8, s, "--version") or std.mem.eql(u8, s, "-V") or std.mem.eql(u8, s, "version")) {
             std.debug.print("{s} {s}\n", .{ shared.brand.name, shared.brand.version });
             return;
         }
