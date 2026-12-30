@@ -36,6 +36,141 @@ pub const RandrInfo = struct {
     has_monitors: bool = false,
 };
 
+pub const CtlError = error{
+    ConnectFailed,
+    NoScreen,
+    UnknownCommand,
+    MissingArg,
+    InvalidArg,
+    WmNotRunning,
+    CommandFailed,
+};
+
+fn internAtomCtl(conn: *c.xcb_connection_t, name: [:0]const u8) c.xcb_atom_t {
+    const cookie = c.xcb_intern_atom(conn, 0, @intCast(name.len), name.ptr);
+    const reply = c.xcb_intern_atom_reply(conn, cookie, null);
+    if (reply == null) return 0;
+    defer c.free(reply);
+    return reply.*.atom;
+}
+
+fn readCardinal(conn: *c.xcb_connection_t, window: c.xcb_window_t, prop: c.xcb_atom_t) ?u32 {
+    if (prop == 0) return null;
+    const cookie = c.xcb_get_property(conn, 0, window, prop, c.XCB_ATOM_CARDINAL, 0, 1);
+    const reply = c.xcb_get_property_reply(conn, cookie, null);
+    if (reply == null) return null;
+    defer c.free(reply);
+    if (reply.*.format != 32 or c.xcb_get_property_value_length(reply) < @sizeOf(u32)) return null;
+    const ptr: [*]const u8 = @ptrCast(c.xcb_get_property_value(reply));
+    var v: u32 = 0;
+    @memcpy(std.mem.asBytes(&v), ptr[0..@sizeOf(u32)]);
+    return v;
+}
+
+fn readWindowProp(conn: *c.xcb_connection_t, window: c.xcb_window_t, prop: c.xcb_atom_t) ?u32 {
+    if (prop == 0) return null;
+    const cookie = c.xcb_get_property(conn, 0, window, prop, c.XCB_ATOM_WINDOW, 0, 1);
+    const reply = c.xcb_get_property_reply(conn, cookie, null);
+    if (reply == null) return null;
+    defer c.free(reply);
+    if (reply.*.format != 32 or c.xcb_get_property_value_length(reply) < @sizeOf(u32)) return null;
+    const ptr: [*]const u8 = @ptrCast(c.xcb_get_property_value(reply));
+    var v: u32 = 0;
+    @memcpy(std.mem.asBytes(&v), ptr[0..@sizeOf(u32)]);
+    return v;
+}
+
+fn readTextProp(conn: *c.xcb_connection_t, window: c.xcb_window_t, prop: c.xcb_atom_t, prop_type: c.xcb_atom_t, buf: []u8) []const u8 {
+    if (prop == 0 or prop_type == 0) return "";
+    const cookie = c.xcb_get_property(conn, 0, window, prop, prop_type, 0, @intCast(@min(buf.len, 1024)));
+    const reply = c.xcb_get_property_reply(conn, cookie, null);
+    if (reply == null) return "";
+    defer c.free(reply);
+    const len = c.xcb_get_property_value_length(reply);
+    if (len <= 0) return "";
+    const n: usize = @min(buf.len, @as(usize, @intCast(len)));
+    const ptr: [*]const u8 = @ptrCast(c.xcb_get_property_value(reply));
+    @memcpy(buf[0..n], ptr[0..n]);
+    return buf[0..n];
+}
+
+fn readClientListCount(conn: *c.xcb_connection_t, root: c.xcb_window_t, prop: c.xcb_atom_t) usize {
+    if (prop == 0) return 0;
+    const cookie = c.xcb_get_property(conn, 0, root, prop, c.XCB_ATOM_WINDOW, 0, 4096);
+    const reply = c.xcb_get_property_reply(conn, cookie, null);
+    if (reply == null) return 0;
+    defer c.free(reply);
+    const len = c.xcb_get_property_value_length(reply);
+    if (len <= 0) return 0;
+    return @intCast(@divTrunc(len, @as(c_int, @sizeOf(c.xcb_window_t))));
+}
+
+pub fn runCtl(argv: []const []const u8) CtlError!u8 {
+    const action = shared.ctl.parse(argv) catch |err| return switch (err) {
+        error.UnknownCommand => error.UnknownCommand,
+        error.MissingArg => error.MissingArg,
+        error.InvalidArg => error.InvalidArg,
+    };
+
+    var screen_idx: c_int = 0;
+    const conn = c.xcb_connect(null, &screen_idx) orelse return error.ConnectFailed;
+    defer c.xcb_disconnect(conn);
+    if (c.xcb_connection_has_error(conn) != 0) return error.ConnectFailed;
+
+    const setup = c.xcb_get_setup(conn);
+    var it = c.xcb_setup_roots_iterator(setup);
+    var i: c_int = 0;
+    while (i < screen_idx) : (i += 1) c.xcb_screen_next(&it);
+    const screen = it.data;
+    if (screen == null) return error.NoScreen;
+    const root = screen.*.root;
+
+    const atom_net_current = internAtomCtl(conn, shared.atoms.net_current_desktop);
+    const atom_net_active = internAtomCtl(conn, shared.atoms.net_active_window);
+    const atom_net_num = internAtomCtl(conn, shared.atoms.net_number_of_desktops);
+    const atom_net_clients = internAtomCtl(conn, shared.atoms.net_client_list);
+    const atom_utf8 = internAtomCtl(conn, shared.atoms.utf8_string);
+    const atom_cfg = internAtomCtl(conn, shared.atoms.allinwm_config_status);
+    const atom_ctl = internAtomCtl(conn, shared.atoms.allinwm_ctl);
+    const atom_supporting = internAtomCtl(conn, shared.atoms.net_supporting_wm_check);
+
+    const wm_check = readWindowProp(conn, root, atom_supporting) orelse return error.WmNotRunning;
+    if (wm_check == 0) return error.WmNotRunning;
+
+    switch (action) {
+        .status => {
+            const cur = readCardinal(conn, root, atom_net_current);
+            const num = readCardinal(conn, root, atom_net_num);
+            const active = readWindowProp(conn, root, atom_net_active) orelse 0;
+            const clients = readClientListCount(conn, root, atom_net_clients);
+            var cfg_buf: [256]u8 = undefined;
+            const cfg = readTextProp(conn, root, atom_cfg, atom_utf8, &cfg_buf);
+            std.debug.print("desktop={d}/{d} active=0x{x} clients={d} config={s}\n", .{
+                cur orelse 0,
+                num orelse 0,
+                active,
+                clients,
+                if (cfg.len == 0) "(none)" else cfg,
+            });
+            return 0;
+        },
+        else => {
+            const wire = shared.ctl.toWire(action) orelse return 0;
+            var ev: c.xcb_client_message_event_t = std.mem.zeroes(c.xcb_client_message_event_t);
+            ev.response_type = c.XCB_CLIENT_MESSAGE;
+            ev.format = 32;
+            ev.window = root;
+            ev.type = atom_ctl;
+            ev.data.data32[0] = @intCast(@intFromEnum(wire.cmd));
+            ev.data.data32[1] = @intCast(wire.arg);
+            const mask: u32 = c.XCB_EVENT_MASK_SUBSTRUCTURE_REDIRECT | c.XCB_EVENT_MASK_SUBSTRUCTURE_NOTIFY;
+            _ = c.xcb_send_event(conn, 0, root, mask, @ptrCast(&ev));
+            _ = c.xcb_flush(conn);
+            return 0;
+        },
+    }
+}
+
 pub fn run(replace: bool) Error!void {
     loadConfig();
     var preferred_screen: c_int = 0;
@@ -832,7 +967,9 @@ fn eventLoop(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, screen_num: c_i
             },
             c.XCB_CLIENT_MESSAGE => {
                 const e: *c.xcb_client_message_event_t = @ptrCast(@alignCast(ev));
-                current_desktop = handleClientMessage(conn, screen, &clients, monitors, e, current_desktop, desktop_count, &focused, &drag_win, &drag_frame, &drag_mode, &drag_start_rx, &drag_start_ry, &drag_start_x, &drag_start_y, &drag_start_w, &drag_start_h);
+                if (!handleAllinwmCtl(conn, screen, &clients, monitors, e, &current_desktop, &desktop_count, &focused)) {
+                    current_desktop = handleClientMessage(conn, screen, &clients, monitors, e, current_desktop, desktop_count, &focused, &drag_win, &drag_frame, &drag_mode, &drag_start_rx, &drag_start_ry, &drag_start_x, &drag_start_y, &drag_start_w, &drag_start_h);
+                }
             },
             c.XCB_PROPERTY_NOTIFY => {
                 const e: *c.xcb_property_notify_event_t = @ptrCast(@alignCast(ev));
@@ -1275,6 +1412,53 @@ fn applyWorkAreaToClients(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, cl
             applyRectToClient(conn, clients, cw, nr, false);
         }
     }
+}
+
+fn handleAllinwmCtl(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, clients: *model.ClientList, monitors: *const model.MonitorList, e: *c.xcb_client_message_event_t, current_desktop: *u32, desktop_count: *u32, focused: *c.xcb_window_t) bool {
+    const ctl_atom = internAtom(conn, shared.atoms.allinwm_ctl) orelse return false;
+    if (e.type != ctl_atom) return false;
+
+    const cmd: shared.ctl.Cmd = @enumFromInt(e.data.data32[0]);
+    const arg: u32 = @bitCast(e.data.data32[1]);
+    switch (cmd) {
+        .reload => {
+            reloadConfig(conn, screen, clients, focused, current_desktop, desktop_count);
+        },
+        .close_active => {
+            if (isActionTarget(clients, focused.*, current_desktop.*)) {
+                closeWindow(conn, clients, focused.*);
+            }
+        },
+        .switch_desktop => {
+            if (arg >= desktop_count.* or arg == current_desktop.*) return true;
+            if (focused.* != 0 and focused.* != screen.*.root) {
+                if (modalBlocker(clients, current_desktop.*, focused.*) != null) return true;
+                if (clients.state(focused.*)) |fst| {
+                    if (fst.modal) return true;
+                }
+            }
+            focused.* = switchDesktop(conn, screen, clients, focused.*, arg);
+            current_desktop.* = arg;
+        },
+        .toggle_fullscreen => {
+            if (isActionTarget(clients, focused.*, current_desktop.*)) {
+                toggleFullscreen(conn, screen, clients, monitors, focused.*, current_desktop.*);
+            }
+        },
+        .focus_window => {
+            const win: c.xcb_window_t = @intCast(arg);
+            if (win != 0 and clients.contains(win)) {
+                const desk = clients.desktopOf(win) orelse current_desktop.*;
+                if (desk != 0xFFFFFFFF and desk != current_desktop.*) {
+                    focused.* = switchDesktop(conn, screen, clients, focused.*, desk);
+                    current_desktop.* = desk;
+                }
+                focused.* = focusWindow(conn, clients, current_desktop.*, focused.*, win);
+            }
+        },
+        _ => return true,
+    }
+    return true;
 }
 
 fn handleClientMessage(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, clients: *model.ClientList, monitors: *const model.MonitorList, e: *c.xcb_client_message_event_t, current_desktop: u32, desktop_count: u32, focused: *c.xcb_window_t, drag_win: *c.xcb_window_t, drag_frame: *c.xcb_window_t, drag_mode: *DragMode, drag_start_rx: *i16, drag_start_ry: *i16, drag_start_x: *i16, drag_start_y: *i16, drag_start_w: *u16, drag_start_h: *u16) u32 {

@@ -63,6 +63,22 @@ fn runShellMode(mode: ?[]const u8) !u8 {
     return 0;
 }
 
+fn runCtl(argv: []const []const u8) !u8 {
+    return wm_x11.runCtl(argv) catch |err| {
+        const hint: []const u8 = switch (err) {
+            error.ConnectFailed => "cannot reach the X server; check DISPLAY and that the X server is running",
+            error.NoScreen => "the X display has no usable screen",
+            error.UnknownCommand => "unknown ctl command (try: status, reload, close, switch-desktop <n>, toggle-fullscreen, focus <winid>)",
+            error.MissingArg => "missing argument for ctl command",
+            error.InvalidArg => "invalid argument for ctl command",
+            error.WmNotRunning => "no running allinwm WM found on this display",
+            error.CommandFailed => "WM did not accept the control command",
+        };
+        std.log.err("ctl: {s}: {s}", .{ @errorName(err), hint });
+        return 1;
+    };
+}
+
 const comp_cmd = args.Command{
     .name = "comp",
     .about = "Run the X11 compositor",
@@ -111,6 +127,9 @@ pub fn main(init: std.process.Init) !void {
     var cmd: ?[]const u8 = null;
     var shell_mode: ?[]const u8 = null;
     var saw_shell = false;
+    var saw_ctl = false;
+    var ctl_args: [8][]const u8 = undefined;
+    var ctl_n: usize = 0;
     for (raw) |a| {
         const s: []const u8 = a;
         if (std.mem.eql(u8, s, "--version") or std.mem.eql(u8, s, "-V")) {
@@ -122,12 +141,23 @@ pub fn main(init: std.process.Init) !void {
             continue;
         }
         if (cmd == null and std.mem.eql(u8, s, "comp")) cmd = s;
+        if (cmd == null and std.mem.eql(u8, s, "ctl")) {
+            cmd = s;
+            saw_ctl = true;
+            buf[n] = s;
+            n += 1;
+            continue;
+        }
         if (cmd == null and std.mem.eql(u8, s, "shell")) {
             cmd = s;
             saw_shell = true;
             buf[n] = s;
             n += 1;
             continue;
+        }
+        if (saw_ctl and ctl_n < ctl_args.len) {
+            ctl_args[ctl_n] = s;
+            ctl_n += 1;
         }
         if (saw_shell and shell_mode == null) {
             if (std.mem.eql(u8, s, "--actions") or std.mem.eql(u8, s, "actions") or
@@ -142,6 +172,21 @@ pub fn main(init: std.process.Init) !void {
         n += 1;
     }
     if (help) {
+        if (saw_ctl) {
+            std.debug.print(
+                \\{s} ctl - control/query a running allinwm instance
+                \\
+                \\Usage:
+                \\  allinwm ctl status
+                \\  allinwm ctl reload
+                \\  allinwm ctl close
+                \\  allinwm ctl switch-desktop <n>
+                \\  allinwm ctl toggle-fullscreen
+                \\  allinwm ctl focus <window-id>
+                \\
+            , .{shared.brand.name});
+            return;
+        }
         if (saw_shell) {
             std.debug.print(
                 \\{s} shell - discoverable shell overlay (independent process)
@@ -165,6 +210,11 @@ pub fn main(init: std.process.Init) !void {
             const h = [_][]const u8{"help"};
             _ = root.execute(init.arena.allocator(), &h) catch {};
         }
+        return;
+    }
+    if (saw_ctl) {
+        const code = try runCtl(ctl_args[0..ctl_n]);
+        if (code != 0) std.process.exit(code);
         return;
     }
     if (saw_shell) {
