@@ -258,7 +258,7 @@ fn becomeWm(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, screen_num: c_in
     _ = c.xcb_flush(conn);
 
     // Claim SubstructureRedirect on root; retry briefly when replacing.
-    const mask: u32 = c.XCB_EVENT_MASK_SUBSTRUCTURE_REDIRECT | c.XCB_EVENT_MASK_SUBSTRUCTURE_NOTIFY | c.XCB_EVENT_MASK_PROPERTY_CHANGE;
+    const mask: u32 = c.XCB_EVENT_MASK_SUBSTRUCTURE_REDIRECT | c.XCB_EVENT_MASK_SUBSTRUCTURE_NOTIFY | c.XCB_EVENT_MASK_PROPERTY_CHANGE | c.XCB_EVENT_MASK_BUTTON_PRESS;
     const value = [_]u32{mask};
     var attempts: u8 = if (replace and old_owner != c.XCB_NONE) 50 else 1;
     while (attempts > 0) : (attempts -= 1) {
@@ -268,6 +268,9 @@ fn becomeWm(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, screen_num: c_in
             setupEwmh(conn, screen);
             initXkb(conn);
             grabKeys(conn, screen.root);
+            // Root wheel buttons: optional desktop switching (handler checks config).
+            _ = c.xcb_grab_button(conn, 0, screen.root, c.XCB_EVENT_MASK_BUTTON_PRESS, c.XCB_GRAB_MODE_ASYNC, c.XCB_GRAB_MODE_ASYNC, c.XCB_NONE, c.XCB_NONE, 4, c.XCB_MOD_MASK_ANY);
+            _ = c.xcb_grab_button(conn, 0, screen.root, c.XCB_EVENT_MASK_BUTTON_PRESS, c.XCB_GRAB_MODE_ASYNC, c.XCB_GRAB_MODE_ASYNC, c.XCB_NONE, c.XCB_NONE, 5, c.XCB_MOD_MASK_ANY);
             return wm_s_atom;
         }
         std.c.free(err);
@@ -994,7 +997,20 @@ fn eventLoop(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, screen_num: c_i
             },
             c.XCB_BUTTON_PRESS => {
                 const e: *c.xcb_button_press_event_t = @ptrCast(@alignCast(ev));
-                handleButtonPress(conn, screen, &clients, monitors, e, current_desktop, &focused, &drag_win, &drag_frame, &drag_mode, &drag_start_rx, &drag_start_ry, &drag_start_x, &drag_start_y, &drag_start_w, &drag_start_h);
+                if (g_config.mouse_wheel_desktop_switch and (e.event == screen.root) and (e.detail == 4 or e.detail == 5)) {
+                    const delta: i32 = if (e.detail == 4) -1 else 1;
+                    const max_i: i32 = @intCast(@max(desktop_count, 1));
+                    const cur_i: i32 = @intCast(current_desktop);
+                    const next_i = @mod(cur_i + delta + max_i, max_i);
+                    const next: u32 = @intCast(next_i);
+                    if (next != current_desktop) {
+                        focused = switchDesktop(conn, screen, &clients, focused, next);
+                        current_desktop = next;
+                    }
+                    _ = c.xcb_flush(conn);
+                } else {
+                    handleButtonPress(conn, screen, &clients, monitors, e, current_desktop, &focused, &drag_win, &drag_frame, &drag_mode, &drag_start_rx, &drag_start_ry, &drag_start_x, &drag_start_y, &drag_start_w, &drag_start_h);
+                }
             },
             c.XCB_MOTION_NOTIFY => {
                 const e: *c.xcb_motion_notify_event_t = @ptrCast(@alignCast(ev));
@@ -2273,6 +2289,7 @@ const default_desktops: u32 = 4;
 const default_focus_color: u32 = 0x4a90d9;
 const default_normal_color: u32 = 0x2d2d2d;
 const default_focus_follows_mouse = false;
+const default_mouse_wheel_desktop_switch = false;
 const default_border_width: u32 = 0;
 const max_bindings: usize = 64;
 
@@ -2298,6 +2315,7 @@ const Config = struct {
     focus_color: u32 = default_focus_color,
     normal_color: u32 = default_normal_color,
     focus_follows_mouse: bool = default_focus_follows_mouse,
+    mouse_wheel_desktop_switch: bool = default_mouse_wheel_desktop_switch,
     border_width: u32 = default_border_width,
     bindings: [max_bindings]logic.Binding = undefined,
     bindings_len: usize = 0,
@@ -4069,6 +4087,13 @@ fn loadConfigFile(path: []const u8) bool {
                 continue;
             };
             g_config.focus_follows_mouse = parsed;
+        } else if (std.mem.startsWith(u8, l, "mouse_wheel_desktop_switch=")) {
+            const val = l["mouse_wheel_desktop_switch=".len..];
+            const parsed = logic.config.parseBoolStrict(val) orelse {
+                recordConfigError("config {s}:{d}: mouse_wheel_desktop_switch must be 0/1/true/false", .{ path, line_no });
+                continue;
+            };
+            g_config.mouse_wheel_desktop_switch = parsed;
         } else if (std.mem.startsWith(u8, l, "border_width=")) {
             const val = l["border_width=".len..];
             const bw = logic.config.parseBorderWidth(val) orelse {
