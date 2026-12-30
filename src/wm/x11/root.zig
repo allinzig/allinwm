@@ -777,6 +777,7 @@ fn drainSignalfd(sfd: c_int) SignalAction {
 }
 
 fn nextEvent(conn: *c.xcb_connection_t, tfd: c_int, sfd: c_int) ?*c.xcb_generic_event_t {
+    _ = sfd;
     if (c.xcb_connection_has_error(conn) != 0) return null;
     const ev = c.xcb_poll_for_event(conn);
     if (ev != null) return ev;
@@ -786,7 +787,6 @@ fn nextEvent(conn: *c.xcb_connection_t, tfd: c_int, sfd: c_int) ?*c.xcb_generic_
     var pfds = [_]c.struct_pollfd{
         .{ .fd = c.xcb_get_file_descriptor(conn), .events = c.POLLIN, .revents = 0 },
         .{ .fd = -1, .events = 0, .revents = 0 },
-        .{ .fd = -1, .events = 0, .revents = 0 },
     };
     var pn: c.nfds_t = 1;
     var tfd_idx: ?usize = null;
@@ -795,11 +795,7 @@ fn nextEvent(conn: *c.xcb_connection_t, tfd: c_int, sfd: c_int) ?*c.xcb_generic_
         tfd_idx = pn;
         pn += 1;
     }
-    if (sfd >= 0) {
-        pfds[pn] = .{ .fd = sfd, .events = c.POLLIN, .revents = 0 };
-        pn += 1;
-    }
-    // 1s timeout gives periodic wake for close-request escalation.
+    // 1s timeout gives periodic wake for close-request escalation and signal drain.
     const pr = c.poll(&pfds, pn, 1000);
     if (pr < 0) return null;
     if (tfd_idx) |ti| {
