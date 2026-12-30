@@ -2292,6 +2292,7 @@ const default_focus_follows_mouse = false;
 const default_mouse_wheel_desktop_switch = false;
 const default_border_width: u32 = 0;
 const max_bindings: usize = 64;
+const max_rules: usize = 32;
 
 const max_cmd_len: usize = 256;
 const max_config_status_len: usize = 512;
@@ -2319,6 +2320,8 @@ const Config = struct {
     border_width: u32 = default_border_width,
     bindings: [max_bindings]logic.Binding = undefined,
     bindings_len: usize = 0,
+    rules: [max_rules]logic.config.Rule = [_]logic.config.Rule{.{}} ** max_rules,
+    rules_len: usize = 0,
 
     fn terminalCmd(self: *const Config) []const u8 {
         if (self.terminal_len == 0) return default_terminal_cmd;
@@ -2392,9 +2395,36 @@ fn recordConfigError(comptime fmt: []const u8, args: anytype) void {
 fn manageWindow(conn: *c.xcb_connection_t, clients: *model.ClientList, win: c.xcb_window_t, screen: *c.xcb_screen_t, monitors: *const model.MonitorList, focused: c.xcb_window_t, current_desktop: u32, initial_desktop: ?u32, initial_state: ?model.StateFlags, adopted: bool) c.xcb_window_t {
     if (clients.contains(win)) return win;
     const kind = classifyWindow(conn, win);
-    const skip_focus = isSkipFocusKind(kind);
+    var rule_desktop: ?u32 = null;
+    var rule_skip_focus: ?bool = null;
+    var rule_fullscreen: ?bool = null;
+    var rule_borderless: ?bool = null;
+    {
+        var class_buf: [64]u8 = undefined;
+        var inst_buf: [64]u8 = undefined;
+        var name_buf: [128]u8 = undefined;
+        const cls = readWindowClass(conn, win, &inst_buf, &class_buf);
+        const name_len = readWindowTitle(conn, win, &name_buf);
+        const type_name: []const u8 = switch (kind) {
+            .normal => "normal",
+            .dock => "dock",
+            .desktop => "desktop",
+            .notification => "notification",
+            .splash => "splash",
+            .dialog => "dialog",
+        };
+        for (g_config.rules[0..g_config.rules_len]) |r| {
+            if (logic.config.ruleMatches(&r, class_buf[0..cls.class_len], inst_buf[0..cls.inst_len], name_buf[0..@as(usize, name_len)], type_name)) {
+                if (r.desktop) |d| rule_desktop = d;
+                if (r.skip_focus) |v| rule_skip_focus = v;
+                if (r.fullscreen) |v| rule_fullscreen = v;
+                if (r.borderless) |v| rule_borderless = v;
+            }
+        }
+    }
+    const skip_focus = rule_skip_focus orelse isSkipFocusKind(kind);
     const sticky = kind == .dock or kind == .desktop;
-    const framed = (kind == .normal or kind == .dialog) and !isCsdWindow(conn, win);
+    const framed = (kind == .normal or kind == .dialog) and !isCsdWindow(conn, win) and !(rule_borderless orelse false);
 
     // Capture geometry before mutating border/position (critical for --replace adoption).
     const initial_geom = if (framed or kind == .dialog) getWindowRect(conn, win) else model.Rect{};
@@ -2439,9 +2469,10 @@ fn manageWindow(conn: *c.xcb_connection_t, clients: *model.ClientList, win: c.xc
     if (fresh) {
         if (hints.iconic) init_state.hidden = true;
         if (hints.urgency) init_state.urgent = true;
+        if (rule_fullscreen) |v| init_state.fullscreen = v;
     }
     init_state.skip_focus = skip_focus;
-    const desktop: u32 = if (sticky or (fresh and init_state.sticky)) 0xFFFFFFFF else (initial_desktop orelse current_desktop);
+    const desktop: u32 = if (sticky or (fresh and init_state.sticky)) 0xFFFFFFFF else (rule_desktop orelse initial_desktop orelse current_desktop);
     const visible = !init_state.hidden and (desktop == 0xFFFFFFFF or desktop == current_desktop);
     var frame: c.xcb_window_t = 0;
     var btn_close: c.xcb_window_t = 0;
@@ -3022,6 +3053,32 @@ fn textWidth(conn: *c.xcb_connection_t, text: []const u8) u16 {
 fn sanitizeTitleByte(b: u8) u8 {
     if (b < 0x20 or b == 0x7f) return ' ';
     return b;
+}
+
+const WindowClass = struct { inst_len: usize = 0, class_len: usize = 0 };
+
+fn readWindowClass(conn: *c.xcb_connection_t, win: c.xcb_window_t, inst_out: []u8, class_out: []u8) WindowClass {
+    var result: WindowClass = .{};
+    const cookie = c.xcb_get_property(conn, 0, win, c.XCB_ATOM_WM_CLASS, c.XCB_ATOM_STRING, 0, 128);
+    const reply = c.xcb_get_property_reply(conn, cookie, null);
+    if (reply == null) return result;
+    defer std.c.free(reply);
+    const len_i: usize = @intCast(@max(0, c.xcb_get_property_value_length(reply)));
+    if (len_i == 0) return result;
+    const ptr: [*]const u8 = @ptrCast(c.xcb_get_property_value(reply));
+    const data = ptr[0..len_i];
+    // WM_CLASS: instance\0class\0
+    var i: usize = 0;
+    while (i < data.len and data[i] != 0 and result.inst_len < inst_out.len) : (i += 1) {
+        inst_out[result.inst_len] = data[i];
+        result.inst_len += 1;
+    }
+    if (i < data.len and data[i] == 0) i += 1;
+    while (i < data.len and data[i] != 0 and result.class_len < class_out.len) : (i += 1) {
+        class_out[result.class_len] = data[i];
+        result.class_len += 1;
+    }
+    return result;
 }
 
 fn readWindowTitle(conn: *c.xcb_connection_t, win: c.xcb_window_t, out: []u8) u16 {
@@ -4101,6 +4158,18 @@ fn loadConfigFile(path: []const u8) bool {
                 continue;
             };
             g_config.border_width = bw;
+        } else if (std.mem.startsWith(u8, l, "rule=")) {
+            if (g_config.rules_len >= max_rules) {
+                recordConfigError("config {s}:{d}: too many rules (max {d})", .{ path, line_no, max_rules });
+                continue;
+            }
+            const val = l["rule=".len..];
+            const parsed = logic.config.parseRuleLine(val) catch {
+                recordConfigError("config {s}:{d}: invalid rule: {s}", .{ path, line_no, val });
+                continue;
+            };
+            g_config.rules[g_config.rules_len] = parsed;
+            g_config.rules_len += 1;
         } else if (std.mem.startsWith(u8, l, "bind_")) {
             const rest = l["bind_".len..];
             const eq = std.mem.indexOfScalar(u8, rest, '=') orelse {
