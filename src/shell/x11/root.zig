@@ -85,7 +85,7 @@ pub fn run(mode_arg: ?[]const u8) !void {
     };
     const win_h: u16 = switch (mode) {
         .switcher => @min(@as(u16, 520), if (screen_h > 120) screen_h - 120 else screen_h),
-        else => @min(@as(u16, 360), if (screen_h > 80) screen_h - 80 else screen_h),
+        else => @min(@as(u16, 480), if (screen_h > 80) screen_h - 80 else screen_h),
     };
     const x_i32 = std.math.clamp(@divTrunc(@as(i32, screen_w) - @as(i32, win_w), 2), @as(i32, std.math.minInt(i16)), @as(i32, std.math.maxInt(i16)));
     const y_i32 = std.math.clamp(@divTrunc(@as(i32, screen_h) - @as(i32, win_h), 3), @as(i32, std.math.minInt(i16)), @as(i32, std.math.maxInt(i16)));
@@ -888,6 +888,8 @@ fn buildLines(mode: Mode, conn: *c.xcb_connection_t, root: c.xcb_window_t, atoms
             out[n] = "  Super + Q             close focused window"; n += 1;
             out[n] = "  Super + 1..9          switch workspace"; n += 1;
             out[n] = "  Super + Shift + 1..9  move window to workspace"; n += 1;
+            out[n] = "  Super + Ctrl + Left/Right  switch workspace (prev/next)"; n += 1;
+            out[n] = "  Super + Ctrl + Shift + Left/Right  move window to workspace (prev/next)"; n += 1;
             out[n] = "  Super + F             fullscreen"; n += 1;
             out[n] = ""; n += 1;
             out[n] = "Status:"; n += 1;
@@ -913,6 +915,8 @@ fn buildLines(mode: Mode, conn: *c.xcb_connection_t, root: c.xcb_window_t, atoms
             out[n] = "  Super + N                  minimize"; n += 1;
             out[n] = "  Super + 1..9               switch workspace"; n += 1;
             out[n] = "  Super + Shift + 1..9       move window to workspace"; n += 1;
+            out[n] = "  Super + Ctrl + Left/Right  switch workspace (prev/next)"; n += 1;
+            out[n] = "  Super + Ctrl + Shift + Left/Right  move window to workspace (prev/next)"; n += 1;
             out[n] = "  Super + R                  reload config"; n += 1;
             out[n] = "  Super + Shift + Backspace  quit WM"; n += 1;
             out[n] = ""; n += 1;

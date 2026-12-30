@@ -422,10 +422,13 @@ const RawKeyState = struct {
     major_opcode: u8 = 0,
     mod4: bool = false,
     shift: bool = false,
+    control: bool = false,
     mod4_count: u8 = 0,
     shift_count: u8 = 0,
+    control_count: u8 = 0,
     mod4_codes: [16]u8 = [_]u8{0} ** 16,
     shift_codes: [16]u8 = [_]u8{0} ** 16,
+    control_codes: [16]u8 = [_]u8{0} ** 16,
 
     fn isMod4(self: *const RawKeyState, keycode: u8) bool {
         for (self.mod4_codes[0..@as(usize, self.mod4_count)]) |kc| {
@@ -441,9 +444,17 @@ const RawKeyState = struct {
         return false;
     }
 
+    fn isControl(self: *const RawKeyState, keycode: u8) bool {
+        for (self.control_codes[0..@as(usize, self.control_count)]) |kc| {
+            if (kc == keycode) return true;
+        }
+        return false;
+    }
+
     fn releaseModifier(self: *RawKeyState, keycode: u8) void {
         if (self.isMod4(keycode)) self.mod4 = false;
         if (self.isShift(keycode)) self.shift = false;
+        if (self.isControl(keycode)) self.control = false;
     }
 };
 
@@ -492,6 +503,11 @@ fn setupRawKeys(conn: *c.xcb_connection_t, root: c.xcb_window_t) RawKeyState {
             raw.mod4_codes[@as(usize, raw.mod4_count)] = mod4_kc;
             raw.mod4_count += 1;
         }
+        const control_kc = keycodes[2 * per + i];
+        if (control_kc != 0 and raw.control_count < raw.control_codes.len) {
+            raw.control_codes[@as(usize, raw.control_count)] = control_kc;
+            raw.control_count += 1;
+        }
     }
     if (raw.mod4_count == 0) return raw;
 
@@ -507,6 +523,10 @@ fn setupRawKeys(conn: *c.xcb_connection_t, root: c.xcb_window_t) RawKeyState {
     for (raw.shift_codes[0..@as(usize, raw.shift_count)]) |kc| {
         const byte = keys[@as(usize, kc / 8)];
         if ((byte & (@as(u8, 1) << @intCast(kc % 8))) != 0) raw.shift = true;
+    }
+    for (raw.control_codes[0..@as(usize, raw.control_count)]) |kc| {
+        const byte = keys[@as(usize, kc / 8)];
+        if ((byte & (@as(u8, 1) << @intCast(kc % 8))) != 0) raw.control = true;
     }
 
     raw.major_opcode = ext.*.major_opcode;
@@ -536,10 +556,15 @@ fn handleRawKeyEvent(
         raw.shift = press;
         return false;
     }
+    if (raw.isControl(kc)) {
+        raw.control = press;
+        return false;
+    }
     if (!press) return false;
     var state: u16 = 0;
     if (raw.mod4) state |= c.XCB_MOD_MASK_4;
     if (raw.shift) state |= c.XCB_MOD_MASK_SHIFT;
+    if (raw.control) state |= c.XCB_MOD_MASK_CONTROL;
     return handleKeyAction(conn, screen, clients, monitors, focused, current_desktop, desktop_count, kc, state);
 }
 
