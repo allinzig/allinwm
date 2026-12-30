@@ -43,6 +43,7 @@ fn runComp(ctx: *args.Context) !u8 {
             error.SelectionFailed => "could not claim _NET_WM_CM_S0; stop the existing compositor or pass --replace",
             error.EglInitFailed => "failed to initialize EGL; check DISPLAY and graphics drivers",
             error.GlProgramFailed => "failed to build GL shaders; check the graphics driver and EGL support",
+            error.ConnectionLost => "the X connection was lost; check the X server and rerun allinwm comp",
         };
         std.log.err("comp exiting: {s}: {s}", .{ @errorName(err), hint });
         return 1;

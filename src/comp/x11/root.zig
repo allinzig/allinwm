@@ -41,6 +41,7 @@ pub const Error = error{
     SelectionFailed,
     EglInitFailed,
     GlProgramFailed,
+    ConnectionLost,
 };
 
 const Atoms = struct {
@@ -1768,7 +1769,7 @@ fn logCompMetrics(prefix: []const u8, stats: *const model.FrameStats, wall_ns: i
     );
 }
 
-fn eventLoop(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, stack: *model.Stack, gl: *GlCtx, atoms: Atoms, sfd: c_int, efd: c_int) void {
+fn eventLoop(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, stack: *model.Stack, gl: *GlCtx, atoms: Atoms, sfd: c_int, efd: c_int) bool {
     const root = screen.root;
     const damage_base = extensionFirstEvent(conn, "DAMAGE");
     const damage_notify = damage_base + @as(u8, @intCast(c.XCB_DAMAGE_NOTIFY));
@@ -2025,7 +2026,7 @@ fn eventLoop(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, stack: *model.S
                     const e: *c.xcb_selection_clear_event_t = @ptrCast(@alignCast(ev));
                     if (e.selection == atoms.wm_cm_s) {
                         std.log.info("_NET_WM_CM_S selection lost, exiting", .{});
-                        return;
+                        return false;
                     }
                 },
                 else => {
@@ -2107,7 +2108,7 @@ fn eventLoop(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, stack: *model.S
                 const sa = drainSignalfd(sfd);
                 if (sa.terminate) {
                     std.log.info("signal received, exiting compositor", .{});
-                    return;
+                    return false;
                 }
                 if (sa.reload) {
                     reloadCompConfig(conn, stack, atoms, "SIGHUP");
@@ -2127,7 +2128,7 @@ fn eventLoop(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, stack: *model.S
                             const sa = drainSignalfd(sfd);
                             if (sa.terminate) {
                                 std.log.info("signal received, exiting compositor", .{});
-                                return;
+                                return false;
                             }
                             if (sa.reload) {
                                 reloadCompConfig(conn, stack, atoms, "SIGHUP");
@@ -2144,10 +2145,11 @@ fn eventLoop(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, stack: *model.S
         }
 
         if (c.xcb_connection_has_error(conn) != 0) {
-            std.log.info("x11 connection closed", .{});
-            return;
+            std.log.err("x11 connection closed", .{});
+            return true;
         }
     }
+    return false;
 }
 
 pub fn run(replace: bool, no_blur: bool, no_unredirect: bool, no_shadow: bool, no_animations: bool, no_round_corners: bool) Error!void {
@@ -2210,6 +2212,6 @@ pub fn run(replace: bool, no_blur: bool, no_unredirect: bool, no_shadow: bool, n
     }
 
     std.log.info("comp: claimed _NET_WM_CM_S, rendering to root 0x{x}, entering GL loop", .{root});
-    eventLoop(conn, screen, &stack, &gl, atoms, sfd, efd);
+    if (eventLoop(conn, screen, &stack, &gl, atoms, sfd, efd)) return error.ConnectionLost;
     for (stack.items[0..stack.len]) |*w| glDestroyTexture(&w.tex);
 }
