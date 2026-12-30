@@ -1,0 +1,1 @@
+- After one completed task (or at most 2 small related tasks), make a commit with a clear message. Do not batch many unrelated changes into one commit.
