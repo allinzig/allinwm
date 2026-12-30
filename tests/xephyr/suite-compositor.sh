@@ -291,4 +291,90 @@ else
   fail "compositor metrics snapshot missing after rapid-damage updates (count=$SNAP_COUNT)"
 fi
 
+# Stacking/unredirect smoke: bottom-restack (above_sibling==0 path) and fullscreen + overlay must not crash compositor.
+STACK_SRC="$BASE/xcb_stack_smoke.c"
+cat >"$STACK_SRC" <<'C'
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+#include <xcb/xcb.h>
+
+static void map_win(xcb_connection_t *c, xcb_screen_t *s, xcb_window_t w, int16_t x, int16_t y, uint16_t ww, uint16_t wh, uint32_t color, const char *name, int override_redirect) {
+    uint32_t mask = XCB_CW_BACK_PIXEL | XCB_CW_OVERRIDE_REDIRECT | XCB_CW_EVENT_MASK;
+    uint32_t vals[3] = {color, (uint32_t)(override_redirect ? 1 : 0), XCB_EVENT_MASK_EXPOSURE | XCB_EVENT_MASK_PROPERTY_CHANGE};
+    xcb_create_window(c, XCB_COPY_FROM_PARENT, w, s->root, x, y, ww, wh, 0,
+                      XCB_WINDOW_CLASS_INPUT_OUTPUT, s->root_visual, mask, vals);
+    xcb_change_property(c, XCB_PROP_MODE_REPLACE, w, XCB_ATOM_WM_NAME, XCB_ATOM_STRING, 8, (uint8_t)strlen(name), name);
+    xcb_map_window(c, w);
+}
+
+int main(void) {
+    xcb_connection_t *c = xcb_connect(NULL, NULL);
+    if (!c || xcb_connection_has_error(c)) return 2;
+    const xcb_setup_t *setup = xcb_get_setup(c);
+    xcb_screen_iterator_t it = xcb_setup_roots_iterator(setup);
+    xcb_screen_t *s = it.data;
+
+    xcb_window_t a = xcb_generate_id(c);
+    xcb_window_t b = xcb_generate_id(c);
+    map_win(c, s, a, 20, 20, 300, 200, s->white_pixel, "STACK-A", 0);
+    map_win(c, s, b, 60, 60, 300, 200, s->black_pixel, "STACK-B", 0);
+    xcb_flush(c);
+    usleep(100000);
+
+    /* Restack A to bottom (sibling=None / above_sibling==0 path in compositor). */
+    uint32_t values[2] = {0, XCB_STACK_MODE_BELOW};
+    xcb_configure_window(c, a, XCB_CONFIG_WINDOW_SIBLING | XCB_CONFIG_WINDOW_STACK_MODE, values);
+    xcb_flush(c);
+    usleep(100000);
+
+    /* Fullscreen-sized window plus override-redirect overlay above it. */
+    xcb_window_t fs = xcb_generate_id(c);
+    xcb_window_t ov = xcb_generate_id(c);
+    map_win(c, s, fs, 0, 0, s->width_in_pixels, s->height_in_pixels, 0xFF203040u, "STACK-FS", 0);
+    xcb_intern_atom_reply_t *state_r = xcb_intern_atom_reply(c, xcb_intern_atom(c, 0, 13, "_NET_WM_STATE"), NULL);
+    xcb_intern_atom_reply_t *fs_r = xcb_intern_atom_reply(c, xcb_intern_atom(c, 0, 24, "_NET_WM_STATE_FULLSCREEN"), NULL);
+    if (state_r && fs_r) {
+        xcb_atom_t net_state = state_r->atom;
+        xcb_atom_t net_fs = fs_r->atom;
+        xcb_change_property(c, XCB_PROP_MODE_REPLACE, fs, net_state, XCB_ATOM_ATOM, 32, 1, &net_fs);
+    }
+    free(state_r);
+    free(fs_r);
+    map_win(c, s, ov, 10, 10, 120, 80, 0xFFFF0000u, "STACK-OV", 1);
+    uint32_t above_vals[2] = {fs, XCB_STACK_MODE_ABOVE};
+    xcb_configure_window(c, ov, XCB_CONFIG_WINDOW_SIBLING | XCB_CONFIG_WINDOW_STACK_MODE, above_vals);
+    xcb_flush(c);
+    usleep(200000);
+
+    /* Circulate bottom/top smoke. */
+    xcb_circulate_window(c, XCB_CIRCULATE_LOWER_HIGHEST, s->root);
+    xcb_circulate_window(c, XCB_CIRCULATE_RAISE_LOWEST, s->root);
+    xcb_flush(c);
+    usleep(100000);
+
+    xcb_disconnect(c);
+    return 0;
+}
+C
+cc -O2 -o "$BASE/bin/xcb_stack_smoke" "$STACK_SRC" -lxcb || {
+  fail "failed to compile xcb_stack_smoke helper"
+  common_finish
+  exit 0
+}
+"$BASE/bin/xcb_stack_smoke" >/dev/null 2>&1
+STACK_RC=$?
+if [ "$STACK_RC" -eq 0 ]; then
+  pass "stacking/unredirect smoke client completed"
+else
+  fail "stacking/unredirect smoke client exited with rc=$STACK_RC"
+fi
+if kill -0 "$COMP4_PID" 2>/dev/null; then
+  pass "compositor alive after stacking/unredirect smoke"
+else
+  fail "compositor exited after stacking/unredirect smoke"
+fi
+
 common_finish
