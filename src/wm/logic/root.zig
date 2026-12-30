@@ -611,6 +611,7 @@ pub const ActionKind = enum {
     volume_mute,
     brightness_up,
     brightness_down,
+    scratchpad_toggle,
 };
 
 pub const Action = struct {
@@ -688,6 +689,7 @@ pub fn actionName(kind: ActionKind) []const u8 {
         .volume_mute => "volume_mute",
         .brightness_up => "brightness_up",
         .brightness_down => "brightness_down",
+        .scratchpad_toggle => "scratchpad_toggle",
     };
 }
 
@@ -720,6 +722,8 @@ pub fn actionFromName(name: []const u8) ?Action {
     if (std.mem.eql(u8, name, "volume_mute")) return .{ .kind = .volume_mute };
     if (std.mem.eql(u8, name, "brightness_up")) return .{ .kind = .brightness_up };
     if (std.mem.eql(u8, name, "brightness_down")) return .{ .kind = .brightness_down };
+    if (std.mem.eql(u8, name, "scratchpad_toggle")) return .{ .kind = .scratchpad_toggle };
+    if (std.mem.eql(u8, name, "scratchpad")) return .{ .kind = .scratchpad_toggle };
     if (std.mem.eql(u8, name, "ws_next")) return .{ .kind = .ws_next };
     if (std.mem.eql(u8, name, "ws_prev")) return .{ .kind = .ws_prev };
     if (std.mem.eql(u8, name, "move_to_ws_next")) return .{ .kind = .move_to_ws_next };

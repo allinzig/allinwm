@@ -930,6 +930,7 @@ fn eventLoop(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, screen_num: c_i
                 if (!clients.contains(destroyed)) {
                     destroyed = clients.findByFrame(destroyed) orelse destroyed;
                 }
+                if (destroyed == g_scratchpad_win) g_scratchpad_win = 0;
                 const was_managed = clients.contains(destroyed);
                 focused = unmanageWindow(conn, &clients, destroyed, focused, root, current_desktop, true);
                 if (was_managed) {
@@ -2326,6 +2327,7 @@ const BTN_W: u16 = 24;
 const TITLE_PAD_X: i16 = 6;
 const default_title_font = "fixed";
 var g_sync_tfd: c_int = -1;
+var g_scratchpad_win: c.xcb_window_t = 0;
 var g_check_window: c.xcb_window_t = 0;
 var g_title_font: c.xcb_font_t = 0;
 var g_title_gc: c.xcb_gcontext_t = 0;
@@ -3998,6 +4000,68 @@ fn handleKeyAction(
                 focused.* = focus_target;
                 _ = c.xcb_flush(conn);
             }
+            return false;
+        },
+        .scratchpad_toggle => {
+            if (g_scratchpad_win != 0 and clients.contains(g_scratchpad_win)) {
+                const st = clients.state(g_scratchpad_win) orelse model.StateFlags{};
+                if (st.hidden) {
+                    clients.setDesktop(g_scratchpad_win, current_desktop.*);
+                    setWindowDesktop(conn, g_scratchpad_win, current_desktop.*);
+                    var nst = st;
+                    nst.hidden = false;
+                    nst.ignore_unmap = 0;
+                    clients.setState(g_scratchpad_win, nst);
+                    const frame = clients.frameOf(g_scratchpad_win) orelse 0;
+                    if (frame != 0) _ = c.xcb_map_window(conn, frame);
+                    _ = c.xcb_map_window(conn, g_scratchpad_win);
+                    const ft = focusWindow(conn, clients, current_desktop.*, focused.*, g_scratchpad_win);
+                    if (ft != 0) {
+                        raiseWindow(conn, clients, ft);
+                        clients.mruBump(ft);
+                        focused.* = ft;
+                        publishActiveWindow(conn, screen.root, ft);
+                    }
+                } else {
+                    var nst = st;
+                    nst.hidden = true;
+                    nst.ignore_unmap = nst.ignore_unmap +| 1;
+                    clients.setState(g_scratchpad_win, nst);
+                    const frame = clients.frameOf(g_scratchpad_win) orelse 0;
+                    if (frame != 0) _ = c.xcb_unmap_window(conn, frame) else _ = c.xcb_unmap_window(conn, g_scratchpad_win);
+                    focused.* = clients.mruTopOnDesktopExcept(current_desktop.*, g_scratchpad_win) orelse 0;
+                    const ft = focusWindow(conn, clients, current_desktop.*, g_scratchpad_win, focused.*);
+                    if (ft != 0) {
+                        raiseWindow(conn, clients, ft);
+                        clients.mruBump(ft);
+                        focused.* = ft;
+                    }
+                    publishActiveWindow(conn, screen.root, focused.*);
+                }
+                publishClientList(conn, screen.root, clients);
+                _ = c.xcb_flush(conn);
+                return false;
+            }
+            const win = focused.*;
+            if (win == 0 or !clients.contains(win)) return false;
+            g_scratchpad_win = win;
+            const st = clients.state(win) orelse model.StateFlags{};
+            var nst = st;
+            nst.hidden = true;
+            nst.ignore_unmap = nst.ignore_unmap +| 1;
+            clients.setState(win, nst);
+            const frame = clients.frameOf(win) orelse 0;
+            if (frame != 0) _ = c.xcb_unmap_window(conn, frame) else _ = c.xcb_unmap_window(conn, win);
+            focused.* = clients.mruTopOnDesktopExcept(current_desktop.*, win) orelse 0;
+            const ft = focusWindow(conn, clients, current_desktop.*, win, focused.*);
+            if (ft != 0) {
+                raiseWindow(conn, clients, ft);
+                clients.mruBump(ft);
+                focused.* = ft;
+            }
+            publishActiveWindow(conn, screen.root, focused.*);
+            publishClientList(conn, screen.root, clients);
+            _ = c.xcb_flush(conn);
             return false;
         },
         .monitor_next, .monitor_prev, .move_to_monitor_next, .move_to_monitor_prev => {
