@@ -46,6 +46,7 @@ const Atoms = struct {
     net_wm_window_type: c.xcb_atom_t = 0,
     wm_protocols: c.xcb_atom_t = 0,
     wm_delete_window: c.xcb_atom_t = 0,
+    allinwm_config_status: c.xcb_atom_t = 0,
 };
 
 pub fn run(mode_arg: ?[]const u8) !void {
@@ -244,6 +245,7 @@ fn internAtoms(conn: *c.xcb_connection_t) Atoms {
     a.net_wm_window_type = internAtom(conn, shared.atoms.net_wm_window_type);
     a.wm_protocols = internAtom(conn, shared.atoms.wm_protocols);
     a.wm_delete_window = internAtom(conn, shared.atoms.wm_delete_window);
+    a.allinwm_config_status = internAtom(conn, shared.atoms.allinwm_config_status);
     return a;
 }
 
@@ -265,7 +267,8 @@ fn isSwitcherRootProperty(atoms: *const Atoms, atom: c.xcb_atom_t) bool {
         atom == atoms.net_active_window or
         atom == atoms.net_current_desktop or
         atom == atoms.net_number_of_desktops or
-        atom == atoms.net_desktop_names;
+        atom == atoms.net_desktop_names or
+        atom == atoms.allinwm_config_status;
 }
 
 fn readWindowProperty(conn: *c.xcb_connection_t, window: c.xcb_window_t, prop: c.xcb_atom_t, prop_type: c.xcb_atom_t, long_len: u32) ?*c.xcb_get_property_reply_t {
