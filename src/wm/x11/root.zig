@@ -211,9 +211,17 @@ fn ungrabBinding(conn: *c.xcb_connection_t, root: c.xcb_window_t, syms: *c.xcb_k
     const keycodes = c.xcb_key_symbols_get_keycode(syms, keysym) orelse return;
     defer std.c.free(keycodes);
     const mod: u16 = binding.spec.mods & logic.mod_relevant;
+    const locks = [_]u16{
+        0,
+        c.XCB_MOD_MASK_LOCK,
+        c.XCB_MOD_MASK_2,
+        c.XCB_MOD_MASK_LOCK | c.XCB_MOD_MASK_2,
+    };
     var i: usize = 0;
     while (keycodes[i] != 0) : (i += 1) {
-        _ = c.xcb_ungrab_key(conn, keycodes[i], root, mod);
+        for (locks) |lock| {
+            _ = c.xcb_ungrab_key(conn, keycodes[i], root, mod | lock);
+        }
     }
 }
 
@@ -237,18 +245,28 @@ fn grabKeySym(
     const keycodes = c.xcb_key_symbols_get_keycode(syms, keysym);
     if (keycodes == null) return false;
     defer std.c.free(keycodes);
+    const locks = [_]u16{
+        0,
+        c.XCB_MOD_MASK_LOCK,
+        c.XCB_MOD_MASK_2,
+        c.XCB_MOD_MASK_LOCK | c.XCB_MOD_MASK_2,
+    };
     var i: usize = 0;
     var any = false;
-    var ok = true;
+    var grabbed_any = false;
     while (keycodes[i] != 0) : (i += 1) {
         any = true;
-        const ck = c.xcb_grab_key_checked(conn, 0, root, modifiers, keycodes[i], c.XCB_GRAB_MODE_ASYNC, c.XCB_GRAB_MODE_ASYNC);
-        if (c.xcb_request_check(conn, ck)) |err| {
-            c.free(err);
-            ok = false;
+        for (locks) |lock| {
+            const ck = c.xcb_grab_key_checked(conn, 0, root, modifiers | lock, keycodes[i], c.XCB_GRAB_MODE_ASYNC, c.XCB_GRAB_MODE_ASYNC);
+            if (c.xcb_request_check(conn, ck)) |err| {
+                c.free(err);
+                // Some lock variants may already be grabbed; keep trying others.
+            } else {
+                grabbed_any = true;
+            }
         }
     }
-    return any and ok;
+    return any and grabbed_any;
 }
 
 const RawKeyState = struct {
