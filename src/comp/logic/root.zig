@@ -90,6 +90,16 @@ test "spring settles to target" {
     try std.testing.expect(@abs(s.value - 1.0) < 0.01);
 }
 
+test "spring clamps large dt to remain stable" {
+    var s: Spring = .{ .value = 0, .velocity = 0, .target = 1 };
+    var i: usize = 0;
+    while (i < 120) : (i += 1) s.step(1.0); // intentionally huge dt
+    try std.testing.expect(std.math.isFinite(s.value));
+    try std.testing.expect(std.math.isFinite(s.velocity));
+    try std.testing.expect(@abs(s.value - 1.0) < 0.05);
+    try std.testing.expect(@abs(s.velocity) < 1.0);
+}
+
 test "clamp01" {
     try std.testing.expectEqual(@as(f32, 0), clamp01(-1));
     try std.testing.expectEqual(@as(f32, 1), clamp01(2));
