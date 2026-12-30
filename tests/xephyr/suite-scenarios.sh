@@ -83,7 +83,7 @@ terminal=true
 CFG
 reload
 check_eq "reload: desktop count updated" "$(num_desktops)" "5"
-check_contains "reload: summary logged" "$(cat "$WM_LOG")" "config reloaded (terminal=true, desktops=5, status=ok: config loaded)"
+check_contains "reload: summary logged" "$(cat "$WM_LOG")" "config reloaded (terminal=true, desktops=5, gap=0, status=ok: config loaded)"
 check_eq "reload: active window preserved" "$(active_window)" "$WB"
 
 # --- Scenario: clean exit (Super+Shift+q) ---

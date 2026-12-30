@@ -4,6 +4,7 @@ pub const max_cmd_len: usize = 256;
 pub const min_desktops: u32 = 1;
 pub const max_desktops: u32 = 9;
 pub const max_border_width: u32 = 32;
+pub const max_gap: u32 = 64;
 
 pub fn parseHexColor(s: []const u8) ?u32 {
     var v = s;
@@ -29,6 +30,12 @@ pub fn parseDesktops(s: []const u8) ?u32 {
 pub fn parseBorderWidth(s: []const u8) ?u32 {
     const n = std.fmt.parseInt(u32, s, 10) catch return null;
     if (n > max_border_width) return null;
+    return n;
+}
+
+pub fn parseGap(s: []const u8) ?u32 {
+    const n = std.fmt.parseInt(u32, s, 10) catch return null;
+    if (n > max_gap) return null;
     return n;
 }
 

@@ -1442,7 +1442,15 @@ fn monitorForWindow(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, clients:
 fn workAreaForMonitor(conn: *c.xcb_connection_t, clients: *const model.ClientList, monitor: model.Rect) model.Rect {
     _ = conn;
     var buf: [256]model.PartialStrut = undefined;
-    return logic.workAreaPartial(monitor, storedDockStruts(clients, &buf));
+    var wa = logic.workAreaPartial(monitor, storedDockStruts(clients, &buf));
+    const gap: u32 = g_config.gap;
+    if (gap > 0 and wa.w > gap * 2 and wa.h > gap * 2) {
+        wa.x = @intCast(@as(i32, wa.x) + @as(i32, @intCast(gap)));
+        wa.y = @intCast(@as(i32, wa.y) + @as(i32, @intCast(gap)));
+        wa.w = @intCast(wa.w - gap * 2);
+        wa.h = @intCast(wa.h - gap * 2);
+    }
+    return wa;
 }
 
 fn workAreaForWindow(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, clients: *const model.ClientList, monitors: *const model.MonitorList, win: c.xcb_window_t) model.Rect {
@@ -2393,6 +2401,7 @@ const Config = struct {
     focus_follows_mouse: bool = default_focus_follows_mouse,
     mouse_wheel_desktop_switch: bool = default_mouse_wheel_desktop_switch,
     border_width: u32 = default_border_width,
+    gap: u32 = 0,
     bindings: [max_bindings]logic.Binding = undefined,
     bindings_len: usize = 0,
     rules: [max_rules]logic.config.Rule = [_]logic.config.Rule{.{}} ** max_rules,
@@ -3884,7 +3893,7 @@ fn reloadConfig(
         setFrameColor(conn, clients, win, color);
     }
     _ = c.xcb_flush(conn);
-    std.log.info("config reloaded (terminal={s}, desktops={d}, status={s})", .{ g_config.terminalCmd(), g_config.desktops, configStatus() });
+    std.log.info("config reloaded (terminal={s}, desktops={d}, gap={d}, status={s})", .{ g_config.terminalCmd(), g_config.desktops, g_config.gap, configStatus() });
 }
 
 fn handleKeyAction(
@@ -4399,6 +4408,14 @@ fn loadConfigFile(path: []const u8) bool {
                 continue;
             };
             g_config.border_width = bw;
+        } else if (std.mem.startsWith(u8, l, "gap=")) {
+            const val = l["gap=".len..];
+            const gap = logic.config.parseGap(val) orelse {
+                std.log.warn("config {s}:{d}: gap must be 0-64", .{ path, line_no });
+                g_config.gap = 0;
+                continue;
+            };
+            g_config.gap = gap;
         } else if (std.mem.startsWith(u8, l, "rule=")) {
             if (g_config.rules_len >= max_rules) {
                 recordConfigError("config {s}:{d}: too many rules (max {d})", .{ path, line_no, max_rules });
