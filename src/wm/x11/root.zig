@@ -4008,7 +4008,7 @@ fn spawnShellActions() void {
 }
 
 fn spawnShellHelp() void {
-    spawnSelfShell("--help");
+    spawnSelfShell("--help-overlay");
 }
 
 fn spawnShellSwitcher() void {

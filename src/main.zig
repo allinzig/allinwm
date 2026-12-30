@@ -102,7 +102,10 @@ pub fn main(init: std.process.Init) !void {
     const argv = init.minimal.args.toSlice(init.arena.allocator()) catch &.{};
     const raw = if (argv.len > 0) argv[1..] else &.{};
     // workaround: climux/args treats -h/--help as bool flag but doesn't trigger help for commands with run().
-    var buf: [16][]const u8 = undefined;
+    const buf = init.arena.allocator().alloc([]const u8, raw.len) catch {
+        std.debug.print("allinwm: out of memory parsing arguments\n", .{});
+        return;
+    };
     var n: usize = 0;
     var help = false;
     var cmd: ?[]const u8 = null;
@@ -115,22 +118,15 @@ pub fn main(init: std.process.Init) !void {
             return;
         }
         if (std.mem.eql(u8, s, "--help") or std.mem.eql(u8, s, "-h")) {
-            if (saw_shell) {
-                // `allinwm shell --help` => show help overlay (used by WM keybinding).
-                shell_mode = "help";
-            } else {
-                help = true;
-            }
+            help = true;
             continue;
         }
         if (cmd == null and std.mem.eql(u8, s, "comp")) cmd = s;
         if (cmd == null and std.mem.eql(u8, s, "shell")) {
             cmd = s;
             saw_shell = true;
-            if (n < buf.len) {
-                buf[n] = s;
-                n += 1;
-            }
+            buf[n] = s;
+            n += 1;
             continue;
         }
         if (saw_shell and shell_mode == null) {
@@ -142,10 +138,8 @@ pub fn main(init: std.process.Init) !void {
                 shell_mode = s;
             }
         }
-        if (n < buf.len) {
-            buf[n] = s;
-            n += 1;
-        }
+        buf[n] = s;
+        n += 1;
     }
     if (help) {
         if (saw_shell) {
@@ -153,12 +147,13 @@ pub fn main(init: std.process.Init) !void {
                 \\{s} shell - discoverable shell overlay (independent process)
                 \\
                 \\Usage:
-                \\  allinwm shell [--actions|--help|--switcher]
+                \\  allinwm shell [--actions|--help-overlay|--switcher]
                 \\
                 \\Options:
-                \\  --actions   Show common actions overlay
-                \\  --help      Show shortcuts/help overlay (default)
-                \\  --switcher  Show window switcher / overview (workspaces)
+                \\  --actions      Show common actions overlay
+                \\  --help-overlay Show shortcuts/help overlay
+                \\  --switcher     Show window switcher / overview (workspaces)
+                \\  --help, -h     Show this CLI help
                 \\
             , .{shared.brand.name});
             return;
