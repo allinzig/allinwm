@@ -1555,6 +1555,7 @@ fn paintAll(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, stack: *model.St
         for (stack.items[0..stack.len]) |w| {
             if ((w.mapped or w.anim_closing) and w.blur and !w.unredirected) { need_blur = true; break; }
         }
+        if (!need_blur and (gl.fbo_scene != 0 or gl.tex_a != 0 or gl.tex_b != 0)) destroyBlur(gl);
     }
 
     if (need_blur) {
