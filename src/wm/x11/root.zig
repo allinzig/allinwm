@@ -1348,8 +1348,9 @@ fn handleClientMessage(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, clien
         var desired = clients.state(win) orelse model.StateFlags{};
         desired.hidden = false;
         applyWmState(conn, screen, clients, monitors, win, desired, true, focused.*);
-        raiseWindow(conn, clients, win);
         const focus_target = focusWindow(conn, clients, new_desktop, focused.*, win);
+        const raise_target = if (focus_target != 0) focus_target else win;
+        raiseWindow(conn, clients, raise_target);
         publishActiveWindow(conn, screen.root, focus_target);
         publishClientList(conn, screen.root, clients);
         if (focus_target != 0) clients.mruBump(focus_target);
@@ -3236,8 +3237,9 @@ fn handleButtonPress(
 
     // Frame/titlebar drag
     if (clients.findByFrame(target)) |win| {
-        raiseWindow(conn, clients, win);
         const focus_target = focusWindow(conn, clients, current_desktop, focused.*, win);
+        const raise_target = if (focus_target != 0) focus_target else win;
+        raiseWindow(conn, clients, raise_target);
         publishActiveWindow(conn, screen.root, focus_target);
         publishClientList(conn, screen.root, clients);
         if (focus_target != 0) clients.mruBump(focus_target);
@@ -3255,8 +3257,9 @@ fn handleButtonPress(
     // Click inside a managed client (captured by its passive button grab): focus normal buttons,
     // ignore wheel buttons (4-7) for focus, or move the frame on Mod4+left drag; otherwise replay.
     if (clients.contains(target) and (e.detail < 4 or e.detail > 7)) {
-        raiseWindow(conn, clients, target);
         const focus_target = focusWindow(conn, clients, current_desktop, focused.*, target);
+        const raise_target = if (focus_target != 0) focus_target else target;
+        raiseWindow(conn, clients, raise_target);
         publishActiveWindow(conn, screen.root, focus_target);
         publishClientList(conn, screen.root, clients);
         if (focus_target != 0) clients.mruBump(focus_target);
