@@ -2549,6 +2549,14 @@ fn manageWindow(conn: *c.xcb_connection_t, clients: *model.ClientList, win: c.xc
             if (g.w == 0 or g.h == 0) {
                 std.log.warn("adopted window 0x{x} had invalid geometry; using fallback {d}x{d}", .{ win, w, h });
             }
+        } else if (kind == .normal and g.x == 0 and g.y == 0 and g.w == 0 and g.h == 0) {
+            const cx: i16 = @intCast(@min(@divTrunc(@as(i32, screen.width_in_pixels), 2), @as(i32, std.math.maxInt(i16))));
+            const cy: i16 = @intCast(@min(@divTrunc(@as(i32, screen.height_in_pixels), 2), @as(i32, std.math.maxInt(i16))));
+            const mon = monitorForRect(monitors, screen, .{ .x = cx, .y = cy, .w = 1, .h = 1 });
+            const wa = workAreaForMonitor(conn, clients, mon);
+            const pos = logic.centeredPlacement(wa, w, @as(u16, frameHeight(h)));
+            x = pos.x;
+            y = pos.y;
         } else if (dialog_pos) |pos| {
             x = pos.x;
             y = pos.y;
