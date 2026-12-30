@@ -1188,9 +1188,20 @@ fn cleanupOnExit(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, clients: *m
             if (visible) _ = c.xcb_map_window(conn, win) else _ = c.xcb_unmap_window(conn, win);
         }
         _ = c.xcb_configure_window(conn, win, c.XCB_CONFIG_WINDOW_BORDER_WIDTH, &zero_bw);
-        setWmState(conn, win, 0);
-        if (net_wm_desktop_atom) |atom| _ = c.xcb_delete_property(conn, win, atom);
-        if (net_wm_state_atom) |atom| _ = c.xcb_delete_property(conn, win, atom);
+        if (st.hidden) {
+            setWmState(conn, win, 3); // IconicState
+        } else {
+            // Visible/normal: clear WM state so next WM sees a clean client.
+            if (internAtom(conn, shared.atoms.wm_state)) |atom| _ = c.xcb_delete_property(conn, win, atom);
+        }
+        // Preserve desktop for off-desktop/hidden clients so --replace can adopt them.
+        if (!st.hidden and (desktop == 0xFFFFFFFF or desktop == current_desktop)) {
+            if (net_wm_desktop_atom) |atom| _ = c.xcb_delete_property(conn, win, atom);
+        }
+        // Preserve _NET_WM_STATE for hidden windows (iconic) so restart can restore.
+        if (!st.hidden) {
+            if (net_wm_state_atom) |atom| _ = c.xcb_delete_property(conn, win, atom);
+        }
         if (net_frame_extents_atom) |atom| _ = c.xcb_delete_property(conn, win, atom);
     }
     clients.len = 0;
