@@ -64,6 +64,25 @@ else
   warnf "EGL/GLESv2 not fully verified (compositor needs EGL + OpenGL ES 2.0 runtime/dev)"
 fi
 
+echo "-- session --"
+if [ -n "${DISPLAY:-}" ]; then
+  pass "DISPLAY=${DISPLAY}"
+else
+  warnf "DISPLAY is not set (needed for real X11/Xephyr run)"
+fi
+if [ -n "${XAUTHORITY:-}" ]; then
+  pass "XAUTHORITY is set"
+elif [ -f "${HOME:-}/.Xauthority" ]; then
+  pass "XAUTHORITY unset but ~/.Xauthority exists"
+else
+  warnf "XAUTHORITY unset and ~/.Xauthority missing (may be fine under some DMs)"
+fi
+if [ "${XDG_SESSION_TYPE:-}" = "x11" ]; then
+  pass "XDG_SESSION_TYPE=x11"
+elif [ -n "${XDG_SESSION_TYPE:-}" ]; then
+  warnf "XDG_SESSION_TYPE=${XDG_SESSION_TYPE} (allinwm is X11-only)"
+fi
+
 echo "-- config/init --"
 CONFIG_HOME="${XDG_CONFIG_HOME:-$HOME/.config}"
 CFG="$CONFIG_HOME/allinwm/config"
