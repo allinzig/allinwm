@@ -1,6 +1,14 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+# Xephyr needs a valid host X auth cookie; prefer working XAUTHORITY.
+HOST_DISPLAY="${DISPLAY:-:0}"
+if ! xdpyinfo -display "${HOST_DISPLAY}" >/dev/null 2>&1; then
+  if [ -f "${HOME:-}/.Xauthority" ] && XAUTHORITY="${HOME}/.Xauthority" xdpyinfo -display "${HOST_DISPLAY}" >/dev/null 2>&1; then
+    export XAUTHORITY="${HOME}/.Xauthority"
+  fi
+fi
+
 # Short nested-Xephyr soak smoke: create/destroy many clients and ensure WM stays alive.
 # Not a leak profiler; use as a quick stability signal.
 
