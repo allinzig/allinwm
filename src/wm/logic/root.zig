@@ -7,6 +7,35 @@ pub fn clampSize(value: u16, min: u16) u16 {
     return if (value < min) min else value;
 }
 
+pub const SpawnPos = struct { x: i16, y: i16 };
+
+pub fn centeredPlacement(wa: model.Rect, outer_w: u16, outer_h: u16) SpawnPos {
+    const w: i32 = @intCast(outer_w);
+    const h: i32 = @intCast(outer_h);
+    const x = @as(i32, wa.x) + @divTrunc(@max(0, @as(i32, wa.w) - w), 2);
+    const y = @as(i32, wa.y) + @divTrunc(@max(0, @as(i32, wa.h) - h), 2);
+    return .{
+        .x = @intCast(std.math.clamp(x, std.math.minInt(i16), std.math.maxInt(i16))),
+        .y = @intCast(std.math.clamp(y, std.math.minInt(i16), std.math.maxInt(i16))),
+    };
+}
+
+pub fn cascadedPlacement(base: SpawnPos, index: usize, step: i16, wa: model.Rect, outer_w: u16, outer_h: u16) SpawnPos {
+    const off: i32 = @as(i32, @intCast(step)) * @as(i32, @intCast(@min(index, 32)));
+    const max_x = @as(i32, wa.x) + @max(0, @as(i32, wa.w) - @as(i32, @intCast(outer_w)));
+    const max_y = @as(i32, wa.y) + @max(0, @as(i32, wa.h) - @as(i32, @intCast(outer_h)));
+    const x = std.math.clamp(@as(i32, base.x) + off, @as(i32, wa.x), max_x);
+    const y = std.math.clamp(@as(i32, base.y) + off, @as(i32, wa.y), max_y);
+    return .{
+        .x = @intCast(std.math.clamp(x, std.math.minInt(i16), std.math.maxInt(i16))),
+        .y = @intCast(std.math.clamp(y, std.math.minInt(i16), std.math.maxInt(i16))),
+    };
+}
+
+pub fn shouldCascade(existing: SpawnPos, candidate: SpawnPos) bool {
+    return existing.x == candidate.x and existing.y == candidate.y;
+}
+
 pub const Strut = struct {
     left: u32 = 0,
     right: u32 = 0,
@@ -1002,4 +1031,34 @@ test "ellipsizeTitle truncates long text with ellipsis" {
 
 test {
     std.testing.refAllDecls(config);
+}
+
+test "centeredPlacement centers window in workarea" {
+    const wa = model.Rect{ .x = 100, .y = 50, .w = 1000, .h = 800 };
+    const p = centeredPlacement(wa, 400, 300);
+    try std.testing.expectEqual(@as(i16, 400), p.x);
+    try std.testing.expectEqual(@as(i16, 300), p.y);
+}
+
+test "centeredPlacement clamps when window larger than workarea" {
+    const wa = model.Rect{ .x = 0, .y = 0, .w = 200, .h = 100 };
+    const p = centeredPlacement(wa, 400, 300);
+    try std.testing.expectEqual(@as(i16, 0), p.x);
+    try std.testing.expectEqual(@as(i16, 0), p.y);
+}
+
+test "cascadedPlacement offsets and clamps inside workarea" {
+    const wa = model.Rect{ .x = 0, .y = 0, .w = 800, .h = 600 };
+    const base = SpawnPos{ .x = 100, .y = 100 };
+    const p1 = cascadedPlacement(base, 1, 24, wa, 200, 100);
+    const p2 = cascadedPlacement(base, 2, 24, wa, 200, 100);
+    try std.testing.expectEqual(@as(i16, 124), p1.x);
+    try std.testing.expectEqual(@as(i16, 124), p1.y);
+    try std.testing.expectEqual(@as(i16, 148), p2.x);
+    try std.testing.expectEqual(@as(i16, 148), p2.y);
+}
+
+test "shouldCascade detects same-origin overlap" {
+    try std.testing.expect(shouldCascade(.{ .x = 40, .y = 40 }, .{ .x = 40, .y = 40 }));
+    try std.testing.expect(!shouldCascade(.{ .x = 40, .y = 40 }, .{ .x = 64, .y = 40 }));
 }
