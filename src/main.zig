@@ -69,7 +69,7 @@ fn runCtl(argv: []const []const u8) !u8 {
         const hint: []const u8 = switch (err) {
             error.ConnectFailed => "cannot reach the X server; check DISPLAY and that the X server is running",
             error.NoScreen => "the X display has no usable screen",
-            error.UnknownCommand => "unknown ctl command (try: status, reload, close, switch-desktop <n>, toggle-fullscreen, focus <winid>)",
+            error.UnknownCommand => "unknown ctl command (try: status, reload, close, switch-desktop <n>, ws-next, ws-prev, toggle-fullscreen, focus <winid>)",
             error.MissingArg => "missing argument for ctl command",
             error.InvalidArg => "invalid argument for ctl command",
             error.WmNotRunning => "no running allinwm WM found on this display",
@@ -182,6 +182,8 @@ pub fn main(init: std.process.Init) !void {
                 \\  allinwm ctl reload
                 \\  allinwm ctl close
                 \\  allinwm ctl switch-desktop <n>
+                \\  allinwm ctl ws-next
+                \\  allinwm ctl ws-prev
                 \\  allinwm ctl toggle-fullscreen
                 \\  allinwm ctl focus <window-id>
                 \\

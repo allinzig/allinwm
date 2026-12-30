@@ -1527,6 +1527,21 @@ fn handleAllinwmCtl(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, clients:
             focused.* = switchDesktop(conn, screen, clients, focused.*, arg);
             current_desktop.* = arg;
         },
+        .ws_next, .ws_prev => {
+            const count = desktop_count.*;
+            if (count > 1) {
+                const delta: i32 = if (cmd == .ws_next) 1 else -1;
+                const d = logic.wrapWorkspace(current_desktop.*, count, delta);
+                if (d != current_desktop.*) {
+                    if (focused.* != 0 and focused.* != screen.*.root) {
+                        if (modalBlocker(clients, current_desktop.*, focused.*) != null) return true;
+                        if (clients.state(focused.*)) |fst| { if (fst.modal) return true; }
+                    }
+                    focused.* = switchDesktop(conn, screen, clients, focused.*, d);
+                    current_desktop.* = d;
+                }
+            }
+        },
         .toggle_fullscreen => {
             if (isActionTarget(clients, focused.*, current_desktop.*)) {
                 toggleFullscreen(conn, screen, clients, monitors, focused.*, current_desktop.*);

@@ -6,6 +6,8 @@ pub const Cmd = enum(u32) {
     switch_desktop = 3,
     toggle_fullscreen = 4,
     focus_window = 5,
+    ws_next = 6,
+    ws_prev = 7,
     _,
 };
 
@@ -22,6 +24,8 @@ pub const Action = union(enum) {
     switch_desktop: u32,
     toggle_fullscreen,
     focus_window: u32,
+    ws_next,
+    ws_prev,
 };
 
 pub fn parse(args: []const []const u8) ParseError!Action {
@@ -31,6 +35,8 @@ pub fn parse(args: []const []const u8) ParseError!Action {
     if (std.mem.eql(u8, cmd, "reload")) return .reload;
     if (std.mem.eql(u8, cmd, "close")) return .close_active;
     if (std.mem.eql(u8, cmd, "toggle-fullscreen")) return .toggle_fullscreen;
+    if (std.mem.eql(u8, cmd, "ws-next")) return .ws_next;
+    if (std.mem.eql(u8, cmd, "ws-prev")) return .ws_prev;
     if (std.mem.eql(u8, cmd, "switch-desktop")) {
         if (args.len < 2) return error.MissingArg;
         const n = std.fmt.parseInt(u32, args[1], 10) catch return error.InvalidArg;
@@ -59,6 +65,8 @@ pub fn toWire(action: Action) ?struct { cmd: Cmd, arg: u32 } {
         .switch_desktop => |n| .{ .cmd = .switch_desktop, .arg = n },
         .toggle_fullscreen => .{ .cmd = .toggle_fullscreen, .arg = 0 },
         .focus_window => |w| .{ .cmd = .focus_window, .arg = w },
+        .ws_next => .{ .cmd = .ws_next, .arg = 0 },
+        .ws_prev => .{ .cmd = .ws_prev, .arg = 0 },
     };
 }
 
@@ -67,6 +75,8 @@ test "parse status and actions" {
     try std.testing.expectEqual(Action.reload, try parse(&.{"reload"}));
     try std.testing.expectEqual(Action.close_active, try parse(&.{"close"}));
     try std.testing.expectEqual(Action.toggle_fullscreen, try parse(&.{"toggle-fullscreen"}));
+    try std.testing.expectEqual(Action.ws_next, try parse(&.{"ws-next"}));
+    try std.testing.expectEqual(Action.ws_prev, try parse(&.{"ws-prev"}));
     try std.testing.expectEqual(Action{ .switch_desktop = 2 }, try parse(&.{ "switch-desktop", "2" }));
     try std.testing.expectEqual(Action{ .focus_window = 0x1234 }, try parse(&.{ "focus", "0x1234" }));
 }
@@ -86,4 +96,8 @@ test "toWire maps actions" {
     const s = toWire(.{ .switch_desktop = 3 }).?;
     try std.testing.expectEqual(Cmd.switch_desktop, s.cmd);
     try std.testing.expectEqual(@as(u32, 3), s.arg);
+    const n = toWire(.ws_next).?;
+    try std.testing.expectEqual(Cmd.ws_next, n.cmd);
+    const p = toWire(.ws_prev).?;
+    try std.testing.expectEqual(Cmd.ws_prev, p.cmd);
 }
