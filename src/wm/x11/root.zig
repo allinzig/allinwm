@@ -4192,19 +4192,34 @@ fn handleKeyAction(
             _ = c.xcb_flush(conn);
             return false;
         },
-        .snap_left, .snap_right, .snap_top, .snap_bottom, .snap_max => {
+        .snap_left, .snap_right, .snap_top, .snap_bottom, .snap_max, .snap_cycle => {
             if (!isActionTarget(clients, focused.*, current_desktop.*)) return false;
             const win = focused.*;
             const st = clients.state(win) orelse return false;
             if (st.fullscreen) return false;
             const wa = workAreaForWindow(conn, screen, clients, monitors, win);
             var r = model.Rect{ .x = wa.x, .y = wa.y, .w = wa.w, .h = wa.h };
+            const cur = windowRect(conn, clients, win);
+            const left = model.Rect{ .x = wa.x, .y = wa.y, .w = wa.w / 2, .h = wa.h };
+            const right = model.Rect{ .x = @intCast(@as(i32, wa.x) + @as(i32, @intCast(wa.w / 2))), .y = wa.y, .w = wa.w - (wa.w / 2), .h = wa.h };
+            const maxr = model.Rect{ .x = wa.x, .y = wa.y, .w = wa.w, .h = wa.h };
+            const top = model.Rect{ .x = wa.x, .y = wa.y, .w = wa.w, .h = wa.h / 2 };
+            const bottom = model.Rect{ .x = wa.x, .y = @intCast(@as(i32, wa.y) + @as(i32, @intCast(wa.h / 2))), .w = wa.w, .h = wa.h - (wa.h / 2) };
             switch (action.kind) {
-                .snap_left => { r.w = wa.w / 2; },
-                .snap_right => { r.x = @intCast(@as(i32, wa.x) + @as(i32, @intCast(wa.w / 2))); r.w = wa.w - (wa.w / 2); },
-                .snap_top => { r.h = wa.h / 2; },
-                .snap_bottom => { r.y = @intCast(@as(i32, wa.y) + @as(i32, @intCast(wa.h / 2))); r.h = wa.h - (wa.h / 2); },
-                .snap_max => {},
+                .snap_left => { r = left; },
+                .snap_right => { r = right; },
+                .snap_top => { r = top; },
+                .snap_bottom => { r = bottom; },
+                .snap_max => { r = maxr; },
+                .snap_cycle => {
+                    if (cur.x == left.x and cur.y == left.y and cur.w == left.w and cur.h == left.h) {
+                        r = right;
+                    } else if (cur.x == right.x and cur.y == right.y and cur.w == right.w and cur.h == right.h) {
+                        r = maxr;
+                    } else {
+                        r = left;
+                    }
+                },
                 else => {},
             }
             var nst = st;

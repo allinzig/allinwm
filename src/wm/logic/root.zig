@@ -617,6 +617,7 @@ pub const ActionKind = enum {
     snap_top,
     snap_bottom,
     snap_max,
+    snap_cycle,
 };
 
 pub const Action = struct {
@@ -700,6 +701,7 @@ pub fn actionName(kind: ActionKind) []const u8 {
         .snap_top => "snap_top",
         .snap_bottom => "snap_bottom",
         .snap_max => "snap_max",
+        .snap_cycle => "snap_cycle",
     };
 }
 
@@ -738,6 +740,7 @@ pub fn actionFromName(name: []const u8) ?Action {
     if (std.mem.eql(u8, name, "snap_top")) return .{ .kind = .snap_top };
     if (std.mem.eql(u8, name, "snap_bottom")) return .{ .kind = .snap_bottom };
     if (std.mem.eql(u8, name, "snap_max")) return .{ .kind = .snap_max };
+    if (std.mem.eql(u8, name, "snap_cycle")) return .{ .kind = .snap_cycle };
     if (std.mem.eql(u8, name, "scratchpad")) return .{ .kind = .scratchpad_toggle };
     if (std.mem.eql(u8, name, "ws_next")) return .{ .kind = .ws_next };
     if (std.mem.eql(u8, name, "ws_prev")) return .{ .kind = .ws_prev };
@@ -963,6 +966,7 @@ test "actionFromName parses snap actions" {
     try std.testing.expectEqual(ActionKind.snap_top, actionFromName("snap_top").?.kind);
     try std.testing.expectEqual(ActionKind.snap_bottom, actionFromName("snap_bottom").?.kind);
     try std.testing.expectEqual(ActionKind.snap_max, actionFromName("snap_max").?.kind);
+    try std.testing.expectEqual(ActionKind.snap_cycle, actionFromName("snap_cycle").?.kind);
 }
 
 test "actionName round-trips snap actions" {
@@ -971,6 +975,7 @@ test "actionName round-trips snap actions" {
     try std.testing.expectEqualStrings("snap_top", actionName(.snap_top));
     try std.testing.expectEqualStrings("snap_bottom", actionName(.snap_bottom));
     try std.testing.expectEqualStrings("snap_max", actionName(.snap_max));
+    try std.testing.expectEqualStrings("snap_cycle", actionName(.snap_cycle));
 }
 
 test "wrapWorkspace wraps forward and backward" {
