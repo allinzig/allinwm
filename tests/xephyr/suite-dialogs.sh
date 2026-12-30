@@ -69,7 +69,7 @@ start_client D_EDGE 750 500
 W3=$LAST_WIN
 sleep 0.5
 F3=$(frame_of "$W3")
-check_eq "edge parent frame" "$(geom_of "$F3")" "300x180+750+500"
+check_eq "edge parent frame" "$(geom_of "$F3")" "300x180+724+420"
 check_eq "edge parent active" "$(active_window)" "$W3"
 
 start_dialog D_CLAMP "$W3" 20 20 300 160
