@@ -96,7 +96,18 @@ pub const Stack = struct {
         self.items[self.len - 1] = w;
     }
 
+    pub fn moveToBottom(self: *Stack, id: u32) void {
+        const i = self.indexOf(id) orelse return;
+        const w = self.items[i];
+        var j: usize = i;
+        while (j > 0) : (j -= 1) {
+            self.items[j] = self.items[j - 1];
+        }
+        self.items[0] = w;
+    }
+
     pub fn moveAbove(self: *Stack, id: u32, above: u32) void {
+        if (above == id) return;
         const i = self.indexOf(id) orelse return;
         const w = self.items[i];
         var j: usize = i;
@@ -104,13 +115,48 @@ pub const Stack = struct {
             self.items[j] = self.items[j + 1];
         }
         self.len -= 1;
-        const insert_at = if (above == 0) self.len else blk: {
-            const pos = self.indexOf(above);
-            break :blk if (pos) |p| @min(p + 1, self.len) else self.len;
-        };
+        // above == 0 (XCB_NONE): place at bottom of stack.
+        if (above == 0) {
+            self.ensureCapacity(self.len + 1) catch {
+                // Restore at original position on OOM.
+                var r: usize = self.len;
+                while (r > i) : (r -= 1) {
+                    self.items[r] = self.items[r - 1];
+                }
+                const restore_at = @min(i, self.len);
+                self.items[restore_at] = w;
+                self.len += 1;
+                return;
+            };
+            var k: usize = self.len;
+            while (k > 0) : (k -= 1) {
+                self.items[k] = self.items[k - 1];
+            }
+            self.items[0] = w;
+            self.len += 1;
+            return;
+        }
+        const pos = self.indexOf(above);
+        if (pos == null) {
+            // Missing sibling: no-op, restore original order.
+            var r: usize = self.len;
+            while (r > i) : (r -= 1) {
+                self.items[r] = self.items[r - 1];
+            }
+            const restore_at = @min(i, self.len);
+            self.items[restore_at] = w;
+            self.len += 1;
+            return;
+        }
+        const insert_at = @min(pos.? + 1, self.len);
         self.ensureCapacity(self.len + 1) catch {
-            // Restore at end on OOM.
-            self.items[self.len] = w;
+            // Restore at original position on OOM.
+            var r: usize = self.len;
+            while (r > i) : (r -= 1) {
+                self.items[r] = self.items[r - 1];
+            }
+            const restore_at = @min(i, self.len);
+            self.items[restore_at] = w;
             self.len += 1;
             return;
         };

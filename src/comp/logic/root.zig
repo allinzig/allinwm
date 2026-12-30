@@ -7,14 +7,15 @@ pub const Spring = struct {
 
     // stiffness/damping tuned for ~60fps feel; dt in seconds.
     pub fn step(self: *Spring, dt: f32) void {
+        const step_dt = @min(@max(dt, 0.0), 0.05);
         const stiffness: f32 = 200.0;
         const damping: f32 = 26.0;
         const displacement = self.value - self.target;
         const spring_force = -stiffness * displacement;
         const damp_force = -damping * self.velocity;
         const accel = spring_force + damp_force;
-        self.velocity += accel * dt;
-        self.value += self.velocity * dt;
+        self.velocity += accel * step_dt;
+        self.value += self.velocity * step_dt;
     }
 
     pub fn done(self: *const Spring) bool {
