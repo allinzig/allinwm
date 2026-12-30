@@ -518,6 +518,14 @@ No X display. Set `DISPLAY` or run inside X/Xephyr.
 #### "Another WM is running" / cannot claim selection
 Another WM/compositor owns the selection. Stop it or use `--replace`. If `--replace` itself fails, another WM still owns the screen (for example one refusing replacement); check the log for `SubstructureRedirect denied` and stop the blocking WM first. A failed replace leaves `WM_S0` unowned because the previous owner cannot be restored from another client's connection.
 
+#### Xephyr / session auth issues
+- If `Xephyr` or `allinwm` cannot open the display, confirm `DISPLAY` and `XAUTHORITY` point to the active X session (SDDM/lightdm may use a temp auth file). The `allinwm-session` wrapper syncs the active auth cookie into `~/.Xauthority`; for manual tests export the same `XAUTHORITY` you used for the running X server.
+- Safe nested test: `Xephyr :1 -screen 1280x720 -ac &` then `DISPLAY=:1 ./zig-out/bin/allinwm --replace`.
+
+#### Compositor fallback / no DRI3
+- `allinwm comp` prefers DRI3+EGL and falls back to `xcb_get_image` upload when DRI3 is unavailable (slower, common in Xephyr). Look for `using DRI3 zero-copy` or `DRI3 unavailable` in logs.
+- If effects are unstable, start with `allinwm comp --replace --reduced-effects` or disable specific effects (`--no-blur --no-shadow --no-animations --no-round-corners --no-unredirect`).
+
 #### X connection lost
 If the X server/session dies, `allinwm` exits nonzero with `X connection lost` / `check the X server and rerun allinwm`. Start a new X session and relaunch it.
 
