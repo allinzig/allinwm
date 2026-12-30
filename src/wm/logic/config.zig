@@ -178,6 +178,7 @@ pub const Rule = struct {
     borderless: ?bool = null,
     opacity: ?u8 = null,
     skip_focus: ?bool = null,
+    sticky: ?bool = null,
 
     pub fn classSlice(self: *const Rule) []const u8 { return self.class[0..self.class_len]; }
     pub fn instanceSlice(self: *const Rule) []const u8 { return self.instance[0..self.instance_len]; }
@@ -226,6 +227,8 @@ pub fn parseRuleLine(line: []const u8) RuleParseError!Rule {
             rule.borderless = parseBoolStrict(val) orelse return error.InvalidValue;
         } else if (std.mem.eql(u8, key, "skip_focus")) {
             rule.skip_focus = parseBoolStrict(val) orelse return error.InvalidValue;
+        } else if (std.mem.eql(u8, key, "sticky")) {
+            rule.sticky = parseBoolStrict(val) orelse return error.InvalidValue;
         } else if (std.mem.eql(u8, key, "opacity")) {
             const n = std.fmt.parseInt(u8, val, 10) catch return error.InvalidValue;
             rule.opacity = n;
@@ -247,11 +250,12 @@ pub fn ruleMatches(rule: *const Rule, class: []const u8, instance: []const u8, n
 }
 
 test "parseRuleLine parses match and actions" {
-    const r = try parseRuleLine("class=Firefox desktop=2 floating=1 skip_focus=0");
+    const r = try parseRuleLine("class=Firefox desktop=2 floating=1 skip_focus=0 sticky=1");
     try std.testing.expectEqualStrings("Firefox", r.classSlice());
     try std.testing.expectEqual(@as(?u32, 2), r.desktop);
     try std.testing.expectEqual(@as(?bool, true), r.floating);
     try std.testing.expectEqual(@as(?bool, false), r.skip_focus);
+    try std.testing.expectEqual(@as(?bool, true), r.sticky);
 }
 
 test "parseRuleLine rejects missing match or bad values" {

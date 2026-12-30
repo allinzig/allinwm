@@ -2484,6 +2484,7 @@ fn manageWindow(conn: *c.xcb_connection_t, clients: *model.ClientList, win: c.xc
     var rule_fullscreen: ?bool = null;
     var rule_borderless: ?bool = null;
     var rule_opacity: ?u32 = null;
+    var rule_sticky: ?bool = null;
     {
         var class_buf: [64]u8 = undefined;
         var inst_buf: [64]u8 = undefined;
@@ -2509,11 +2510,12 @@ fn manageWindow(conn: *c.xcb_connection_t, clients: *model.ClientList, win: c.xc
                     const pct: u32 = @min(@as(u32, o), 100);
                     rule_opacity = (pct * 0xFFFFFFFF) / 100;
                 }
+                if (r.sticky) |v| rule_sticky = v;
             }
         }
     }
     const skip_focus = rule_skip_focus orelse isSkipFocusKind(kind);
-    const sticky = kind == .dock or kind == .desktop;
+    const sticky = rule_sticky orelse (kind == .dock or kind == .desktop);
     const framed = (kind == .normal or kind == .dialog) and !isCsdWindow(conn, win) and !(rule_borderless orelse false);
 
     // Capture geometry before mutating border/position (critical for --replace adoption).
