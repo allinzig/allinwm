@@ -568,6 +568,8 @@ pub const ActionKind = enum {
     move_to_ws,
     ws_next,
     ws_prev,
+    move_to_ws_next,
+    move_to_ws_prev,
     launcher,
     open_actions,
     open_switcher,
@@ -639,6 +641,8 @@ pub fn actionName(kind: ActionKind) []const u8 {
         .move_to_ws => "move_to_ws",
         .ws_next => "ws_next",
         .ws_prev => "ws_prev",
+        .move_to_ws_next => "move_to_ws_next",
+        .move_to_ws_prev => "move_to_ws_prev",
         .launcher => "launcher",
         .open_actions => "open_actions",
         .open_switcher => "open_switcher",
@@ -681,6 +685,8 @@ pub fn actionFromName(name: []const u8) ?Action {
     if (std.mem.eql(u8, name, "brightness_down")) return .{ .kind = .brightness_down };
     if (std.mem.eql(u8, name, "ws_next")) return .{ .kind = .ws_next };
     if (std.mem.eql(u8, name, "ws_prev")) return .{ .kind = .ws_prev };
+    if (std.mem.eql(u8, name, "move_to_ws_next")) return .{ .kind = .move_to_ws_next };
+    if (std.mem.eql(u8, name, "move_to_ws_prev")) return .{ .kind = .move_to_ws_prev };
     if (std.mem.startsWith(u8, name, "ws_")) {
         const n = parseWsIndex(name["ws_".len..]) orelse return null;
         return .{ .kind = .switch_ws, .ws = n };
@@ -790,6 +796,8 @@ pub const default_bindings = [_]DefaultBinding{
     .{ .action = .{ .kind = .reload_config }, .spec = "Mod4+Shift+c" },
     .{ .action = .{ .kind = .ws_next }, .spec = "Mod4+Control+Right" },
     .{ .action = .{ .kind = .ws_prev }, .spec = "Mod4+Control+Left" },
+    .{ .action = .{ .kind = .move_to_ws_next }, .spec = "Mod4+Control+Shift+Right" },
+    .{ .action = .{ .kind = .move_to_ws_prev }, .spec = "Mod4+Control+Shift+Left" },
     .{ .action = .{ .kind = .switch_ws, .ws = 1 }, .spec = "Mod4+1" },
     .{ .action = .{ .kind = .switch_ws, .ws = 2 }, .spec = "Mod4+2" },
     .{ .action = .{ .kind = .switch_ws, .ws = 3 }, .spec = "Mod4+3" },
@@ -876,11 +884,17 @@ test "actionFromName parses workspace next/prev" {
     try std.testing.expectEqual(ActionKind.ws_next, n.kind);
     const p = actionFromName("ws_prev").?;
     try std.testing.expectEqual(ActionKind.ws_prev, p.kind);
+    const mn = actionFromName("move_to_ws_next").?;
+    try std.testing.expectEqual(ActionKind.move_to_ws_next, mn.kind);
+    const mp = actionFromName("move_to_ws_prev").?;
+    try std.testing.expectEqual(ActionKind.move_to_ws_prev, mp.kind);
 }
 
 test "actionName round-trips workspace next/prev" {
     try std.testing.expectEqualStrings("ws_next", actionName(.ws_next));
     try std.testing.expectEqualStrings("ws_prev", actionName(.ws_prev));
+    try std.testing.expectEqualStrings("move_to_ws_next", actionName(.move_to_ws_next));
+    try std.testing.expectEqualStrings("move_to_ws_prev", actionName(.move_to_ws_prev));
 }
 
 test "wrapWorkspace wraps forward and backward" {

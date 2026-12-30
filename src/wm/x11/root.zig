@@ -3191,9 +3191,21 @@ fn handleKeyAction(
             }
             return false;
         },
-        .move_to_ws => {
-            const d: u32 = action.ws - 1;
-            if (d >= desktop_count.*) return false;
+        .move_to_ws, .move_to_ws_next, .move_to_ws_prev => {
+            const count = desktop_count.*;
+            const d: u32 = switch (action.kind) {
+                .move_to_ws => action.ws - 1,
+                .move_to_ws_next => blk: {
+                    if (count <= 1) return false;
+                    break :blk logic.wrapWorkspace(current_desktop.*, count, 1);
+                },
+                .move_to_ws_prev => blk: {
+                    if (count <= 1) return false;
+                    break :blk logic.wrapWorkspace(current_desktop.*, count, -1);
+                },
+                else => unreachable,
+            };
+            if (d >= count) return false;
             const win = focused.*;
             if (win == 0 or win == screen.root or !clients.contains(win)) return false;
             const cur_d = clients.desktopOf(win) orelse current_desktop.*;
@@ -3369,7 +3381,7 @@ fn loadConfigFile(path: []const u8) void {
             const action_name = rest[0..eq];
             const spec_str = rest[eq + 1 ..];
             const action = logic.actionFromName(action_name) orelse {
-                std.log.warn("config {s}:{d}: unknown bind action '{s}' (supported: terminal, close, quit, minimize, toggle_maximize, fullscreen, cycle_next, cycle_prev, show_shortcuts, reload_config, ws_1..ws_9, move_to_ws_1..ws_9, ws_next, ws_prev, move_left/right/up/down, resize_left/right/up/down)", .{ path, line_no, action_name });
+                std.log.warn("config {s}:{d}: unknown bind action '{s}' (supported: terminal, close, quit, minimize, toggle_maximize, fullscreen, cycle_next, cycle_prev, show_shortcuts, reload_config, ws_1..ws_9, move_to_ws_1..ws_9, ws_next, ws_prev, move_to_ws_next, move_to_ws_prev, move_left/right/up/down, resize_left/right/up/down)", .{ path, line_no, action_name });
                 continue;
             };
             const spec = logic.parseBindingSpec(spec_str) orelse {
