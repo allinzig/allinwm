@@ -175,6 +175,8 @@ AllinWM does not manage autostart apps itself. Use your session method:
 - **Xfce/MATE/LXQt session:** use the desktop’s “Startup Applications” / autostart settings.
 - **Compositor:** start `allinwm comp --replace &` if you want the built-in compositor. Add `--no-blur`, `--no-shadow`, `--no-animations`, `--no-round-corners`, or `--no-unredirect` to disable effects. Use `--reduced-effects` to disable blur/shadows/animations/rounded corners together while keeping fullscreen unredirect enabled (unless you also pass `--no-unredirect`); individual `--no-*` flags remain independent.
 
+- **Compositor metrics:** `allinwm comp` logs periodic frame metrics; send `SIGUSR1` for an on-demand snapshot (e.g. `pkill -USR1 -x allinwm` while the compositor is running). Metrics include frame/paint/latency min/avg/max, idle no-paint wakes, CPU-time% (process delta / wall delta, one-core basis), and GPU timer stats when supported.
+
 ## Switch back
 
 - **Xephyr test:** press `Ctrl+C` in the script terminal, or close the Xephyr window. Your normal desktop is unaffected.
