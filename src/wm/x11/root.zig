@@ -1359,6 +1359,10 @@ fn handleClientMessage(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, clien
     }
 
     if (e.type == net_close_window) {
+        if (!clients.contains(e.window)) return current_desktop;
+        const source = e.data.data32[0];
+        // Accept only common EWMH source indications (legacy/app/pager).
+        if (source > 2) return current_desktop;
         closeWindow(conn, clients, e.window);
         return current_desktop;
     }
