@@ -599,6 +599,10 @@ pub const ActionKind = enum {
     ws_prev,
     move_to_ws_next,
     move_to_ws_prev,
+    monitor_next,
+    monitor_prev,
+    move_to_monitor_next,
+    move_to_monitor_prev,
     launcher,
     open_actions,
     open_switcher,
@@ -672,6 +676,10 @@ pub fn actionName(kind: ActionKind) []const u8 {
         .ws_prev => "ws_prev",
         .move_to_ws_next => "move_to_ws_next",
         .move_to_ws_prev => "move_to_ws_prev",
+        .monitor_next => "monitor_next",
+        .monitor_prev => "monitor_prev",
+        .move_to_monitor_next => "move_to_monitor_next",
+        .move_to_monitor_prev => "move_to_monitor_prev",
         .launcher => "launcher",
         .open_actions => "open_actions",
         .open_switcher => "open_switcher",
@@ -716,6 +724,10 @@ pub fn actionFromName(name: []const u8) ?Action {
     if (std.mem.eql(u8, name, "ws_prev")) return .{ .kind = .ws_prev };
     if (std.mem.eql(u8, name, "move_to_ws_next")) return .{ .kind = .move_to_ws_next };
     if (std.mem.eql(u8, name, "move_to_ws_prev")) return .{ .kind = .move_to_ws_prev };
+    if (std.mem.eql(u8, name, "monitor_next")) return .{ .kind = .monitor_next };
+    if (std.mem.eql(u8, name, "monitor_prev")) return .{ .kind = .monitor_prev };
+    if (std.mem.eql(u8, name, "move_to_monitor_next")) return .{ .kind = .move_to_monitor_next };
+    if (std.mem.eql(u8, name, "move_to_monitor_prev")) return .{ .kind = .move_to_monitor_prev };
     if (std.mem.startsWith(u8, name, "ws_")) {
         const n = parseWsIndex(name["ws_".len..]) orelse return null;
         return .{ .kind = .switch_ws, .ws = n };

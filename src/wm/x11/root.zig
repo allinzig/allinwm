@@ -3973,6 +3973,68 @@ fn handleKeyAction(
             }
             return false;
         },
+        .monitor_next, .monitor_prev, .move_to_monitor_next, .move_to_monitor_prev => {
+            if (monitors.len < 2) return false;
+            const win = focused.*;
+            const ref = if (win != 0 and clients.contains(win)) getWindowRect(conn, if (clients.frameOf(win)) |f| (if (f != 0) f else win) else win) else model.Rect{ .x = 0, .y = 0, .w = 1, .h = 1 };
+            const cur_mon = monitorForRect(monitors, screen, ref);
+            var idx: usize = 0;
+            for (monitors.items[0..monitors.len], 0..) |m, mi| {
+                if (m.x == cur_mon.x and m.y == cur_mon.y and m.w == cur_mon.w and m.h == cur_mon.h) { idx = mi; break; }
+            }
+            const delta: i32 = if (action.kind == .monitor_next or action.kind == .move_to_monitor_next) 1 else -1;
+            const ni: usize = @intCast(@mod(@as(i32, @intCast(idx)) + delta + @as(i32, @intCast(monitors.len)), @as(i32, @intCast(monitors.len))));
+            const target_mon = monitors.items[ni];
+            if (action.kind == .monitor_next or action.kind == .monitor_prev) {
+                var best: c.xcb_window_t = 0;
+                // prefer MRU top overall; fall back to any matching client
+                if (clients.mruTopOnDesktop(current_desktop.*)) |cand| {
+                    const wr = getWindowRect(conn, if (clients.frameOf(cand)) |f| (if (f != 0) f else cand) else cand);
+                    const wm = monitorForRect(monitors, screen, wr);
+                    if (wm.x == target_mon.x and wm.y == target_mon.y and wm.w == target_mon.w and wm.h == target_mon.h) best = cand;
+                }
+                if (best == 0) {
+                    for (clients.items[0..clients.len]) |mw| {
+                        const st = clients.state(mw) orelse continue;
+                        if (st.hidden or st.skip_focus) continue;
+                        const d = clients.desktopOf(mw) orelse continue;
+                        if (d != 0xFFFFFFFF and d != current_desktop.*) continue;
+                        const wr = getWindowRect(conn, if (clients.frameOf(mw)) |f| (if (f != 0) f else mw) else mw);
+                        const wm = monitorForRect(monitors, screen, wr);
+                        if (wm.x == target_mon.x and wm.y == target_mon.y and wm.w == target_mon.w and wm.h == target_mon.h) { best = mw; break; }
+                    }
+                }
+                if (best != 0) {
+                    const focus_target = focusWindow(conn, clients, current_desktop.*, focused.*, best);
+                    if (focus_target != 0) {
+                        raiseWindow(conn, clients, focus_target);
+                        clients.mruBump(focus_target);
+                        focused.* = focus_target;
+                        publishActiveWindow(conn, screen.root, focus_target);
+                        publishClientList(conn, screen.root, clients);
+                        _ = c.xcb_flush(conn);
+                    }
+                }
+                return false;
+            }
+            if (win == 0 or !clients.contains(win)) return false;
+            const wa = workAreaForMonitor(conn, clients, target_mon);
+            const frame = clients.frameOf(win) orelse 0;
+            const old = getWindowRect(conn, if (frame != 0) frame else win);
+            const nx = @as(i32, wa.x) + @divTrunc(@max(0, @as(i32, wa.w) - @as(i32, old.w)), 2);
+            const ny = @as(i32, wa.y) + @divTrunc(@max(0, @as(i32, wa.h) - @as(i32, old.h)), 2);
+            const new_x: i16 = @intCast(std.math.clamp(nx, std.math.minInt(i16), std.math.maxInt(i16)));
+            const new_y: i16 = @intCast(std.math.clamp(ny, std.math.minInt(i16), std.math.maxInt(i16)));
+            if (frame != 0) {
+                const vals = [_]u32{ @bitCast(@as(i32, new_x)), @bitCast(@as(i32, new_y)) };
+                _ = c.xcb_configure_window(conn, frame, c.XCB_CONFIG_WINDOW_X | c.XCB_CONFIG_WINDOW_Y, &vals);
+            } else {
+                const vals = [_]u32{ @bitCast(@as(i32, new_x)), @bitCast(@as(i32, new_y)) };
+                _ = c.xcb_configure_window(conn, win, c.XCB_CONFIG_WINDOW_X | c.XCB_CONFIG_WINDOW_Y, &vals);
+            }
+            _ = c.xcb_flush(conn);
+            return false;
+        },
         .move_left, .move_right, .move_up, .move_down, .resize_left, .resize_right, .resize_up, .resize_down => {
             if (!isActionTarget(clients, focused.*, current_desktop.*)) return false;
             const win = focused.*;
