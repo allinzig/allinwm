@@ -1283,7 +1283,7 @@ fn handleClientMessage(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, clien
     }
 
     if (e.type == net_close_window) {
-        closeWindow(conn, e.window);
+        closeWindow(conn, clients, e.window);
         return current_desktop;
     }
 
@@ -1393,6 +1393,7 @@ fn applyWmState(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, clients: *mo
     if (stateEqual(existing, desired)) return;
     var st = desired;
     st.ignore_unmap = existing.ignore_unmap;
+    st.close_requested = existing.close_requested;
     const was_tiled = isTiledState(existing);
     const was_hidden = existing.hidden;
     const was_urgent = existing.urgent;
@@ -1438,8 +1439,13 @@ fn applyWmState(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, clients: *mo
                     _ = c.xcb_configure_window(conn, f, c.XCB_CONFIG_WINDOW_HEIGHT, &sh);
                 }
             }
+            if (!existing.shaded) {
+                st.ignore_unmap = true;
+                _ = c.xcb_unmap_window(conn, win);
+            }
         } else if (!st.shaded and existing.shaded) {
             if (clients.savedRect(win)) |r| applyRectToClient(conn, clients, win, r, false);
+            _ = c.xcb_map_window(conn, win);
         }
     }
 
@@ -1905,7 +1911,7 @@ fn switchDesktop(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, clients: *m
         _ = focusWindow(conn, clients, target, prev, 0);
     }
     publishActiveWindow(conn, screen.root, focus_target);
-    if (focus_target != 0) publishClientList(conn, screen.root, clients);
+    publishClientList(conn, screen.root, clients);
     _ = c.xcb_flush(conn);
     std.log.info("switched to desktop {d}", .{target});
     return focus_target;
@@ -2128,8 +2134,7 @@ fn manageWindow(conn: *c.xcb_connection_t, clients: *model.ClientList, win: c.xc
             _ = c.xcb_destroy_window(conn, btn_max);
             _ = c.xcb_destroy_window(conn, btn_min);
             _ = c.xcb_destroy_window(conn, frame);
-            _ = c.xcb_unmap_window(conn, win);
-            std.log.warn("client limit reached; ignoring window 0x{x}", .{win});
+            std.log.err("client limit reached ({d}); leaving window 0x{x} mapped but unmanaged", .{ clients.len, win });
             _ = c.xcb_flush(conn);
             return 0;
         }
@@ -2163,8 +2168,7 @@ fn manageWindow(conn: *c.xcb_connection_t, clients: *model.ClientList, win: c.xc
         _ = c.xcb_configure_window(conn, win, c.XCB_CONFIG_WINDOW_HEIGHT, &ch);
     } else {
         if (!clients.add(win, frame, desktop)) {
-            _ = c.xcb_unmap_window(conn, win);
-            std.log.warn("client limit reached; ignoring window 0x{x}", .{win});
+            std.log.err("client limit reached ({d}); leaving window 0x{x} mapped but unmanaged", .{ clients.len, win });
             _ = c.xcb_flush(conn);
             return 0;
         }
@@ -2229,6 +2233,24 @@ fn setWindowDesktop(conn: *c.xcb_connection_t, win: c.xcb_window_t, desktop: u32
     _ = c.xcb_change_property(conn, c.XCB_PROP_MODE_REPLACE, win, net_wm_desktop, c.XCB_ATOM_CARDINAL, 32, 1, &desktop);
 }
 
+fn hasChildWithWmState(conn: *c.xcb_connection_t, win: c.xcb_window_t) bool {
+    const wm_state = internAtom(conn, shared.atoms.wm_state) orelse return false;
+    const cookie = c.xcb_query_tree(conn, win);
+    const tree = c.xcb_query_tree_reply(conn, cookie, null) orelse return false;
+    defer std.c.free(tree);
+    const children = c.xcb_query_tree_children(tree);
+    const raw_len = c.xcb_query_tree_children_length(tree);
+    const n: usize = if (raw_len > 0) @intCast(raw_len) else 0;
+    for (0..n) |j| {
+        const child = children[j];
+        const prop = c.xcb_get_property(conn, 0, child, wm_state, wm_state, 0, 2);
+        const reply = c.xcb_get_property_reply(conn, prop, null) orelse continue;
+        defer std.c.free(reply);
+        if (c.xcb_get_property_value_length(reply) > 0) return true;
+    }
+    return false;
+}
+
 fn adoptExistingWindows(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, clients: *model.ClientList, monitors: *const model.MonitorList, current_desktop: u32, desktop_count: u32) c.xcb_window_t {
     const cookie = c.xcb_query_tree(conn, screen.root);
     const tree = c.xcb_query_tree_reply(conn, cookie, null) orelse return 0;
@@ -2245,6 +2267,8 @@ fn adoptExistingWindows(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, clie
         const attrs = c.xcb_get_window_attributes_reply(conn, attrs_cookie, null) orelse continue;
         defer std.c.free(attrs);
         if (attrs.*.override_redirect != 0) continue;
+        // Skip frame windows from a previous WM: they contain a client child with WM_STATE.
+        if (hasChildWithWmState(conn, win)) continue;
         const old_desktop: ?u32 = if (net_wm_desktop) |atom| getCardinalProperty(conn, win, atom) else null;
         const preserved: ?u32 = if (old_desktop) |d| (if (d == 0xFFFFFFFF or d < desktop_count) d else null) else null;
         const viewable = attrs.*.map_state == c.XCB_MAP_STATE_VIEWABLE;
@@ -2409,7 +2433,7 @@ fn supportsProtocol(conn: *c.xcb_connection_t, win: c.xcb_window_t, proto: c.xcb
     return false;
 }
 
-fn closeWindow(conn: *c.xcb_connection_t, win: c.xcb_window_t) void {
+fn closeWindow(conn: *c.xcb_connection_t, clients: *model.ClientList, win: c.xcb_window_t) void {
     const wm_protocols = internAtom(conn, shared.atoms.wm_protocols) orelse {
         _ = c.xcb_kill_client(conn, win);
         _ = c.xcb_flush(conn);
@@ -2421,6 +2445,17 @@ fn closeWindow(conn: *c.xcb_connection_t, win: c.xcb_window_t) void {
         return;
     };
     if (supportsProtocol(conn, win, del)) {
+        if (clients.state(win)) |st| {
+            if (st.close_requested) {
+                std.log.warn("window 0x{x} ignored WM_DELETE_WINDOW; killing client", .{win});
+                _ = c.xcb_kill_client(conn, win);
+                _ = c.xcb_flush(conn);
+                return;
+            }
+            var ns = st;
+            ns.close_requested = true;
+            clients.setState(win, ns);
+        }
         var ev: c.xcb_client_message_event_t = std.mem.zeroes(c.xcb_client_message_event_t);
         ev.response_type = c.XCB_CLIENT_MESSAGE;
         ev.format = 32;
@@ -2849,7 +2884,7 @@ fn handleButtonPress(
     // Button window?
     if (clients.findByButton(target)) |hit| {
         switch (hit.action) {
-            .close => closeWindow(conn, hit.win),
+            .close => closeWindow(conn, clients, hit.win),
             .min => toggleMinimize(conn, screen, clients, monitors, hit.win, current_desktop, focused),
             .max => toggleMaximize(conn, screen, clients, monitors, hit.win, focused.*),
         }
@@ -2992,9 +3027,6 @@ fn reloadConfig(
     current_desktop: *u32,
     desktop_count: *u32,
 ) void {
-    var old_bindings: [max_bindings]logic.Binding = undefined;
-    const old_bindings_len = g_config.bindings_len;
-    @memcpy(old_bindings[0..old_bindings_len], g_config.bindings[0..old_bindings_len]);
     const old_count = desktop_count.*;
 
     g_config = .{};
@@ -3002,12 +3034,9 @@ fn reloadConfig(
     const new_count: u32 = @max(@as(u32, 1), @min(g_config.desktops, 9));
 
     // Regrab keybindings (bindings or desktop count may have changed).
+    _ = c.xcb_ungrab_key(conn, c.XCB_GRAB_ANY, screen.root, c.XCB_MOD_MASK_ANY);
     if (c.xcb_key_symbols_alloc(conn)) |syms| {
         defer c.xcb_key_symbols_free(syms);
-        for (old_bindings[0..old_bindings_len]) |b| {
-            if (!bindingIsActiveForDesktop(b.action, old_count)) continue;
-            ungrabBinding(conn, screen.root, syms, b);
-        }
         for (g_config.bindings[0..g_config.bindings_len]) |b| {
             if (!bindingIsActiveForDesktop(b.action, new_count)) continue;
             grabBinding(conn, screen.root, syms, b);
@@ -3141,7 +3170,7 @@ fn handleKeyAction(
         },
         .close => {
             if (focused.* != 0 and focused.* != screen.root and clients.contains(focused.*)) {
-                closeWindow(conn, focused.*);
+                closeWindow(conn, clients, focused.*);
                 std.log.info("close requested 0x{x}", .{focused.*});
             }
             return false;

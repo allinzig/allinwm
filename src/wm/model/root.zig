@@ -32,6 +32,8 @@ pub const StateFlags = struct {
     ignore_unmap: bool = false,
     /// Not eligible for keyboard/MRU focus (e.g. dock/desktop windows).
     skip_focus: bool = false,
+    /// First close used WM_DELETE_WINDOW; second escalates to kill.
+    close_requested: bool = false,
 };
 
 /// `_NET_WM_STRUT_PARTIAL` data. `partial=false` represents plain 4-value

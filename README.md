@@ -226,6 +226,10 @@ Mod4 = Super/Windows key.
 | `Mod4+Shift+Tab` | Cycle windows backward | MRU reverse on current desktop |
 | `Mod4+1..N` | Switch to workspace N | `N` = configured `desktops` (default 4, max 9) |
 | `Mod4+Shift+1..N` | Move focused window to workspace N | Moves window and follows normal focus rules |
+| `Mod4+Ctrl+Right` | Next workspace | Wrap-around |
+| `Mod4+Ctrl+Left` | Previous workspace | Wrap-around |
+| `Mod4+Ctrl+Shift+Right` | Move focused window to next workspace | Wrap-around |
+| `Mod4+Ctrl+Shift+Left` | Move focused window to previous workspace | Wrap-around |
 | `Mod4+Shift+Q` | Quit window manager | Exits `allinwm` (wm role) |
 | `Mod4+F1` | Show shortcuts in log | Prints shortcut list to wm log output |
 | `Mod4+Shift+C` | Reload config | Reloads `$XDG_CONFIG_HOME/allinwm/config` (or `~/.config/allinwm/config`) |
@@ -254,6 +258,10 @@ Mod4+Tab         Cycle windows (MRU)
 Mod4+Shift+Tab   Cycle windows backward (MRU)
 Mod4+1..N        Switch workspace 1..N
 Mod4+Shift+1..N  Move focused window to workspace 1..N
+Mod4+Ctrl+Right  Next workspace (wrap)
+Mod4+Ctrl+Left   Previous workspace (wrap)
+Mod4+Ctrl+Shift+Right  Move window to next workspace (wrap)
+Mod4+Ctrl+Shift+Left   Move window to previous workspace (wrap)
 Mod4+Shift+Q     Quit window manager
 Mod4+F1          Show shortcuts in log
 Mod4+Shift+C     Reload config
@@ -301,7 +309,7 @@ Missing file is OK — built-in defaults are used.
 | `normal_color` | `2d2d2d` | Unfocused frame color (hex RGB). | `normal_color=#2d2d2d` |
 | `focus_follows_mouse` | `false` | Focus window on mouse enter (`true/false`). | `focus_follows_mouse=true` |
 | `border_width` | `0` | Window/frame border width in pixels (0-32). | `border_width=2` |
-| `bind_<action>` | (built-in defaults) | Keybinding as `Modifier+...+Key` (e.g. `Mod4+Return`, `Mod4+Shift+q`). Supported modifiers: `Mod4`/`Super`/`Win`, `Shift`, `Control`/`Ctrl`, `Mod1`/`Alt`, `Mod5`. Actions: `terminal`, `close`, `quit`, `minimize`, `toggle_maximize`, `fullscreen`, `cycle_next`, `cycle_prev`, `show_shortcuts`, `reload_config`, `ws_1`..`ws_9`, `move_to_ws_1`..`move_to_ws_9` (and `move_*`/`resize_*` reserved for Slice B). Invalid/conflicting bindings are logged and the previous binding is kept. | `bind_terminal=Mod4+Return` |
+| `bind_<action>` | (built-in defaults) | Keybinding as `Modifier+...+Key` (e.g. `Mod4+Return`, `Mod4+Shift+q`). Supported modifiers: `Mod4`/`Super`/`Win`, `Shift`, `Control`/`Ctrl`, `Mod1`/`Alt`, `Mod5`. Actions: `terminal`, `close`, `quit`, `minimize`, `toggle_maximize`, `fullscreen`, `cycle_next`, `cycle_prev`, `show_shortcuts`, `reload_config`, `ws_1`..`ws_9`, `move_to_ws_1`..`move_to_ws_9`, `ws_next`, `ws_prev`, `move_to_ws_next`, `move_to_ws_prev` (and `move_*`/`resize_*` reserved for Slice B). Invalid/conflicting bindings are logged and the previous binding is kept. | `bind_terminal=Mod4+Return` |
 
 ### Defaults (when omitted)
 
@@ -339,6 +347,10 @@ desktops=4
 # bind_cycle_prev=Mod4+Shift+Tab
 # bind_show_shortcuts=Mod4+F1
 # bind_reload_config=Mod4+Shift+c
+# bind_ws_next=Mod4+Control+Right
+# bind_ws_prev=Mod4+Control+Left
+# bind_move_to_ws_next=Mod4+Control+Shift+Right
+# bind_move_to_ws_prev=Mod4+Control+Shift+Left
 # bind_quit=Mod4+Shift+q
 # bind_ws_1=Mod4+1
 # bind_move_to_ws_1=Mod4+Shift+1
