@@ -2638,10 +2638,20 @@ fn unmanageWindow(conn: *c.xcb_connection_t, clients: *model.ClientList, win: c.
             _ = c.xcb_delete_property(conn, win, atom);
         }
     }
+    const closed_transient_for = clients.transientFor(win);
     clients.remove(win);
     var next: c.xcb_window_t = focused;
     if (focused == win) {
         next = clients.mruTopOnDesktop(current_desktop) orelse 0;
+        if (closed_transient_for) |parent| {
+            if (clients.contains(parent)) {
+                const pst = clients.state(parent);
+                const pd = clients.desktopOf(parent);
+                const pok = if (pst) |st| !st.hidden else false;
+                const pdesk = if (pd) |d| d == 0xFFFFFFFF or d == current_desktop else false;
+                if (pok and pdesk) next = parent;
+            }
+        }
         if (next != 0) {
             next = focusWindow(conn, clients, current_desktop, focused, next);
             if (next != 0) raiseWindow(conn, clients, next);
@@ -3017,7 +3027,12 @@ fn moveModalDescendantsToDesktop(
 fn focusWindow(conn: *c.xcb_connection_t, clients: *model.ClientList, current_desktop: u32, prev: c.xcb_window_t, requested: c.xcb_window_t) c.xcb_window_t {
     var win = requested;
     if (win != 0 and clients.contains(win)) {
-        if (modalBlocker(clients, current_desktop, win)) |blocker| win = blocker;
+        var guard: usize = 0;
+        while (guard < 8) : (guard += 1) {
+            const blocker = modalBlocker(clients, current_desktop, win) orelse break;
+            if (blocker == win) break;
+            win = blocker;
+        }
     }
     if (prev != 0 and prev != win and clients.contains(prev)) setFrameColor(conn, clients, prev, g_config.normal_color);
     if (win == 0 or win == c.XCB_NONE or !clients.contains(win)) {
