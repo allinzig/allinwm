@@ -2402,6 +2402,7 @@ const Config = struct {
     mouse_wheel_desktop_switch: bool = default_mouse_wheel_desktop_switch,
     border_width: u32 = default_border_width,
     gap: u32 = 0,
+    snap_gap: u32 = 0,
     bindings: [max_bindings]logic.Binding = undefined,
     bindings_len: usize = 0,
     rules: [max_rules]logic.config.Rule = [_]logic.config.Rule{.{}} ** max_rules,
@@ -4200,13 +4201,21 @@ fn handleKeyAction(
             const st = clients.state(win) orelse return false;
             if (st.fullscreen) return false;
             const wa = workAreaForWindow(conn, screen, clients, monitors, win);
-            var r = model.Rect{ .x = wa.x, .y = wa.y, .w = wa.w, .h = wa.h };
+            const sg: i32 = @intCast(g_config.snap_gap);
+            const sg_u: u32 = @intCast(sg);
+            const wa2 = model.Rect{
+                .x = @intCast(@as(i32, wa.x) + sg),
+                .y = @intCast(@as(i32, wa.y) + sg),
+                .w = if (wa.w > sg_u * 2) @intCast(wa.w - sg_u * 2) else wa.w,
+                .h = if (wa.h > sg_u * 2) @intCast(wa.h - sg_u * 2) else wa.h,
+            };
+            var r = model.Rect{ .x = wa2.x, .y = wa2.y, .w = wa2.w, .h = wa2.h };
             const cur = windowRect(conn, clients, win);
-            const left = model.Rect{ .x = wa.x, .y = wa.y, .w = wa.w / 2, .h = wa.h };
-            const right = model.Rect{ .x = @intCast(@as(i32, wa.x) + @as(i32, @intCast(wa.w / 2))), .y = wa.y, .w = wa.w - (wa.w / 2), .h = wa.h };
-            const maxr = model.Rect{ .x = wa.x, .y = wa.y, .w = wa.w, .h = wa.h };
-            const top = model.Rect{ .x = wa.x, .y = wa.y, .w = wa.w, .h = wa.h / 2 };
-            const bottom = model.Rect{ .x = wa.x, .y = @intCast(@as(i32, wa.y) + @as(i32, @intCast(wa.h / 2))), .w = wa.w, .h = wa.h - (wa.h / 2) };
+            const left = model.Rect{ .x = wa2.x, .y = wa2.y, .w = wa2.w / 2, .h = wa2.h };
+            const right = model.Rect{ .x = @intCast(@as(i32, wa2.x) + @as(i32, @intCast(wa2.w / 2))), .y = wa2.y, .w = wa2.w - (wa2.w / 2), .h = wa2.h };
+            const maxr = model.Rect{ .x = wa2.x, .y = wa2.y, .w = wa2.w, .h = wa2.h };
+            const top = model.Rect{ .x = wa2.x, .y = wa2.y, .w = wa2.w, .h = wa2.h / 2 };
+            const bottom = model.Rect{ .x = wa2.x, .y = @intCast(@as(i32, wa2.y) + @as(i32, @intCast(wa2.h / 2))), .w = wa2.w, .h = wa2.h - (wa2.h / 2) };
             switch (action.kind) {
                 .snap_left => { r = left; },
                 .snap_right => { r = right; },
@@ -4456,6 +4465,14 @@ fn loadConfigFile(path: []const u8) bool {
                 continue;
             };
             g_config.gap = gap;
+        } else if (std.mem.startsWith(u8, l, "snap_gap=")) {
+            const val = l["snap_gap=".len..];
+            const gap = logic.config.parseGap(val) orelse {
+                std.log.warn("config {s}:{d}: snap_gap must be 0-64", .{ path, line_no });
+                g_config.snap_gap = 0;
+                continue;
+            };
+            g_config.snap_gap = gap;
         } else if (std.mem.startsWith(u8, l, "rule=")) {
             if (g_config.rules_len >= max_rules) {
                 recordConfigError("config {s}:{d}: too many rules (max {d})", .{ path, line_no, max_rules });

@@ -312,6 +312,7 @@ Missing file is OK — built-in defaults are used.
 | `focus_follows_mouse` | `false` | Focus window on mouse enter (`true/false`). | `focus_follows_mouse=true` |
 | `border_width` | `0` | Window/frame border width in pixels (0-32). | `border_width=2` |
 | `gap` | `0` | Outer work-area gap in pixels (0-64). Insets usable work area; does not affect docks/struts. | `gap=8` |
+| `snap_gap` | `0` | Extra gap applied to snap/max layout actions (0-64). | `snap_gap=8` |
 | `bind_<action>` | (built-in defaults) | Keybinding as `Modifier+...+Key` (e.g. `Mod4+Return`, `Mod4+Shift+q`). Supported modifiers: `Mod4`/`Super`/`Win`, `Shift`, `Control`/`Ctrl`, `Mod1`/`Alt`, `Mod5`. Actions: `terminal`, `close`, `quit`, `minimize`, `toggle_maximize`, `fullscreen`, `cycle_next`, `cycle_prev`, `show_shortcuts`, `reload_config`, `ws_1`..`ws_9`, `move_to_ws_1`..`move_to_ws_9`, `ws_next`, `ws_prev`, `move_to_ws_next`, `move_to_ws_prev` `snap_left`, `snap_right`, `snap_top`, `snap_bottom`, `snap_max`, `snap_cycle`. Invalid/conflicting bindings are logged and the previous binding is kept. | `bind_terminal=Mod4+Return` |
 | `rule=` | (none) | Per-window rule (`class`/`instance`/`name`/`type` match; `desktop`/`fullscreen`/`borderless`/`skip_focus`/`opacity`/`sticky` actions). First match wins per field. `type` is one of `normal,dock,desktop,notification,splash,dialog`. | `rule=class=Firefox desktop=2` |
 
