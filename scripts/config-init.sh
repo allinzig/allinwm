@@ -7,7 +7,7 @@ FILE="$DIR/config"
 
 mkdir -p "$DIR"
 if [ -e "$FILE" ]; then
-  echo "Config already exists: $FILE"
+  echo "FAIL: config already exists: $FILE"
   echo "Refusing to overwrite. Edit it manually or remove it first."
   exit 1
 fi
@@ -24,5 +24,6 @@ cat > "$FILE" <<CFG
 terminal=$term
 CFG
 
-echo "Wrote $FILE"
-echo "Start with: allinwm --replace"
+echo "PASS: wrote $FILE"
+echo "Next: ./scripts/preflight.sh   (optional checks)"
+echo "Start: allinwm --replace"
