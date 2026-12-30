@@ -31,9 +31,24 @@ pub const Win = struct {
 };
 
 pub const Stack = struct {
-    // shortcut: fixed cap; upgrade to dynamic list if >256 windows is a real case.
-    items: [256]Win = undefined,
+    items: []Win = &.{},
     len: usize = 0,
+    allocator: std.mem.Allocator = std.heap.page_allocator,
+
+    pub fn deinit(self: *Stack) void {
+        if (self.items.len > 0) self.allocator.free(self.items);
+        self.items = &.{};
+        self.len = 0;
+    }
+
+    fn ensureCapacity(self: *Stack, needed: usize) !void {
+        if (self.items.len >= needed) return;
+        const new_cap: usize = @max(needed, @max(@as(usize, 16), self.items.len * 2));
+        const new_items = try self.allocator.alloc(Win, new_cap);
+        if (self.len > 0) @memcpy(new_items[0..self.len], self.items[0..self.len]);
+        if (self.items.len > 0) self.allocator.free(self.items);
+        self.items = new_items;
+    }
 
     pub fn indexOf(self: *const Stack, id: u32) ?usize {
         for (self.items[0..self.len], 0..) |w, i| {
@@ -54,7 +69,7 @@ pub const Stack = struct {
 
     pub fn add(self: *Stack, w: Win) bool {
         if (self.indexOf(w.id) != null) return false;
-        if (self.len >= self.items.len) return false;
+        self.ensureCapacity(self.len + 1) catch return false;
         self.items[self.len] = w;
         self.len += 1;
         return true;
@@ -89,16 +104,16 @@ pub const Stack = struct {
             self.items[j] = self.items[j + 1];
         }
         self.len -= 1;
-        if (above == 0) {
-            if (self.len < self.items.len) {
-                self.items[self.len] = w;
-                self.len += 1;
-            }
+        const insert_at = if (above == 0) self.len else blk: {
+            const pos = self.indexOf(above);
+            break :blk if (pos) |p| @min(p + 1, self.len) else self.len;
+        };
+        self.ensureCapacity(self.len + 1) catch {
+            // Restore at end on OOM.
+            self.items[self.len] = w;
+            self.len += 1;
             return;
-        }
-        const pos = self.indexOf(above);
-        const insert_at = if (pos) |p| @min(p + 1, self.len) else self.len;
-        if (self.len >= self.items.len) return;
+        };
         var k: usize = self.len;
         while (k > insert_at) : (k -= 1) {
             self.items[k] = self.items[k - 1];

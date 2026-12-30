@@ -29,11 +29,14 @@ pub const StateFlags = struct {
     skip_pager: bool = false,
     shaded: bool = false,
     urgent: bool = false,
-    ignore_unmap: bool = false,
+    // Generation counter for expected synthetic UnmapNotify events.
+    ignore_unmap: u8 = 0,
     /// Not eligible for keyboard/MRU focus (e.g. dock/desktop windows).
     skip_focus: bool = false,
-    /// First close used WM_DELETE_WINDOW; second escalates to kill.
+    /// First close request sent WM_DELETE_WINDOW; second escalates to kill.
     close_requested: bool = false,
+    /// Monotonic seconds when close was first requested (0 = none).
+    close_requested_sec: u32 = 0,
 };
 
 /// `_NET_WM_STRUT_PARTIAL` data. `partial=false` represents plain 4-value
@@ -57,24 +60,116 @@ pub const PartialStrut = struct {
 pub const ClientList = struct {
     pub const max_title_len: usize = 256;
 
-    // shortcut: fixed cap; upgrade to dynamic list if >256 clients is a real case.
-    items: [256]u32 = undefined, // client windows
-    frames: [256]u32 = undefined, // frame windows (0 = no frame)
-    btn_close: [256]u32 = undefined,
-    btn_min: [256]u32 = undefined,
-    btn_max: [256]u32 = undefined,
-    desktops: [256]u32 = undefined,
-    saved: [256]Rect = undefined,
-    states: [256]StateFlags = undefined,
-    transients: [256]u32 = undefined,
-    struts: [256]PartialStrut = undefined,
-    title_buf: [256][max_title_len]u8 = [_][max_title_len]u8{[_]u8{0} ** max_title_len} ** 256,
-    title_len: [256]u16 = [_]u16{0} ** 256,
+    items: []u32 = &.{}, // client windows
+    frames: []u32 = &.{}, // frame windows (0 = no frame)
+    btn_close: []u32 = &.{},
+    btn_min: []u32 = &.{},
+    btn_max: []u32 = &.{},
+    desktops: []u32 = &.{},
+    saved: []Rect = &.{},
+    states: []StateFlags = &.{},
+    transients: []u32 = &.{},
+    struts: []PartialStrut = &.{},
+    title_buf: [][max_title_len]u8 = &.{},
+    title_len: []u16 = &.{},
     len: usize = 0,
+    allocator: std.mem.Allocator = std.heap.page_allocator,
+
+    pub fn deinit(self: *ClientList) void {
+        const alloc = self.allocator;
+        if (self.items.len > 0) {
+            alloc.free(self.items);
+            alloc.free(self.frames);
+            alloc.free(self.btn_close);
+            alloc.free(self.btn_min);
+            alloc.free(self.btn_max);
+            alloc.free(self.desktops);
+            alloc.free(self.saved);
+            alloc.free(self.states);
+            alloc.free(self.transients);
+            alloc.free(self.struts);
+            alloc.free(self.title_buf);
+            alloc.free(self.title_len);
+        }
+        self.* = .{};
+    }
+
+    fn ensureCapacity(self: *ClientList, needed: usize) !void {
+        if (self.items.len >= needed) return;
+        const new_cap: usize = @max(needed, @max(@as(usize, 16), self.items.len * 2));
+        const alloc = self.allocator;
+        const items = try alloc.alloc(u32, new_cap);
+        errdefer alloc.free(items);
+        const frames = try alloc.alloc(u32, new_cap);
+        errdefer alloc.free(frames);
+        const btn_close = try alloc.alloc(u32, new_cap);
+        errdefer alloc.free(btn_close);
+        const btn_min = try alloc.alloc(u32, new_cap);
+        errdefer alloc.free(btn_min);
+        const btn_max = try alloc.alloc(u32, new_cap);
+        errdefer alloc.free(btn_max);
+        const desktops = try alloc.alloc(u32, new_cap);
+        errdefer alloc.free(desktops);
+        const saved = try alloc.alloc(Rect, new_cap);
+        errdefer alloc.free(saved);
+        const states = try alloc.alloc(StateFlags, new_cap);
+        errdefer alloc.free(states);
+        const transients = try alloc.alloc(u32, new_cap);
+        errdefer alloc.free(transients);
+        const struts = try alloc.alloc(PartialStrut, new_cap);
+        errdefer alloc.free(struts);
+        const title_buf = try alloc.alloc([max_title_len]u8, new_cap);
+        errdefer alloc.free(title_buf);
+        const title_len_arr = try alloc.alloc(u16, new_cap);
+        errdefer alloc.free(title_len_arr);
+
+        if (self.len > 0) {
+            @memcpy(items[0..self.len], self.items[0..self.len]);
+            @memcpy(frames[0..self.len], self.frames[0..self.len]);
+            @memcpy(btn_close[0..self.len], self.btn_close[0..self.len]);
+            @memcpy(btn_min[0..self.len], self.btn_min[0..self.len]);
+            @memcpy(btn_max[0..self.len], self.btn_max[0..self.len]);
+            @memcpy(desktops[0..self.len], self.desktops[0..self.len]);
+            @memcpy(saved[0..self.len], self.saved[0..self.len]);
+            @memcpy(states[0..self.len], self.states[0..self.len]);
+            @memcpy(transients[0..self.len], self.transients[0..self.len]);
+            @memcpy(struts[0..self.len], self.struts[0..self.len]);
+            @memcpy(title_buf[0..self.len], self.title_buf[0..self.len]);
+            @memcpy(title_len_arr[0..self.len], self.title_len[0..self.len]);
+        }
+
+        if (self.items.len > 0) {
+            alloc.free(self.items);
+            alloc.free(self.frames);
+            alloc.free(self.btn_close);
+            alloc.free(self.btn_min);
+            alloc.free(self.btn_max);
+            alloc.free(self.desktops);
+            alloc.free(self.saved);
+            alloc.free(self.states);
+            alloc.free(self.transients);
+            alloc.free(self.struts);
+            alloc.free(self.title_buf);
+            alloc.free(self.title_len);
+        }
+
+        self.items = items;
+        self.frames = frames;
+        self.btn_close = btn_close;
+        self.btn_min = btn_min;
+        self.btn_max = btn_max;
+        self.desktops = desktops;
+        self.saved = saved;
+        self.states = states;
+        self.transients = transients;
+        self.struts = struts;
+        self.title_buf = title_buf;
+        self.title_len = title_len_arr;
+    }
 
     pub fn add(self: *ClientList, win: u32, frame: u32, desktop: u32) bool {
         if (self.contains(win)) return false;
-        if (self.len >= self.items.len) return false;
+        self.ensureCapacity(self.len + 1) catch return false;
         self.items[self.len] = win;
         self.frames[self.len] = frame;
         self.btn_close[self.len] = 0;
@@ -85,6 +180,7 @@ pub const ClientList = struct {
         self.states[self.len] = .{};
         self.transients[self.len] = 0;
         self.struts[self.len] = .{};
+        self.title_buf[self.len] = [_]u8{0} ** max_title_len;
         self.title_len[self.len] = 0;
         self.len += 1;
         return true;
@@ -328,14 +424,32 @@ pub const ClientList = struct {
 };
 
 pub const MonitorList = struct {
-    // shortcut: fixed cap; upgrade when >8 monitors is real.
-    items: [8]Rect = undefined,
+    items: []Rect = &.{},
     len: usize = 0,
     primary_index: usize = 0,
+    allocator: std.mem.Allocator = std.heap.page_allocator,
+
+    pub fn deinit(self: *MonitorList) void {
+        if (self.items.len > 0) self.allocator.free(self.items);
+        self.items = &.{};
+        self.len = 0;
+        self.primary_index = 0;
+    }
 
     pub fn set(self: *MonitorList, monitors: []const Rect) void {
-        self.len = @min(monitors.len, self.items.len);
-        for (monitors[0..self.len], 0..) |m, i| self.items[i] = m;
+        if (monitors.len == 0) {
+            if (self.items.len > 0) self.allocator.free(self.items);
+            self.items = &.{};
+            self.len = 0;
+            self.primary_index = 0;
+            return;
+        }
+        if (self.items.len < monitors.len) {
+            if (self.items.len > 0) self.allocator.free(self.items);
+            self.items = self.allocator.alloc(Rect, monitors.len) catch return;
+        }
+        @memcpy(self.items[0..monitors.len], monitors);
+        self.len = monitors.len;
         if (self.primary_index >= self.len) self.primary_index = 0;
     }
 

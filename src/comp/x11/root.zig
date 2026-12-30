@@ -1321,6 +1321,20 @@ fn addWindow(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, stack: *model.S
         freePixmap(conn, &w);
         return;
     }
+    // For reparented WM frames, subscribe to client child property changes so
+    // opacity/type/fullscreen hints on the client trigger updates.
+    const child_cookie = c.xcb_query_tree(conn, win);
+    if (c.xcb_query_tree_reply(conn, child_cookie, null)) |tr2| {
+        defer c.free(tr2);
+        const ch = c.xcb_query_tree_children(tr2);
+        const raw_n = c.xcb_query_tree_children_length(tr2);
+        const nn: usize = if (raw_n > 0) @intCast(raw_n) else 0;
+        for (0..nn) |j| {
+            const child = ch[j];
+            const mask2: u32 = c.XCB_EVENT_MASK_PROPERTY_CHANGE;
+            _ = c.xcb_change_window_attributes(conn, child, c.XCB_CW_EVENT_MASK, &mask2);
+        }
+    }
 }
 
 fn queryTree(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, stack: *model.Stack, atoms: Atoms) void {
@@ -1814,8 +1828,14 @@ fn eventLoop(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, stack: *model.S
                 c.XCB_CONFIGURE_NOTIFY => {
                     const e: *c.xcb_configure_notify_event_t = @ptrCast(@alignCast(ev));
                     if (e.window == root) {
+                        const size_changed = (screen.width_in_pixels != e.width or screen.height_in_pixels != e.height);
                         screen.width_in_pixels = e.width;
                         screen.height_in_pixels = e.height;
+                        if (size_changed) {
+                            destroyBlur(gl);
+                            initBlur(gl, @intCast(e.width), @intCast(e.height));
+                            c.glViewport(0, 0, @intCast(e.width), @intCast(e.height));
+                        }
                         need_paint = true;
                         continue;
                     }
@@ -1885,6 +1905,17 @@ fn eventLoop(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, stack: *model.S
                         updateWindowHints(conn, w, atoms);
                         if (e.atom == atoms.net_wm_window_opacity) w.damaged = true;
                         need_paint = true;
+                    } else {
+                        // Reparented client child: apply hint updates to tracked parent frame.
+                        const tree_cookie = c.xcb_query_tree(conn, e.window);
+                        if (c.xcb_query_tree_reply(conn, tree_cookie, null)) |tr| {
+                            defer c.free(tr);
+                            if (stack.getMut(tr.*.parent)) |w| {
+                                updateWindowHints(conn, w, atoms);
+                                if (e.atom == atoms.net_wm_window_opacity) w.damaged = true;
+                                need_paint = true;
+                            }
+                        }
                     }
                 },
                 c.XCB_SELECTION_CLEAR => {
@@ -1898,7 +1929,16 @@ fn eventLoop(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, stack: *model.S
                     if (etype == damage_notify) {
                         const e: *c.xcb_damage_notify_event_t = @ptrCast(@alignCast(ev));
                         _ = c.xcb_damage_subtract(conn, e.damage, c.XCB_NONE, c.XCB_NONE);
-                        if (stack.getMut(e.drawable)) |w| {
+                        var target: c.xcb_drawable_t = e.drawable;
+                        if (stack.getMut(target) == null) {
+                            // Damage may come from a reparented client child.
+                            const tree_cookie = c.xcb_query_tree(conn, @intCast(target));
+                            if (c.xcb_query_tree_reply(conn, tree_cookie, null)) |tr| {
+                                defer c.free(tr);
+                                if (stack.getMut(tr.*.parent)) |_| target = tr.*.parent;
+                            }
+                        }
+                        if (stack.getMut(target)) |w| {
                             w.damaged = true;
                             need_paint = true;
                             if (damage_pending_ns == null) damage_pending_ns = nowNs();
@@ -2053,6 +2093,7 @@ pub fn run(replace: bool, no_blur: bool, no_unredirect: bool, no_shadow: bool, n
     updateRootPixmap(conn, screen, &gl, atoms);
 
     var stack: model.Stack = .{};
+    defer stack.deinit();
     queryTree(conn, screen, &stack, atoms);
     stack.markAllDamaged();
 

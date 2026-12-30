@@ -54,6 +54,7 @@ pub fn run(replace: bool) Error!void {
 
     const randr = setupRandr(conn, root);
     var monitors = queryMonitors(conn, root, screen, randr);
+    defer monitors.deinit();
     std.log.info("monitors: {d}", .{monitors.len});
 
     const tfd = c.timerfd_create(c.CLOCK_MONOTONIC, 0);
@@ -590,7 +591,8 @@ fn nextEvent(conn: *c.xcb_connection_t, tfd: c_int) ?*c.xcb_generic_event_t {
         .{ .fd = tfd, .events = c.POLLIN, .revents = 0 },
     };
     const nfds: c.nfds_t = if (tfd >= 0) 2 else 1;
-    const pr = c.poll(&fds, nfds, -1);
+    // 1s timeout gives periodic wake for close-request escalation.
+    const pr = c.poll(&fds, nfds, 1000);
     if (pr < 0) return null;
     if (tfd >= 0 and (fds[1].revents & c.POLLIN) != 0) {
         var expirations: u64 = 0;
@@ -608,6 +610,7 @@ fn nextEvent(conn: *c.xcb_connection_t, tfd: c_int) ?*c.xcb_generic_event_t {
 fn eventLoop(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, screen_num: c_int, wm_s_atom: c.xcb_atom_t, monitors: *model.MonitorList, randr: RandrInfo, tfd: c_int) bool {
     const root = screen.root;
     var clients: model.ClientList = .{};
+    defer clients.deinit();
     var focused: c.xcb_window_t = 0;
     var current_desktop: u32 = 0;
     var desktop_count: u32 = @max(@as(u32, 1), @min(g_config.desktops, 9));
@@ -653,13 +656,17 @@ fn eventLoop(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, screen_num: c_i
                 connection_lost = true;
                 break :event_loop;
             }
+            killStaleCloseRequests(conn, &clients);
             continue;
         };
         defer std.c.free(ev);
+        killStaleCloseRequests(conn, &clients);
 
         const kind = ev.*.response_type & 0x7f;
         if (randr.base != 0 and kind == randr.base + c.XCB_RANDR_SCREEN_CHANGE_NOTIFY) {
-            monitors.* = queryMonitors(conn, root, screen, randr);
+            const new_monitors = queryMonitors(conn, root, screen, randr);
+            monitors.deinit();
+            monitors.* = new_monitors;
             if (monitors.len == 0) monitors.set(&.{screenRect(screen)});
             updateWorkArea(conn, screen, &clients, desktop_count);
             for (clients.items[0..clients.len], 0..) |win, i| {
@@ -716,9 +723,9 @@ fn eventLoop(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, screen_num: c_i
                 const e: *c.xcb_unmap_notify_event_t = @ptrCast(@alignCast(ev));
                 if (clients.contains(e.window)) {
                     if (clients.state(e.window)) |st| {
-                        if (st.ignore_unmap) {
+                        if (st.ignore_unmap > 0) {
                             var ns = st;
-                            ns.ignore_unmap = false;
+                            ns.ignore_unmap = ns.ignore_unmap -| 1;
                             clients.setState(e.window, ns);
                             continue;
                         }
@@ -742,9 +749,9 @@ fn eventLoop(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, screen_num: c_i
                 if (e.event != root) continue;
                 if (clients.findByFrame(e.window)) |cw| {
                     if (clients.state(cw)) |st| {
-                        if (st.ignore_unmap) {
+                        if (st.ignore_unmap > 0) {
                             var ns = st;
-                            ns.ignore_unmap = false;
+                            ns.ignore_unmap = ns.ignore_unmap -| 1;
                             clients.setState(cw, ns);
                         }
                     }
@@ -796,6 +803,7 @@ fn eventLoop(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, screen_num: c_i
                 const e: *c.xcb_expose_event_t = @ptrCast(@alignCast(ev));
                 if (e.count == 0) {
                     if (clients.findByFrame(e.window)) |cw| {
+                        if (clients.frameOf(cw) != e.window) continue;
                         drawTitle(conn, &clients, cw, frameBgColor(&clients, cw, focused));
                         _ = c.xcb_flush(conn);
                     }
@@ -815,6 +823,23 @@ fn eventLoop(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, screen_num: c_i
             c.XCB_MOTION_NOTIFY => {
                 const e: *c.xcb_motion_notify_event_t = @ptrCast(@alignCast(ev));
                 if (drag_frame != 0) {
+                    if (!clients.contains(drag_win) or (clients.frameOf(drag_win) orelse 0) != drag_frame) {
+                        _ = c.xcb_ungrab_pointer(conn, c.XCB_CURRENT_TIME);
+                        drag_frame = 0;
+                        drag_win = 0;
+                        drag_mode = .none;
+                        _ = c.xcb_flush(conn);
+                        continue;
+                    }
+                    const button_mask: u16 = c.XCB_BUTTON_MASK_1 | c.XCB_BUTTON_MASK_2 | c.XCB_BUTTON_MASK_3;
+                    if ((e.state & button_mask) == 0) {
+                        _ = c.xcb_ungrab_pointer(conn, c.XCB_CURRENT_TIME);
+                        drag_frame = 0;
+                        drag_win = 0;
+                        drag_mode = .none;
+                        _ = c.xcb_flush(conn);
+                        continue;
+                    }
                     const wa = workAreaForWindow(conn, screen, &clients, monitors, drag_win);
                     switch (drag_mode) {
                         .move => {
@@ -854,7 +879,10 @@ fn eventLoop(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, screen_num: c_i
                 const e: *c.xcb_enter_notify_event_t = @ptrCast(@alignCast(ev));
                 if (e.mode != c.XCB_NOTIFY_MODE_NORMAL) continue;
                 var win = e.event;
-                if (clients.findByFrame(win)) |w| win = w;
+                if (clients.findByFrame(win)) |w| {
+                    if (clients.frameOf(w) != win) continue;
+                    win = w;
+                }
                 if (!clients.contains(win) or win == focused) continue;
                 if (isSkipFocusKind(classifyWindow(conn, win))) continue;
                 const win_st = clients.state(win) orelse continue;
@@ -938,6 +966,14 @@ const WindowKind = enum { normal, dock, desktop, notification, splash, dialog };
 
 fn isSkipFocusKind(kind: WindowKind) bool {
     return kind == .dock or kind == .desktop or kind == .notification or kind == .splash;
+}
+
+fn isActionTarget(clients: *const model.ClientList, win: c.xcb_window_t, current_desktop: u32) bool {
+    if (win == 0 or win == c.XCB_NONE) return false;
+    const st = clients.state(win) orelse return false;
+    if (st.hidden or st.skip_focus) return false;
+    const d = clients.desktopOf(win) orelse return false;
+    return d == 0xFFFFFFFF or d == current_desktop;
 }
 
 fn isWorkAreaExempt(conn: *c.xcb_connection_t, win: c.xcb_window_t) bool {
@@ -1220,17 +1256,18 @@ fn handleClientMessage(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, clien
         const target_win = if (frame != 0) frame else win;
         if (!st.hidden) {
             if (now_visible and !was_visible) {
-                st.ignore_unmap = false;
+                st.ignore_unmap = 0;
                 clients.setState(win, st);
                 _ = c.xcb_map_window(conn, target_win);
                 if (target_win != win) _ = c.xcb_map_window(conn, win);
             } else if (!now_visible and was_visible) {
-                st.ignore_unmap = true;
+                st.ignore_unmap = st.ignore_unmap +| 1;
                 clients.setState(win, st);
                 _ = c.xcb_unmap_window(conn, target_win);
                 if (target_win != win) _ = c.xcb_unmap_window(conn, win);
             }
         }
+        moveModalDescendantsToDesktop(conn, clients, win, target, current_desktop);
         if (focused.* == win and !now_visible) {
             ensureVisibleFocus(conn, screen, clients, current_desktop, focused);
         } else {
@@ -1242,6 +1279,16 @@ fn handleClientMessage(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, clien
     if (e.type == net_cur) {
         const target = e.data.data32[0];
         if (target >= desktop_count or target == current_desktop) return current_desktop;
+        if (focused.* != 0 and focused.* != screen.root) {
+            if (modalBlocker(clients, current_desktop, focused.*) != null) return current_desktop;
+            if (clients.state(focused.*)) |fst| { if (fst.modal) return current_desktop; }
+        }
+        if (drag_frame.* != 0) {
+            _ = c.xcb_ungrab_pointer(conn, c.XCB_CURRENT_TIME);
+            drag_frame.* = 0;
+            drag_win.* = 0;
+            drag_mode.* = .none;
+        }
         focused.* = switchDesktop(conn, screen, clients, focused.*, target);
         return target;
     }
@@ -1402,12 +1449,12 @@ fn applyWmState(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, clients: *mo
 
     if (st.hidden != was_hidden) {
         if (st.hidden) {
-            st.ignore_unmap = true;
+            st.ignore_unmap = st.ignore_unmap +| 1;
             _ = c.xcb_unmap_window(conn, target);
             if (target != win) _ = c.xcb_unmap_window(conn, win);
             setWmState(conn, win, 3);
         } else {
-            st.ignore_unmap = false;
+            st.ignore_unmap = 0;
             _ = c.xcb_map_window(conn, target);
             if (target != win) _ = c.xcb_map_window(conn, win);
             setWmState(conn, win, 1);
@@ -1440,7 +1487,7 @@ fn applyWmState(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, clients: *mo
                 }
             }
             if (!existing.shaded) {
-                st.ignore_unmap = true;
+                st.ignore_unmap = st.ignore_unmap +| 1;
                 _ = c.xcb_unmap_window(conn, win);
             }
         } else if (!st.shaded and existing.shaded) {
@@ -1535,6 +1582,9 @@ fn handlePropertyNotify(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, clie
     var win = e.window;
     if (!clients.contains(win)) {
         win = clients.findByFrame(e.window) orelse return;
+        // Guard stale frame->client mapping (frame may have been recycled/recreated).
+        const mapped_frame = clients.frameOf(win) orelse return;
+        if (mapped_frame != e.window) return;
     }
     const net_name = internAtom(conn, shared.atoms.net_wm_name) orelse c.XCB_ATOM_NONE;
     if (e.atom == c.XCB_ATOM_WM_NAME or (net_name != c.XCB_ATOM_NONE and e.atom == net_name)) {
@@ -1890,7 +1940,7 @@ fn switchDesktop(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, clients: *m
             }
         } else {
             if (!st.hidden) {
-                st.ignore_unmap = true;
+                st.ignore_unmap = st.ignore_unmap +| 1;
                 clients.setState(win, st);
                 _ = c.xcb_unmap_window(conn, target_win);
                 if (target_win != win) _ = c.xcb_unmap_window(conn, win);
@@ -2105,8 +2155,8 @@ fn manageWindow(conn: *c.xcb_connection_t, clients: *model.ClientList, win: c.xc
     var btn_max: c.xcb_window_t = 0;
     if (framed) {
         const g = initial_geom;
-        const w: u16 = if (g.w > 0) g.w else 400;
-        const h: u16 = if (g.h > 0) g.h else 300;
+        const w: u16 = if (g.w > 0) g.w else if (adopted) @intCast(@min(@max(@as(u32, 1), screen.width_in_pixels / 2), @as(u32, std.math.maxInt(u16)))) else 400;
+        const h: u16 = if (g.h > 0) g.h else if (adopted) @intCast(@min(@max(@as(u32, 1), (screen.height_in_pixels / 2) -| TITLE_H), @as(u32, std.math.maxInt(u16)))) else 300;
         var x: i16 = if (g.x != 0) g.x else 40;
         var y: i16 = if (g.y != 0) g.y else 40;
         if (adopted) {
@@ -2114,6 +2164,9 @@ fn manageWindow(conn: *c.xcb_connection_t, clients: *model.ClientList, win: c.xc
             const offset: i32 = if (init_state.fullscreen) 0 else @as(i32, TITLE_H);
             const fy: i32 = @as(i32, g.y) - offset;
             y = @intCast(std.math.clamp(fy, std.math.minInt(i16), std.math.maxInt(i16)));
+            if (g.w == 0 or g.h == 0) {
+                std.log.warn("adopted window 0x{x} had invalid geometry; using fallback {d}x{d}", .{ win, w, h });
+            }
         } else if (dialog_pos) |pos| {
             x = pos.x;
             y = pos.y;
@@ -2142,7 +2195,7 @@ fn manageWindow(conn: *c.xcb_connection_t, clients: *model.ClientList, win: c.xc
         _ = c.xcb_change_window_attributes(conn, win, c.XCB_CW_EVENT_MASK, &client_mask);
         clients.setButtons(win, btn_close, btn_min, btn_max);
         var st = clients.state(win) orelse model.StateFlags{};
-        st.ignore_unmap = true;
+        st.ignore_unmap = st.ignore_unmap +| 1;
         clients.setState(win, st);
         setWindowDesktop(conn, win, desktop);
 
@@ -2178,7 +2231,7 @@ fn manageWindow(conn: *c.xcb_connection_t, clients: *model.ClientList, win: c.xc
             _ = c.xcb_map_window(conn, win);
         } else {
             var st = clients.state(win) orelse model.StateFlags{};
-            st.ignore_unmap = true;
+            st.ignore_unmap = st.ignore_unmap +| 1;
             clients.setState(win, st);
             _ = c.xcb_unmap_window(conn, win);
         }
@@ -2433,6 +2486,29 @@ fn supportsProtocol(conn: *c.xcb_connection_t, win: c.xcb_window_t, proto: c.xcb
     return false;
 }
 
+fn nowSec() u32 {
+    var ts: c.struct_timespec = undefined;
+    if (c.clock_gettime(c.CLOCK_MONOTONIC, &ts) != 0) return 0;
+    const s: i64 = @intCast(ts.tv_sec);
+    return if (s < 0) 0 else @intCast(@min(s, @as(i64, std.math.maxInt(u32))));
+}
+
+fn killStaleCloseRequests(conn: *c.xcb_connection_t, clients: *model.ClientList) void {
+    const now = nowSec();
+    if (now == 0) return;
+    for (clients.items[0..clients.len]) |win| {
+        const st = clients.state(win) orelse continue;
+        if (!st.close_requested or st.close_requested_sec == 0) continue;
+        if (now -% st.close_requested_sec >= 5) {
+            std.log.warn("window 0x{x} did not close within 5s; killing client", .{win});
+            _ = c.xcb_kill_client(conn, win);
+            var ns = st;
+            ns.close_requested_sec = now; // avoid repeated kill spam
+            clients.setState(win, ns);
+        }
+    }
+}
+
 fn closeWindow(conn: *c.xcb_connection_t, clients: *model.ClientList, win: c.xcb_window_t) void {
     const wm_protocols = internAtom(conn, shared.atoms.wm_protocols) orelse {
         _ = c.xcb_kill_client(conn, win);
@@ -2454,6 +2530,7 @@ fn closeWindow(conn: *c.xcb_connection_t, clients: *model.ClientList, win: c.xcb
             }
             var ns = st;
             ns.close_requested = true;
+            ns.close_requested_sec = nowSec();
             clients.setState(win, ns);
         }
         var ev: c.xcb_client_message_event_t = std.mem.zeroes(c.xcb_client_message_event_t);
@@ -2686,6 +2763,70 @@ fn modalBlocker(clients: *const model.ClientList, current_desktop: u32, win: c.x
     return null;
 }
 
+fn restoreModalDescendants(
+    conn: *c.xcb_connection_t,
+    screen: *c.xcb_screen_t,
+    clients: *model.ClientList,
+    monitors: *const model.MonitorList,
+    parent: c.xcb_window_t,
+    focused: c.xcb_window_t,
+) void {
+    for (clients.items[0..clients.len]) |cw| {
+        if (cw == parent) continue;
+        const tr = clients.transientFor(cw) orelse continue;
+        if (tr != parent) continue;
+        const st = clients.state(cw) orelse continue;
+        if (!st.modal or !st.hidden) continue;
+        var ns = st;
+        ns.hidden = false;
+        applyWmState(conn, screen, clients, monitors, cw, ns, true, focused);
+        restoreModalDescendants(conn, screen, clients, monitors, cw, focused);
+    }
+}
+
+fn moveModalDescendantsToDesktop(
+    conn: *c.xcb_connection_t,
+    clients: *model.ClientList,
+    parent: c.xcb_window_t,
+    target: u32,
+    current_desktop: u32,
+) void {
+    var moved_any = false;
+    for (clients.items[0..clients.len]) |cw| {
+        if (cw == parent) continue;
+        const tr = clients.transientFor(cw) orelse continue;
+        if (tr != parent) continue;
+        const st = clients.state(cw) orelse continue;
+        if (!st.modal) continue;
+        const old = clients.desktopOf(cw) orelse continue;
+        if (old == target) continue;
+        const was_visible = old == 0xFFFFFFFF or old == current_desktop;
+        const now_visible = target == 0xFFFFFFFF or target == current_desktop;
+        clients.setDesktop(cw, target);
+        setWindowDesktop(conn, cw, target);
+        if (!st.hidden) {
+            const frame = clients.frameOf(cw) orelse 0;
+            const target_win = if (frame != 0) frame else cw;
+            if (now_visible and !was_visible) {
+                var ns = st;
+                ns.ignore_unmap = 0;
+                clients.setState(cw, ns);
+                _ = c.xcb_map_window(conn, target_win);
+                if (target_win != cw) _ = c.xcb_map_window(conn, cw);
+            } else if (!now_visible and was_visible) {
+                var ns = st;
+                ns.ignore_unmap = ns.ignore_unmap +| 1;
+                clients.setState(cw, ns);
+                _ = c.xcb_unmap_window(conn, target_win);
+                if (target_win != cw) _ = c.xcb_unmap_window(conn, cw);
+            }
+        }
+        moved_any = true;
+        moveModalDescendantsToDesktop(conn, clients, cw, target, current_desktop);
+    }
+    if (moved_any) _ = c.xcb_flush(conn);
+}
+
 fn focusWindow(conn: *c.xcb_connection_t, clients: *model.ClientList, current_desktop: u32, prev: c.xcb_window_t, requested: c.xcb_window_t) c.xcb_window_t {
     var win = requested;
     if (win != 0 and clients.contains(win)) {
@@ -2765,6 +2906,8 @@ fn toggleMinimize(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, clients: *
     const prev = focused.*;
     applyWmState(conn, screen, clients, monitors, win, st, true, focused.*);
     if (!st.hidden) {
+        // Restore modal descendants so modal ownership is not bypassed.
+        restoreModalDescendants(conn, screen, clients, monitors, win, prev);
         const focus_target = focusWindow(conn, clients, current_desktop, prev, win);
         raiseWindow(conn, clients, focus_target);
         publishActiveWindow(conn, screen.root, focus_target);
@@ -3027,19 +3170,33 @@ fn reloadConfig(
     current_desktop: *u32,
     desktop_count: *u32,
 ) void {
+    const old_cfg = g_config;
     const old_count = desktop_count.*;
 
     g_config = .{};
     loadConfig();
     const new_count: u32 = @max(@as(u32, 1), @min(g_config.desktops, 9));
 
-    // Regrab keybindings (bindings or desktop count may have changed).
-    _ = c.xcb_ungrab_key(conn, c.XCB_GRAB_ANY, screen.root, c.XCB_MOD_MASK_ANY);
+    // Apply keybindings transactionally: grab new set first, then ungrab stale old bindings.
     if (c.xcb_key_symbols_alloc(conn)) |syms| {
         defer c.xcb_key_symbols_free(syms);
+        // Grab new bindings first so we never leave a gap where no binding is active.
         for (g_config.bindings[0..g_config.bindings_len]) |b| {
             if (!bindingIsActiveForDesktop(b.action, new_count)) continue;
             grabBinding(conn, screen.root, syms, b);
+        }
+        // Ungrab old bindings that are no longer active.
+        for (old_cfg.bindings[0..old_cfg.bindings_len]) |ob| {
+            if (!bindingIsActiveForDesktop(ob.action, old_count)) continue;
+            var still_active = false;
+            for (g_config.bindings[0..g_config.bindings_len]) |nb| {
+                if (!bindingIsActiveForDesktop(nb.action, new_count)) continue;
+                if (ob.action.eql(nb.action) and ob.spec.mods == nb.spec.mods and std.mem.eql(u8, ob.spec.keyName(), nb.spec.keyName())) {
+                    still_active = true;
+                    break;
+                }
+            }
+            if (!still_active) ungrabBinding(conn, screen.root, syms, ob);
         }
     }
 
@@ -3062,6 +3219,9 @@ fn reloadConfig(
         if (reassigned or target != current_desktop.*) {
             focused.* = switchDesktop(conn, screen, clients, focused.*, target);
             current_desktop.* = target;
+        } else {
+            // Focus may still point at a window reassigned away from current desktop.
+            ensureVisibleFocus(conn, screen, clients, current_desktop.*, focused);
         }
     } else {
         publishDesktopNames(conn, screen.root, new_count);
@@ -3169,26 +3329,26 @@ fn handleKeyAction(
             return true;
         },
         .close => {
-            if (focused.* != 0 and focused.* != screen.root and clients.contains(focused.*)) {
+            if (isActionTarget(clients, focused.*, current_desktop.*)) {
                 closeWindow(conn, clients, focused.*);
                 std.log.info("close requested 0x{x}", .{focused.*});
             }
             return false;
         },
         .minimize => {
-            if (focused.* != 0 and focused.* != screen.root and clients.contains(focused.*)) {
+            if (isActionTarget(clients, focused.*, current_desktop.*)) {
                 toggleMinimize(conn, screen, clients, monitors, focused.*, current_desktop.*, focused);
             }
             return false;
         },
         .toggle_maximize => {
-            if (focused.* != 0 and focused.* != screen.root and clients.contains(focused.*)) {
+            if (isActionTarget(clients, focused.*, current_desktop.*)) {
                 toggleMaximize(conn, screen, clients, monitors, focused.*, focused.*);
             }
             return false;
         },
         .fullscreen => {
-            if (focused.* != 0 and focused.* != screen.root and clients.contains(focused.*)) {
+            if (isActionTarget(clients, focused.*, current_desktop.*)) {
                 toggleFullscreen(conn, screen, clients, monitors, focused.*, focused.*);
             }
             return false;
@@ -3222,6 +3382,10 @@ fn handleKeyAction(
         .switch_ws => {
             const d: u32 = action.ws - 1;
             if (d < desktop_count.* and d != current_desktop.*) {
+                if (focused.* != 0 and focused.* != screen.root) {
+                    if (modalBlocker(clients, current_desktop.*, focused.*) != null) return false;
+                    if (clients.state(focused.*)) |fst| { if (fst.modal) return false; }
+                }
                 focused.* = switchDesktop(conn, screen, clients, focused.*, d);
                 current_desktop.* = d;
             }
@@ -3233,6 +3397,10 @@ fn handleKeyAction(
                 const delta: i32 = if (action.kind == .ws_next) 1 else -1;
                 const d = logic.wrapWorkspace(current_desktop.*, count, delta);
                 if (d != current_desktop.*) {
+                    if (focused.* != 0 and focused.* != screen.root) {
+                    if (modalBlocker(clients, current_desktop.*, focused.*) != null) return false;
+                    if (clients.state(focused.*)) |fst| { if (fst.modal) return false; }
+                }
                     focused.* = switchDesktop(conn, screen, clients, focused.*, d);
                     current_desktop.* = d;
                 }
@@ -3260,10 +3428,11 @@ fn handleKeyAction(
             if (cur_d == 0xFFFFFFFF) return false; // sticky (e.g. dock/desktop)
             clients.setDesktop(win, d);
             setWindowDesktop(conn, win, d);
+            moveModalDescendantsToDesktop(conn, clients, win, d, current_desktop.*);
             if (d != current_desktop.*) {
                 const target = if (clients.frameOf(win)) |f| (if (f != 0) f else win) else win;
                 var st = clients.state(win) orelse model.StateFlags{};
-                st.ignore_unmap = true;
+                st.ignore_unmap = st.ignore_unmap +| 1;
                 clients.setState(win, st);
                 _ = c.xcb_unmap_window(conn, target);
                 if (target != win) _ = c.xcb_unmap_window(conn, win);
