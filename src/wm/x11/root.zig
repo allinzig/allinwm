@@ -906,8 +906,11 @@ fn eventLoop(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, screen_num: c_i
                 if (e.mode != c.XCB_NOTIFY_MODE_NORMAL) continue;
                 var win = e.event;
                 if (clients.findByFrame(win)) |w| {
-                    if (clients.frameOf(w) != win) continue;
+                    if (clients.frameOf(w) != win) continue; // decoration child, not frame
                     win = w;
+                } else if (!clients.contains(win)) {
+                    // Ignore enters on titlebar buttons/decoration child windows.
+                    continue;
                 }
                 if (!clients.contains(win) or win == focused) continue;
                 if (isSkipFocusKind(classifyWindow(conn, win))) continue;
@@ -2448,7 +2451,7 @@ fn adoptExistingWindows(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, clie
 fn publishClientList(conn: *c.xcb_connection_t, root: c.xcb_window_t, clients: *const model.ClientList) void {
     const net_client_list = internAtom(conn, shared.atoms.net_client_list) orelse return;
     const net_client_list_stacking = internAtom(conn, shared.atoms.net_client_list_stacking) orelse return;
-    _ = c.xcb_change_property(conn, c.XCB_PROP_MODE_REPLACE, root, net_client_list, c.XCB_ATOM_WINDOW, 32, @intCast(clients.len), clients.items[0..clients.len].ptr);
+
     var stacked: [256]c.xcb_window_t = undefined;
     var count: usize = 0;
     const cookie = c.xcb_query_tree(conn, root);
@@ -2470,10 +2473,38 @@ fn publishClientList(conn: *c.xcb_connection_t, root: c.xcb_window_t, clients: *
             }
         }
     }
+
+    // Publish managed clients in management order, but skip stale IDs no longer on X.
+    var valid: [256]c.xcb_window_t = undefined;
+    var vcount: usize = 0;
+    for (clients.items[0..clients.len]) |win| {
+        if (vcount >= valid.len) break;
+        var present = false;
+        for (stacked[0..count]) |swin| {
+            if (swin == win) {
+                present = true;
+                break;
+            }
+        }
+        if (!present) {
+            const g_cookie = c.xcb_get_geometry(conn, win);
+            const g = c.xcb_get_geometry_reply(conn, g_cookie, null);
+            if (g == null) continue;
+            std.c.free(g);
+        }
+        valid[vcount] = win;
+        vcount += 1;
+    }
+
+    if (vcount > 0) {
+        _ = c.xcb_change_property(conn, c.XCB_PROP_MODE_REPLACE, root, net_client_list, c.XCB_ATOM_WINDOW, 32, @intCast(vcount), &valid);
+    } else {
+        _ = c.xcb_delete_property(conn, root, net_client_list);
+    }
     if (count > 0) {
         _ = c.xcb_change_property(conn, c.XCB_PROP_MODE_REPLACE, root, net_client_list_stacking, c.XCB_ATOM_WINDOW, 32, @intCast(count), &stacked);
     } else {
-        _ = c.xcb_change_property(conn, c.XCB_PROP_MODE_REPLACE, root, net_client_list_stacking, c.XCB_ATOM_WINDOW, 32, @intCast(clients.len), clients.items[0..clients.len].ptr);
+        _ = c.xcb_delete_property(conn, root, net_client_list_stacking);
     }
 }
 
@@ -3106,6 +3137,23 @@ fn startFrameDrag(
     const geom = c.xcb_get_geometry_reply(conn, geom_cookie, null);
     if (geom == null) return false;
     defer std.c.free(geom);
+
+    const grab_cookie = c.xcb_grab_pointer(
+        conn,
+        0,
+        screen.root,
+        c.XCB_EVENT_MASK_BUTTON_RELEASE | c.XCB_EVENT_MASK_POINTER_MOTION,
+        c.XCB_GRAB_MODE_ASYNC,
+        c.XCB_GRAB_MODE_ASYNC,
+        c.XCB_NONE,
+        c.XCB_NONE,
+        c.XCB_CURRENT_TIME,
+    );
+    const grab = c.xcb_grab_pointer_reply(conn, grab_cookie, null);
+    if (grab == null) return false;
+    defer std.c.free(grab);
+    if (grab.*.status != c.XCB_GRAB_STATUS_SUCCESS) return false;
+
     drag_win.* = win;
     drag_frame.* = target;
     drag_mode.* = mode;
@@ -3115,7 +3163,6 @@ fn startFrameDrag(
     drag_start_y.* = geom.*.y;
     drag_start_w.* = geom.*.width;
     drag_start_h.* = geom.*.height;
-    _ = c.xcb_grab_pointer(conn, 0, screen.root, c.XCB_EVENT_MASK_BUTTON_RELEASE | c.XCB_EVENT_MASK_POINTER_MOTION, c.XCB_GRAB_MODE_ASYNC, c.XCB_GRAB_MODE_ASYNC, c.XCB_NONE, c.XCB_NONE, c.XCB_CURRENT_TIME);
     _ = c.xcb_flush(conn);
     return true;
 }
