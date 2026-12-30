@@ -30,6 +30,8 @@ pub const StateFlags = struct {
     shaded: bool = false,
     urgent: bool = false,
     ignore_unmap: bool = false,
+    /// Not eligible for keyboard/MRU focus (e.g. dock/desktop windows).
+    skip_focus: bool = false,
 };
 
 /// `_NET_WM_STRUT_PARTIAL` data. `partial=false` represents plain 4-value
@@ -261,6 +263,12 @@ pub const ClientList = struct {
         self.title_len[self.len - 1] = tl;
     }
 
+    fn isFocusableCandidate(self: *const ClientList, idx: usize, current_desktop: u32) bool {
+        const d = self.desktops[idx];
+        const st = self.states[idx];
+        return (d == current_desktop or d == 0xFFFFFFFF) and !st.hidden and !st.skip_focus;
+    }
+
     pub fn mruNext(self: *const ClientList, focused: u32, current_desktop: u32) ?u32 {
         if (self.len == 0) return null;
         // MRU is end of list. Find focused, then walk backward for next on same desktop.
@@ -268,15 +276,13 @@ pub const ClientList = struct {
         var i: usize = idx;
         while (i > 0) {
             i -= 1;
-            const d = self.desktops[i];
-            if ((d == current_desktop or d == 0xFFFFFFFF) and !self.states[i].hidden) return self.items[i];
+            if (self.isFocusableCandidate(i, current_desktop)) return self.items[i];
         }
         // wrap
         i = self.len;
         while (i > idx + 1) {
             i -= 1;
-            const d = self.desktops[i];
-            if ((d == current_desktop or d == 0xFFFFFFFF) and !self.states[i].hidden) return self.items[i];
+            if (self.isFocusableCandidate(i, current_desktop)) return self.items[i];
         }
         return null;
     }
@@ -286,13 +292,11 @@ pub const ClientList = struct {
         const idx = self.indexOf(focused) orelse return self.mruTop(current_desktop);
         var i: usize = idx + 1;
         while (i < self.len) : (i += 1) {
-            const d = self.desktops[i];
-            if ((d == current_desktop or d == 0xFFFFFFFF) and !self.states[i].hidden) return self.items[i];
+            if (self.isFocusableCandidate(i, current_desktop)) return self.items[i];
         }
         i = 0;
         while (i < idx) : (i += 1) {
-            const d = self.desktops[i];
-            if ((d == current_desktop or d == 0xFFFFFFFF) and !self.states[i].hidden) return self.items[i];
+            if (self.isFocusableCandidate(i, current_desktop)) return self.items[i];
         }
         return null;
     }
@@ -301,29 +305,21 @@ pub const ClientList = struct {
         var i: usize = self.len;
         while (i > 0) {
             i -= 1;
-            const d = self.desktops[i];
-            if ((d == current_desktop or d == 0xFFFFFFFF) and !self.states[i].hidden) return self.items[i];
+            if (self.isFocusableCandidate(i, current_desktop)) return self.items[i];
         }
         return null;
     }
 
     pub fn mruTopOnDesktop(self: *const ClientList, desktop: u32) ?u32 {
-        var i: usize = self.len;
-        while (i > 0) {
-            i -= 1;
-            const d = self.desktops[i];
-            if ((d == desktop or d == 0xFFFFFFFF) and !self.states[i].hidden) return self.items[i];
-        }
-        return null;
+        return self.mruTopOnDesktopExcept(desktop, 0);
     }
 
     pub fn mruTopOnDesktopExcept(self: *const ClientList, desktop: u32, except: u32) ?u32 {
         var i: usize = self.len;
         while (i > 0) {
             i -= 1;
-            if (self.items[i] == except) continue;
-            const d = self.desktops[i];
-            if ((d == desktop or d == 0xFFFFFFFF) and !self.states[i].hidden) return self.items[i];
+            if (except != 0 and self.items[i] == except) continue;
+            if (self.isFocusableCandidate(i, desktop)) return self.items[i];
         }
         return null;
     }
@@ -421,6 +417,29 @@ test "MRU skips hidden windows" {
     try std.testing.expectEqual(@as(?u32, 2), c.mruTop(0));
 }
 
+
+test "ClientList MRU skips hidden and skip_focus candidates" {
+    var c = ClientList{};
+    _ = c.add(1, 0, 0); // hidden
+    _ = c.add(2, 0, 0); // skip_focus (dock)
+    _ = c.add(3, 0, 0);
+    _ = c.add(4, 0, 0);
+    c.mruBump(1);
+    c.mruBump(2);
+    c.mruBump(3);
+    c.mruBump(4); // order 1,2,3,4 (4 is top)
+    var st2 = c.state(2).?;
+    st2.skip_focus = true;
+    c.setState(2, st2);
+    var st1 = c.state(1).?;
+    st1.hidden = true;
+    c.setState(1, st1);
+    try std.testing.expectEqual(@as(?u32, 4), c.mruTopOnDesktop(0));
+    try std.testing.expectEqual(@as(?u32, 3), c.mruNext(4, 0));
+    try std.testing.expectEqual(@as(?u32, 4), c.mruNext(3, 0));
+    try std.testing.expectEqual(@as(?u32, 3), c.mruPrev(4, 0));
+    try std.testing.expectEqual(@as(?u32, 3), c.mruTopOnDesktopExcept(0, 4));
+}
 
 test "ClientList preserves transient and strut across remove and mruBump" {
     var c: ClientList = .{};

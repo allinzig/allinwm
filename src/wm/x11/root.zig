@@ -815,11 +815,15 @@ fn eventLoop(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, screen_num: c_i
             c.XCB_MOTION_NOTIFY => {
                 const e: *c.xcb_motion_notify_event_t = @ptrCast(@alignCast(ev));
                 if (drag_frame != 0) {
+                    const wa = workAreaForWindow(conn, screen, &clients, monitors, drag_win);
                     switch (drag_mode) {
                         .move => {
                             const nx: i32 = @as(i32, drag_start_x) + (@as(i32, e.root_x) - @as(i32, drag_start_rx));
                             const ny: i32 = @as(i32, drag_start_y) + (@as(i32, e.root_y) - @as(i32, drag_start_ry));
-                            const vals = [_]u32{ @bitCast(nx), @bitCast(ny) };
+                            const rx: i16 = @intCast(std.math.clamp(nx, std.math.minInt(i16), std.math.maxInt(i16)));
+                            const ry: i16 = @intCast(std.math.clamp(ny, std.math.minInt(i16), std.math.maxInt(i16)));
+                            const clamped = logic.rescuesRect(wa, model.Rect{ .x = rx, .y = ry, .w = drag_start_w, .h = drag_start_h });
+                            const vals = [_]u32{ @bitCast(@as(i32, clamped.x)), @bitCast(@as(i32, clamped.y)) };
                             _ = c.xcb_configure_window(conn, drag_frame, c.XCB_CONFIG_WINDOW_X | c.XCB_CONFIG_WINDOW_Y, &vals);
                         },
                         .resize => {
@@ -828,7 +832,7 @@ fn eventLoop(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, screen_num: c_i
                             const max_u16: i32 = @intCast(std.math.maxInt(u16));
                             const nw: u16 = @intCast(std.math.clamp(@as(i32, drag_start_w) + dw, 1, max_u16));
                             const nh: u16 = @intCast(std.math.clamp(@as(i32, drag_start_h) + dh, 1, max_u16));
-                            const outer = model.Rect{ .x = drag_start_x, .y = drag_start_y, .w = nw, .h = nh };
+                            const outer = logic.rescuesRect(wa, model.Rect{ .x = drag_start_x, .y = drag_start_y, .w = nw, .h = nh });
                             applyRectToClient(conn, &clients, drag_win, outer, false);
                         },
                         .none => {},
@@ -1313,7 +1317,8 @@ fn stateEqual(a: model.StateFlags, b: model.StateFlags) bool {
         a.skip_taskbar == b.skip_taskbar and
         a.skip_pager == b.skip_pager and
         a.shaded == b.shaded and
-        a.urgent == b.urgent;
+        a.urgent == b.urgent and
+        a.skip_focus == b.skip_focus;
 }
 
 fn isTiledState(st: model.StateFlags) bool {
@@ -2085,6 +2090,7 @@ fn manageWindow(conn: *c.xcb_connection_t, clients: *model.ClientList, win: c.xc
         if (hints.iconic) init_state.hidden = true;
         if (hints.urgency) init_state.urgent = true;
     }
+    init_state.skip_focus = skip_focus;
     const desktop: u32 = if (sticky or (fresh and init_state.sticky)) 0xFFFFFFFF else (initial_desktop orelse current_desktop);
     const visible = !init_state.hidden and (desktop == 0xFFFFFFFF or desktop == current_desktop);
     var frame: c.xcb_window_t = 0;
@@ -2188,6 +2194,7 @@ fn manageWindow(conn: *c.xcb_connection_t, clients: *model.ClientList, win: c.xc
             st.hidden = init_state.hidden;
             if (init_state.urgent) st.urgent = true;
         }
+        st.skip_focus = init_state.skip_focus;
         clients.setState(win, st);
         publishWindowState(conn, win, st);
         setWmState(conn, win, if (!st.hidden and visible) 1 else 3);
@@ -2241,10 +2248,14 @@ fn adoptExistingWindows(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, clie
         const old_desktop: ?u32 = if (net_wm_desktop) |atom| getCardinalProperty(conn, win, atom) else null;
         const preserved: ?u32 = if (old_desktop) |d| (if (d == 0xFFFFFFFF or d < desktop_count) d else null) else null;
         const viewable = attrs.*.map_state == c.XCB_MAP_STATE_VIEWABLE;
-        // Adopt unmapped root children only when a previous WM left our desktop tag
-        // on them (minimized or off-desktop clients preserved across --replace).
-        if (!viewable and (attrs.*.map_state != c.XCB_MAP_STATE_UNMAPPED or preserved == null)) continue;
         const initial_state = parseNetWmState(conn, win);
+        // Adopt unmapped root children only when a previous WM left desktop/state
+        // metadata on them (minimized or off-desktop clients preserved across --replace).
+        if (!viewable) {
+            if (attrs.*.map_state != c.XCB_MAP_STATE_UNMAPPED) continue;
+            const hints = getWmHints(conn, win);
+            if (preserved == null and !initial_state.hidden and !hints.iconic) continue;
+        }
         const new_focused = manageWindow(conn, clients, win, screen, monitors, last_focused, current_desktop, preserved, initial_state, true);
         if (clients.contains(win)) {
             const focus_for_state = if (new_focused != 0) new_focused else last_focused;
@@ -2828,6 +2839,12 @@ fn handleButtonPress(
     drag_start_w: *u16,
     drag_start_h: *u16,
 ) void {
+    if (drag_frame.* != 0) {
+        _ = c.xcb_ungrab_pointer(conn, c.XCB_CURRENT_TIME);
+        drag_frame.* = 0;
+        drag_win.* = 0;
+        drag_mode.* = .none;
+    }
     const target = e.event;
     // Button window?
     if (clients.findByButton(target)) |hit| {
@@ -3222,18 +3239,12 @@ fn handleKeyAction(
                 _ = c.xcb_unmap_window(conn, target);
                 if (target != win) _ = c.xcb_unmap_window(conn, win);
                 // focus next on current desktop
-                focused.* = 0;
-                var i: usize = clients.len;
-                while (i > 0) {
-                    i -= 1;
-                    const cd = clients.desktops[i];
-                    if ((cd == current_desktop.* or cd == 0xFFFFFFFF) and clients.items[i] != win and !clients.states[i].hidden) {
-                        focused.* = clients.items[i];
-                        break;
-                    }
-                }
+                focused.* = clients.mruTopOnDesktopExcept(current_desktop.*, win) orelse 0;
                 const focus_target = focusWindow(conn, clients, current_desktop.*, win, focused.*);
-                if (focus_target != 0) raiseWindow(conn, clients, focus_target);
+                if (focus_target != 0) {
+                    raiseWindow(conn, clients, focus_target);
+                    clients.mruBump(focus_target);
+                }
                 focused.* = focus_target;
                 publishActiveWindow(conn, screen.root, focus_target);
                 publishClientList(conn, screen.root, clients);
@@ -3258,13 +3269,16 @@ fn loadConfigFile(path: []const u8) void {
     path_z[path.len] = 0;
     const f = c.fopen(@ptrCast(path_z[0..path.len :0].ptr), "r") orelse return;
     defer _ = c.fclose(f);
-    var buf: [1025]u8 = undefined;
+    var buf: [16384]u8 = undefined;
     const raw_n = c.fread(&buf, 1, buf.len, f);
     if (raw_n == 0) return;
     var n: usize = @intCast(raw_n);
-    if (n > 1024) {
-        std.log.warn("config {s}: exceeds 1024 bytes; truncating", .{path});
-        n = 1024;
+    if (n >= buf.len) {
+        var extra: [1]u8 = undefined;
+        if (c.fread(&extra, 1, 1, f) > 0) {
+            std.log.warn("config {s}: exceeds {d} bytes; truncating", .{ path, buf.len });
+        }
+        n = buf.len;
     }
     var line_no: usize = 0;
     var it = std.mem.splitScalar(u8, buf[0..n], '\n');
