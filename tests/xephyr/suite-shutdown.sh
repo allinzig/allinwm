@@ -5,6 +5,7 @@ SUITE=shutdown
 source "$(dirname "$0")/common.sh"
 
 prop_missing() { xprop -root -notype "$1" 2>&1 | grep -Fq 'not found' && echo yes || echo no; }
+win_prop_missing() { xprop -id "$1" -notype "$2" 2>&1 | grep -Fq 'not found' && echo yes || echo no; }
 
 start_wm "$BASE/wm1.log"
 
@@ -32,6 +33,10 @@ check_eq "client survives clean quit mapped" "$(map_of "$W1")" "2"
 check_eq "client geometry preserved on root after clean quit" "$(geom_at "$W1")" "200,170,300,160"
 check_eq "frame removed after clean quit" "$(tree_line "$FW1")" ""
 check_eq "client direct root child after clean quit" "$(frame_of "$W1")" ""
+check_eq "WM_STATE cleared on clean quit" "$(win_prop_missing "$W1" WM_STATE)" "yes"
+check_eq "_NET_WM_DESKTOP cleared on clean quit" "$(win_prop_missing "$W1" _NET_WM_DESKTOP)" "yes"
+check_eq "_NET_WM_STATE cleared on clean quit" "$(win_prop_missing "$W1" _NET_WM_STATE)" "yes"
+check_eq "_NET_FRAME_EXTENTS cleared on clean quit" "$(win_prop_missing "$W1" _NET_FRAME_EXTENTS)" "yes"
 check_eq "client list cleared after clean quit" "$(prop_missing _NET_CLIENT_LIST)" "yes"
 check_eq "supporting wm check cleared after clean quit" "$(prop_missing _NET_SUPPORTING_WM_CHECK)" "yes"
 check_eq "active window cleared after clean quit" "$(active_window)" "0x0"

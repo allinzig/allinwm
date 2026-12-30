@@ -736,8 +736,12 @@ fn eventLoop(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, screen_num: c_i
             },
             c.XCB_DESTROY_NOTIFY => {
                 const e: *c.xcb_destroy_notify_event_t = @ptrCast(@alignCast(ev));
-                const was_managed = clients.contains(e.window);
-                focused = unmanageWindow(conn, &clients, e.window, focused, root, current_desktop, true);
+                var destroyed = e.window;
+                if (!clients.contains(destroyed)) {
+                    destroyed = clients.findByFrame(destroyed) orelse destroyed;
+                }
+                const was_managed = clients.contains(destroyed);
+                focused = unmanageWindow(conn, &clients, destroyed, focused, root, current_desktop, true);
                 if (was_managed) {
                     updateWorkArea(conn, screen, &clients, desktop_count);
                     applyWorkAreaToClients(conn, screen, &clients, monitors, current_desktop);
@@ -779,7 +783,16 @@ fn eventLoop(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, screen_num: c_i
                             var ns = st;
                             ns.ignore_unmap = ns.ignore_unmap -| 1;
                             clients.setState(cw, ns);
+                            continue;
                         }
+                    }
+                    // Unexpected frame unmap: treat as client unmap.
+                    focused = unmanageWindow(conn, &clients, cw, focused, root, current_desktop, false);
+                    if (!clients.contains(cw)) {
+                        updateWorkArea(conn, screen, &clients, desktop_count);
+                        applyWorkAreaToClients(conn, screen, &clients, monitors, current_desktop);
+                        publishClientList(conn, root, &clients);
+                        publishActiveWindow(conn, root, focused);
                     }
                     continue;
                 }
@@ -948,6 +961,9 @@ fn cleanupOnExit(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, clients: *m
     }
     deinitTitleFont(conn);
     const zero_bw = [_]u32{0};
+    const net_wm_desktop_atom = internAtom(conn, shared.atoms.net_wm_desktop);
+    const net_wm_state_atom = internAtom(conn, shared.atoms.net_wm_state);
+    const net_frame_extents_atom = internAtom(conn, shared.atoms.net_frame_extents);
     const count = clients.len;
     for (clients.items[0..clients.len], 0..) |win, i| {
         const st = clients.states[i];
@@ -968,6 +984,10 @@ fn cleanupOnExit(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, clients: *m
             if (visible) _ = c.xcb_map_window(conn, win) else _ = c.xcb_unmap_window(conn, win);
         }
         _ = c.xcb_configure_window(conn, win, c.XCB_CONFIG_WINDOW_BORDER_WIDTH, &zero_bw);
+        setWmState(conn, win, 0);
+        if (net_wm_desktop_atom) |atom| _ = c.xcb_delete_property(conn, win, atom);
+        if (net_wm_state_atom) |atom| _ = c.xcb_delete_property(conn, win, atom);
+        if (net_frame_extents_atom) |atom| _ = c.xcb_delete_property(conn, win, atom);
     }
     clients.len = 0;
 
