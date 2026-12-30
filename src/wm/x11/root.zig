@@ -2114,7 +2114,9 @@ fn handlePropertyNotify(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, clie
     }
     const net_wm_state = internAtom(conn, shared.atoms.net_wm_state) orelse c.XCB_ATOM_NONE;
     if (e.atom == net_wm_state) {
-        const desired = parseNetWmState(conn, win);
+        var desired = parseNetWmState(conn, win);
+        // skip_focus is WM policy (window type/rules); _NET_WM_STATE cannot define it.
+        if (clients.state(win)) |cur| desired.skip_focus = cur.skip_focus;
         if (desired.sticky) {
             clients.setDesktop(win, 0xFFFFFFFF);
             setWindowDesktop(conn, win, 0xFFFFFFFF);

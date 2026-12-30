@@ -49,6 +49,13 @@ check_eq "dock is mapped" "$(map_of "$BOTTOM_W")" "2"
 check_eq "dock is unframed" "$(frame_of "$BOTTOM_W")" ""
 check_eq "dock does not steal focus" "$(active_window)" "$CLIENT_W"
 check_eq "dock stacks above clients" "$(stacking_last)" "$BOTTOM_W"
+# A sticky dock must not be selected as the active window on workspace switches.
+keys 2
+check_eq "desktop switched away with dock present" "$(current_desktop)" "1"
+check_eq "dock not focused on empty desktop" "$(active_window)" "0x0"
+keys 1
+check_eq "desktop switched back with dock present" "$(current_desktop)" "0"
+check_eq "client active after switch back with dock" "$(active_window)" "$CLIENT_W"
 
 # Changing the partial strut property at runtime updates the work area.
 xprop -id "$BOTTOM_W" -f _NET_WM_STRUT_PARTIAL 32c -set _NET_WM_STRUT_PARTIAL "0, 0, 0, 80, 0, 0, 0, 0, 0, 0, 0, 1023"
