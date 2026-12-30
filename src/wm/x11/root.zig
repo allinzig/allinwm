@@ -2175,7 +2175,7 @@ fn manageWindow(conn: *c.xcb_connection_t, clients: *model.ClientList, win: c.xc
     const bpix = [_]u32{g_config.normal_color};
     _ = c.xcb_change_window_attributes(conn, win, c.XCB_CW_BORDER_PIXEL, &bpix);
     var dialog_pos: ?logic.WindowPos = null;
-    if (kind == .dialog and !adopted) {
+    if (kind == .dialog) {
         dialog_pos = dialogPlacement(conn, screen, clients, monitors, win, initial_geom, framed, focused);
         if (dialog_pos) |pos| {
             if (!framed) {
@@ -2225,10 +2225,15 @@ fn manageWindow(conn: *c.xcb_connection_t, clients: *model.ClientList, win: c.xc
         var x: i16 = if (g.x != 0) g.x else 40;
         var y: i16 = if (g.y != 0) g.y else 40;
         if (adopted) {
-            x = g.x;
-            const offset: i32 = if (init_state.fullscreen) 0 else @as(i32, TITLE_H);
-            const fy: i32 = @as(i32, g.y) - offset;
-            y = @intCast(std.math.clamp(fy, std.math.minInt(i16), std.math.maxInt(i16)));
+            if (dialog_pos) |pos| {
+                x = pos.x;
+                y = pos.y;
+            } else {
+                x = g.x;
+                const offset: i32 = if (init_state.fullscreen) 0 else @as(i32, TITLE_H);
+                const fy: i32 = @as(i32, g.y) - offset;
+                y = @intCast(std.math.clamp(fy, std.math.minInt(i16), std.math.maxInt(i16)));
+            }
             if (g.w == 0 or g.h == 0) {
                 std.log.warn("adopted window 0x{x} had invalid geometry; using fallback {d}x{d}", .{ win, w, h });
             }
