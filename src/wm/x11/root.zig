@@ -3353,6 +3353,12 @@ fn reloadConfig(
             }
             if (!still_active) ungrabBinding(conn, screen.root, syms, ob);
         }
+    } else {
+        g_config = old_cfg;
+        publishConfigStatus(conn, screen.root, "config reload failed: xkb key symbols unavailable");
+        _ = c.xcb_flush(conn);
+        std.log.warn("config reload failed: xcb_key_symbols_alloc returned null; keeping previous keybindings/config", .{});
+        return;
     }
 
     if (new_count != old_count) {
@@ -3364,6 +3370,7 @@ fn reloadConfig(
             if (d != 0xFFFFFFFF and d >= new_count) {
                 clients.setDesktop(win, last);
                 setWindowDesktop(conn, win, last);
+                moveModalDescendantsToDesktop(conn, clients, win, last, current_desktop.*);
                 reassigned = true;
             }
         }
@@ -3646,19 +3653,19 @@ fn parseColor(s: []const u8) ?u32 {
     return logic.config.parseHexColor(s);
 }
 
-fn loadConfigFile(path: []const u8) void {
+fn loadConfigFile(path: []const u8) bool {
     var path_z: [512]u8 = undefined;
     if (path.len >= path_z.len) {
         std.log.warn("config path too long: {s}", .{path});
-        return;
+        return false;
     }
     @memcpy(path_z[0..path.len], path);
     path_z[path.len] = 0;
-    const f = c.fopen(@ptrCast(path_z[0..path.len :0].ptr), "r") orelse return;
+    const f = c.fopen(@ptrCast(path_z[0..path.len :0].ptr), "r") orelse return false;
     defer _ = c.fclose(f);
     var buf: [16384]u8 = undefined;
     const raw_n = c.fread(&buf, 1, buf.len, f);
-    if (raw_n == 0) return;
+    if (raw_n == 0) return true;
     var n: usize = @intCast(raw_n);
     if (n >= buf.len) {
         var extra: [1]u8 = undefined;
@@ -3677,12 +3684,12 @@ fn loadConfigFile(path: []const u8) void {
             const val = l["terminal=".len..];
             switch (logic.config.terminalCommandLenDecision(val.len, g_config.terminal.len)) {
                 .use_default => {
-                    std.log.warn("config {s}:{d}: terminal is empty, using default", .{ path, line_no });
-                    g_config.terminal_len = 0;
+                    recordConfigError("config {s}:{d}: terminal is empty", .{ path, line_no });
                     continue;
                 },
                 .truncate => {
-                    std.log.warn("config {s}:{d}: terminal command too long; truncating", .{ path, line_no });
+                    recordConfigError("config {s}:{d}: terminal command too long (max {d})", .{ path, line_no, g_config.terminal.len });
+                    continue;
                 },
                 .use_value => {},
             }
@@ -3740,59 +3747,54 @@ fn loadConfigFile(path: []const u8) void {
         } else if (std.mem.startsWith(u8, l, "desktops=")) {
             const val = l["desktops=".len..];
             const n_desktops = logic.config.parseDesktops(val) orelse {
-                std.log.warn("config {s}:{d}: desktops must be 1-9, using default", .{ path, line_no });
-                g_config.desktops = default_desktops;
+                recordConfigError("config {s}:{d}: desktops must be 1-9", .{ path, line_no });
                 continue;
             };
             g_config.desktops = n_desktops;
         } else if (std.mem.startsWith(u8, l, "focus_color=")) {
             const val = parseColor(l["focus_color=".len..]) orelse {
-                std.log.warn("config {s}:{d}: focus_color must be hex (e.g. 4a90d9), using default", .{ path, line_no });
-                g_config.focus_color = default_focus_color;
+                recordConfigError("config {s}:{d}: focus_color must be hex (e.g. 4a90d9)", .{ path, line_no });
                 continue;
             };
             g_config.focus_color = val;
         } else if (std.mem.startsWith(u8, l, "normal_color=")) {
             const val = parseColor(l["normal_color=".len..]) orelse {
-                std.log.warn("config {s}:{d}: normal_color must be hex (e.g. 2d2d2d), using default", .{ path, line_no });
-                g_config.normal_color = default_normal_color;
+                recordConfigError("config {s}:{d}: normal_color must be hex (e.g. 2d2d2d)", .{ path, line_no });
                 continue;
             };
             g_config.normal_color = val;
         } else if (std.mem.startsWith(u8, l, "focus_follows_mouse=")) {
             const val = l["focus_follows_mouse=".len..];
             const parsed = logic.config.parseBoolStrict(val) orelse {
-                std.log.warn("config {s}:{d}: focus_follows_mouse must be 0/1/true/false, using default", .{ path, line_no });
-                g_config.focus_follows_mouse = default_focus_follows_mouse;
+                recordConfigError("config {s}:{d}: focus_follows_mouse must be 0/1/true/false", .{ path, line_no });
                 continue;
             };
             g_config.focus_follows_mouse = parsed;
         } else if (std.mem.startsWith(u8, l, "border_width=")) {
             const val = l["border_width=".len..];
             const bw = logic.config.parseBorderWidth(val) orelse {
-                std.log.warn("config {s}:{d}: border_width must be 0-32, using default", .{ path, line_no });
-                g_config.border_width = default_border_width;
+                recordConfigError("config {s}:{d}: border_width must be 0-32", .{ path, line_no });
                 continue;
             };
             g_config.border_width = bw;
         } else if (std.mem.startsWith(u8, l, "bind_")) {
             const rest = l["bind_".len..];
             const eq = std.mem.indexOfScalar(u8, rest, '=') orelse {
-                std.log.warn("config {s}:{d}: bind_ requires action and spec (e.g. bind_terminal=Mod4+Return): {s}", .{ path, line_no, l });
+                recordConfigError("config {s}:{d}: bind_ requires action and spec (e.g. bind_terminal=Mod4+Return): {s}", .{ path, line_no, l });
                 continue;
             };
             const action_name = rest[0..eq];
             const spec_str = rest[eq + 1 ..];
             const action = logic.actionFromName(action_name) orelse {
-                std.log.warn("config {s}:{d}: unknown bind action '{s}' (supported: terminal, close, quit, minimize, toggle_maximize, fullscreen, cycle_next, cycle_prev, show_shortcuts, reload_config, ws_1..ws_9, move_to_ws_1..ws_9, ws_next, ws_prev, move_to_ws_next, move_to_ws_prev, move_left/right/up/down, resize_left/right/up/down)", .{ path, line_no, action_name });
+                recordConfigError("config {s}:{d}: unknown bind action '{s}'", .{ path, line_no, action_name });
                 continue;
             };
             const spec = logic.parseBindingSpec(spec_str) orelse {
-                std.log.warn("config {s}:{d}: invalid binding spec for '{s}' (expected Mod+Key, e.g. Mod4+Return): {s}", .{ path, line_no, action_name, spec_str });
+                recordConfigError("config {s}:{d}: invalid binding spec for '{s}': {s}", .{ path, line_no, action_name, spec_str });
                 continue;
             };
             if (keysymFromName(spec.keyName()) == null) {
-                std.log.warn("config {s}:{d}: unknown key name '{s}' in binding for '{s}'", .{ path, line_no, spec.keyName(), action_name });
+                recordConfigError("config {s}:{d}: unknown key name '{s}' in binding for '{s}'", .{ path, line_no, spec.keyName(), action_name });
                 continue;
             }
             // Reject duplicate mod+key used by a different action (keep previous/default for this entry).
@@ -3805,14 +3807,15 @@ fn loadConfigFile(path: []const u8) void {
                 }
             }
             if (conflict) |cact| {
-                std.log.warn("config {s}:{d}: duplicate binding '{s}' conflicts with action '{s}'; keeping previous binding for '{s}'", .{ path, line_no, spec_str, logic.actionName(cact.kind), action_name });
+                recordConfigError("config {s}:{d}: duplicate binding '{s}' conflicts with action '{s}'", .{ path, line_no, spec_str, logic.actionName(cact.kind) });
                 continue;
             }
             g_config.setBinding(action, spec);
         } else {
-            std.log.warn("config {s}:{d}: unknown key (supported: terminal=, launcher_cmd=, volume_up_cmd=, volume_down_cmd=, volume_mute_cmd=, brightness_up_cmd=, brightness_down_cmd=, desktops=, focus_color=, normal_color=, focus_follows_mouse=, border_width=, bind_<action>=): {s}", .{ path, line_no, l });
+            recordConfigError("config {s}:{d}: unknown key: {s}", .{ path, line_no, l });
         }
     }
+    return true;
 }
 
 fn loadConfig() void {
@@ -3825,8 +3828,7 @@ fn loadConfig() void {
         if (xdg.len > 0) {
             var path: [512]u8 = undefined;
             if (std.fmt.bufPrint(&path, "{s}/allinwm/config", .{xdg})) |cfg| {
-                loadConfigFile(cfg);
-                loaded = true;
+                loaded = loadConfigFile(cfg);
             } else |_| {
                 std.log.warn("XDG_CONFIG_HOME config path too long; falling back to HOME", .{});
             }
@@ -3837,8 +3839,7 @@ fn loadConfig() void {
             const home = std.mem.span(@as([*:0]const u8, @ptrCast(p)));
             var path: [512]u8 = undefined;
             if (std.fmt.bufPrint(&path, "{s}/.config/allinwm/config", .{home})) |cfg| {
-                loadConfigFile(cfg);
-                loaded = true;
+                loaded = loadConfigFile(cfg);
             } else |_| {
                 std.log.warn("HOME config path too long", .{});
             }
@@ -3854,26 +3855,36 @@ fn loadConfig() void {
 }
 
 fn spawnTerminal() void {
-    // shortcut: uses system()+shell; upgrade to fork/execvp when arg/env control matters.
+    // shortcut: uses system()+shell; config is shell command by design.
     const cmd = g_config.terminalCmd();
     var buf: [300]u8 = undefined;
-    const line = std.fmt.bufPrint(&buf, "{s} &", .{cmd}) catch return;
-    // need null-terminated
+    const line = std.fmt.bufPrint(&buf, "{s} &", .{cmd}) catch {
+        std.log.err("terminal command too long", .{});
+        return;
+    };
     var z: [301]u8 = undefined;
     @memcpy(z[0..line.len], line);
     z[line.len] = 0;
-    _ = c.system(@ptrCast(z[0..line.len :0].ptr));
+    const rc = c.system(@ptrCast(z[0..line.len :0].ptr));
+    if (rc != 0) std.log.err("terminal launch failed (rc={d}): {s}", .{ rc, cmd });
 }
 
 fn spawnDetachedShellCommand(cmd: []const u8) bool {
     if (cmd.len == 0) return false;
     var buf: [300]u8 = undefined;
-    const line = std.fmt.bufPrint(&buf, "{s} &", .{cmd}) catch return false;
+    const line = std.fmt.bufPrint(&buf, "{s} &", .{cmd}) catch {
+        std.log.err("shell command too long", .{});
+        return false;
+    };
     var z: [301]u8 = undefined;
     @memcpy(z[0..line.len], line);
     z[line.len] = 0;
     const rc = c.system(@ptrCast(z[0..line.len :0].ptr));
-    return rc == 0;
+    if (rc != 0) {
+        std.log.err("shell command failed (rc={d})", .{rc});
+        return false;
+    }
+    return true;
 }
 
 fn spawnSelfShell(arg: [*:0]const u8) void {
