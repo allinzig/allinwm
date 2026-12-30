@@ -739,10 +739,10 @@ fn eventLoop(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, screen_num: c_i
                 const was_managed = clients.contains(e.window);
                 focused = unmanageWindow(conn, &clients, e.window, focused, root, current_desktop, true);
                 if (was_managed) {
-                    publishClientList(conn, root, &clients);
-                    publishActiveWindow(conn, root, focused);
                     updateWorkArea(conn, screen, &clients, desktop_count);
                     applyWorkAreaToClients(conn, screen, &clients, monitors, current_desktop);
+                    publishClientList(conn, root, &clients);
+                    publishActiveWindow(conn, root, focused);
                 }
             },
             c.XCB_UNMAP_NOTIFY => {
@@ -765,10 +765,10 @@ fn eventLoop(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, screen_num: c_i
                     } else continue;
                     focused = unmanageWindow(conn, &clients, e.window, focused, root, current_desktop, false);
                     if (!clients.contains(e.window)) {
-                        publishClientList(conn, root, &clients);
-                        publishActiveWindow(conn, root, focused);
                         updateWorkArea(conn, screen, &clients, desktop_count);
                         applyWorkAreaToClients(conn, screen, &clients, monitors, current_desktop);
+                        publishClientList(conn, root, &clients);
+                        publishActiveWindow(conn, root, focused);
                     }
                     continue;
                 }
@@ -786,10 +786,10 @@ fn eventLoop(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, screen_num: c_i
                 const was_managed = clients.contains(e.window);
                 focused = unmanageWindow(conn, &clients, e.window, focused, root, current_desktop, false);
                 if (was_managed) {
-                    publishClientList(conn, root, &clients);
-                    publishActiveWindow(conn, root, focused);
                     updateWorkArea(conn, screen, &clients, desktop_count);
                     applyWorkAreaToClients(conn, screen, &clients, monitors, current_desktop);
+                    publishClientList(conn, root, &clients);
+                    publishActiveWindow(conn, root, focused);
                 }
             },
             c.XCB_GE_GENERIC => {
@@ -1527,7 +1527,7 @@ fn applyWmState(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, clients: *mo
             _ = c.xcb_configure_window(conn, target, c.XCB_CONFIG_WINDOW_STACK_MODE, &stack);
         }
         if (st.shaded and !isTiledState(st)) {
-            if (!existing.shaded) clients.setSavedRect(win, windowRect(conn, clients, win));
+            if (!existing.shaded and !was_tiled) clients.setSavedRect(win, windowRect(conn, clients, win));
             if (clients.frameOf(win)) |f| {
                 if (f != 0) {
                     const sh = [_]u32{@intCast(TITLE_H)};
@@ -1539,7 +1539,9 @@ fn applyWmState(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, clients: *mo
                 _ = c.xcb_unmap_window(conn, win);
             }
         } else if (!st.shaded and existing.shaded) {
-            if (clients.savedRect(win)) |r| applyRectToClient(conn, clients, win, r, false);
+            if (!isTiledState(st)) {
+                if (clients.savedRect(win)) |r| applyRectToClient(conn, clients, win, r, false);
+            }
             _ = c.xcb_map_window(conn, win);
         }
     }
@@ -1616,9 +1618,22 @@ fn handleWmState(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, clients: *m
     if (desired.sticky) {
         clients.setDesktop(win, 0xFFFFFFFF);
         setWindowDesktop(conn, win, 0xFFFFFFFF);
+        const target = if (clients.frameOf(win)) |f| (if (f != 0) f else win) else win;
+        if (!desired.hidden) {
+            _ = c.xcb_map_window(conn, target);
+            if (target != win) _ = c.xcb_map_window(conn, win);
+        }
     } else if ((clients.desktopOf(win) orelse 0) == 0xFFFFFFFF) {
         clients.setDesktop(win, current_desktop);
         setWindowDesktop(conn, win, current_desktop);
+        const target = if (clients.frameOf(win)) |f| (if (f != 0) f else win) else win;
+        if (desired.hidden) {
+            _ = c.xcb_unmap_window(conn, target);
+            if (target != win) _ = c.xcb_unmap_window(conn, win);
+        } else {
+            _ = c.xcb_map_window(conn, target);
+            if (target != win) _ = c.xcb_map_window(conn, win);
+        }
     }
 
     applyWmState(conn, screen, clients, monitors, win, desired, true, focused.*);
@@ -3996,14 +4011,21 @@ fn configureExtras(conn: *c.xcb_connection_t, clients: *const model.ClientList, 
     }
     if ((e.value_mask & c.XCB_CONFIG_WINDOW_SIBLING) != 0) {
         var sibling = e.sibling;
+        var sibling_ok = false;
         if (sibling != 0 and sibling != c.XCB_NONE) {
             if (clients.frameOf(sibling)) |sf| {
-                if (sf != 0) sibling = sf;
+                sibling = if (sf != 0) sf else sibling;
+                sibling_ok = true;
+            } else if (clients.findByFrame(sibling) != null) {
+                sibling_ok = true; // already a managed frame
             }
         }
-        mask |= c.XCB_CONFIG_WINDOW_SIBLING;
-        values[i] = sibling;
-        i += 1;
+        if (sibling_ok) {
+            mask |= c.XCB_CONFIG_WINDOW_SIBLING;
+            values[i] = sibling;
+            i += 1;
+        }
+        // else drop invalid sibling to avoid BadWindow/BadMatch.
     }
     if ((e.value_mask & c.XCB_CONFIG_WINDOW_STACK_MODE) != 0) {
         mask |= c.XCB_CONFIG_WINDOW_STACK_MODE;
