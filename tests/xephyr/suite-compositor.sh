@@ -377,4 +377,13 @@ else
   fail "compositor exited after stacking/unredirect smoke"
 fi
 
+# Clean exit on SIGTERM.
+kill -TERM "$COMP4_PID" 2>/dev/null || true
+if wait_pid_exit "$COMP4_PID" 30; then
+  pass "compositor exits cleanly on SIGTERM"
+else
+  fail "compositor did not exit on SIGTERM"
+  kill -9 "$COMP4_PID" 2>/dev/null || true
+fi
+
 common_finish
