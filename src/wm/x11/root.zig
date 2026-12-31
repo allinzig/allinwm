@@ -888,11 +888,21 @@ fn eventLoop(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, screen_num: c_i
             if (d < desktop_count) current_desktop = d;
         }
     }
+    loadRestartSnapshot();
+    if (g_restart_snapshot) |snap| {
+        if (snap.desktop_count >= 1 and snap.desktop_count <= 9) desktop_count = snap.desktop_count;
+        if (snap.current_desktop < desktop_count) current_desktop = snap.current_desktop;
+    }
     var raw_keys = setupRawKeys(conn, root);
     const adopted_focus = adoptExistingWindows(conn, screen, &clients, monitors, current_desktop, desktop_count);
     if (adopted_focus != 0) {
         focused = adopted_focus;
         publishActiveWindow(conn, root, focused);
+    }
+    if (g_restart_snapshot) |*snap| {
+        applyRestartSnapshot(conn, screen, &clients, monitors, snap, &current_desktop, &focused);
+        snap.deinit();
+        g_restart_snapshot = null;
     }
     publishClientList(conn, root, &clients);
     publishDesktopCount(conn, root, desktop_count);
@@ -1089,6 +1099,10 @@ fn eventLoop(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, screen_num: c_i
                 const e: *c.xcb_client_message_event_t = @ptrCast(@alignCast(ev));
                 if (!handleAllinwmCtl(conn, screen, &clients, monitors, e, &current_desktop, &desktop_count, &focused)) {
                     current_desktop = handleClientMessage(conn, screen, &clients, monitors, e, current_desktop, desktop_count, &focused, &drag_win, &drag_frame, &drag_mode, &drag_start_rx, &drag_start_ry, &drag_start_x, &drag_start_y, &drag_start_w, &drag_start_h, last_user_time);
+                }
+                if (g_restart_requested) {
+                    performRestart(conn, screen, &clients, monitors, current_desktop, focused);
+                    g_restart_requested = false;
                 }
             },
             c.XCB_PROPERTY_NOTIFY => {
@@ -1596,6 +1610,9 @@ fn handleAllinwmCtl(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, clients:
     switch (cmd) {
         .reload => {
             reloadConfig(conn, screen, clients, monitors, focused, current_desktop, desktop_count);
+        },
+        .restart => {
+            g_restart_requested = true;
         },
         .close_active => {
             if (isActionTarget(clients, focused.*, current_desktop.*)) {
@@ -2472,6 +2489,202 @@ var g_title_gc_drawable: c.xcb_drawable_t = 0;
 var g_title_ascent: i16 = 11;
 var g_title_descent: i16 = 4;
 var g_title_font_ok: bool = false;
+
+var g_restart_requested: bool = false;
+
+fn restartStatePath(buf: []u8) ?[]const u8 {
+    if (std.c.getenv("XDG_RUNTIME_DIR")) |rd| {
+        const rd_s = std.mem.span(rd);
+        return std.fmt.bufPrint(buf, "{s}/allinwm-restart.state", .{rd_s}) catch null;
+    }
+    const home = std.c.getenv("HOME") orelse return null;
+    const home_s = std.mem.span(home);
+    return std.fmt.bufPrint(buf, "{s}/.cache/allinwm-restart.state", .{home_s}) catch null;
+}
+
+var g_restart_snapshot: ?logic.restart.Decoded = null;
+
+
+fn applyRestartSnapshot(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, clients: *model.ClientList, monitors: *const model.MonitorList, snap: *logic.restart.Decoded, current_desktop: *u32, focused: *c.xcb_window_t) void {
+    if (snap.desktop_count >= 1 and snap.desktop_count <= 9) {
+        g_config.desktops = snap.desktop_count;
+    }
+    if (snap.current_desktop < g_config.desktops) current_desktop.* = snap.current_desktop;
+    for (snap.clients) |cs| {
+        if (clients.indexOf(cs.win) == null) continue;
+        clients.setDesktop(cs.win, cs.desktop);
+        clients.setTransientFor(cs.win, cs.transient_for);
+        clients.setSavedRect(cs.win, cs.saved);
+        const st = logic.restart.unpackFlags(cs.flags);
+        clients.setState(cs.win, st);
+        setWindowDesktop(conn, cs.win, cs.desktop);
+        publishWindowState(conn, cs.win, st);
+    }
+    // Restore focus if present.
+    if (snap.focused_window != 0 and clients.contains(snap.focused_window)) {
+        focused.* = focusWindow(conn, clients, current_desktop.*, focused.*, snap.focused_window);
+    }
+    publishDesktopCount(conn, screen.root, g_config.desktops);
+    publishCurrentDesktop(conn, screen.root, current_desktop.*);
+    publishClientList(conn, screen.root, clients);
+    updateWorkArea(conn, screen, clients, g_config.desktops);
+    applyWorkAreaToClients(conn, screen, clients, monitors, current_desktop.*);
+    _ = c.xcb_flush(conn);
+}
+
+fn loadRestartSnapshot() void {
+    // Try common locations (current pid unknown for previous process; use stable names).
+    var candidates_buf: [2][std.fs.max_path_bytes]u8 = undefined;
+    var candidates_len: [2]usize = .{ 0, 0 };
+    var n_cand: usize = 0;
+    if (std.c.getenv("XDG_RUNTIME_DIR")) |rd| {
+        const rd_s = std.mem.span(rd);
+        if (std.fmt.bufPrint(&candidates_buf[n_cand], "{s}/allinwm-restart.state", .{rd_s})) |p| {
+            candidates_len[n_cand] = p.len;
+            n_cand += 1;
+        } else |_| {}
+    }
+    if (n_cand < 2) {
+        if (std.c.getenv("HOME")) |home| {
+            const home_s = std.mem.span(home);
+            if (std.fmt.bufPrint(&candidates_buf[n_cand], "{s}/.cache/allinwm-restart.state", .{home_s})) |p| {
+                candidates_len[n_cand] = p.len;
+                n_cand += 1;
+            } else |_| {}
+        }
+    }
+    // Also scan runtime dir for allinwm-restart-*.state (previous pid).
+    // Minimal: only stable names above.
+    for (0..n_cand) |i| {
+        const path = candidates_buf[i][0..candidates_len[i]];
+        const path_z = std.fmt.bufPrintZ(&candidates_buf[i], "{s}", .{path}) catch continue;
+        const f = std.c.fopen(path_z.ptr, "rb") orelse continue;
+        const bytes = std.heap.page_allocator.alloc(u8, logic.restart.max_payload_bytes) catch { _ = std.c.fclose(f); _ = std.c.unlink(path_z.ptr); continue; };
+        const nread = std.c.fread(bytes.ptr, 1, bytes.len, f);
+        _ = std.c.fclose(f);
+        _ = std.c.unlink(path_z.ptr);
+        if (nread == 0) { std.heap.page_allocator.free(bytes); continue; }
+        const payload = bytes[0..nread];
+        // decode consumes a copy; keep bytes allocated for decode then free
+        const decoded = logic.restart.decode(std.heap.page_allocator, payload) catch |err| {
+            std.log.err("restart: ignoring invalid state file {s}: {}", .{ path, err });
+            std.heap.page_allocator.free(bytes);
+            continue;
+        };
+        std.heap.page_allocator.free(bytes);
+        g_restart_snapshot = decoded;
+        std.log.info("restart: loaded state ({d} clients, {d} monitors)", .{ decoded.clients.len, decoded.monitors.len });
+        return;
+    }
+}
+
+fn performRestart(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, clients: *const model.ClientList, monitors: *const model.MonitorList, current_desktop: u32, focused: c.xcb_window_t) void {
+    _ = screen;
+    var exe_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const exe_len = std.c.readlink("/proc/self/exe", &exe_buf, exe_buf.len);
+    if (exe_len <= 0) {
+        std.log.err("restart: cannot resolve executable path", .{});
+        return;
+    }
+    const exe = exe_buf[0..@intCast(exe_len)];
+    var exe_z_check: [std.fs.max_path_bytes:0]u8 = undefined;
+    @memcpy(exe_z_check[0..exe.len], exe);
+    exe_z_check[exe.len] = 0;
+    if (std.c.access(@ptrCast(&exe_z_check), std.c.X_OK) != 0) {
+        std.log.err("restart: executable path not executable: {s}", .{exe});
+        return;
+    }
+
+    var client_buf: [4096]logic.restart.ClientState = undefined;
+    const n: usize = @min(clients.len, client_buf.len);
+    for (clients.items[0..n], 0..) |win, i| {
+        const st = clients.states[i];
+        const frame = clients.frames[i];
+        const geom = if (frame != 0) getWindowRect(conn, frame) else getWindowRect(conn, win);
+        client_buf[i] = .{
+            .win = win,
+            .desktop = clients.desktops[i],
+            .transient_for = clients.transients[i],
+            .flags = logic.restart.packFlags(st),
+            .border_width = clients.border_widths[i],
+            .saved = clients.saved[i],
+            .geom = geom,
+        };
+    }
+    const snap = logic.restart.Snapshot{
+        .desktop_count = g_config.desktops,
+        .current_desktop = current_desktop,
+        .focused_window = focused,
+        .primary_monitor = @intCast(monitors.primary_index),
+        .monitors = monitors.items[0..monitors.len],
+        .clients = client_buf[0..n],
+    };
+    const bytes = logic.restart.encode(std.heap.page_allocator, snap) catch {
+        std.log.err("restart: failed to encode state", .{});
+        return;
+    };
+    defer std.heap.page_allocator.free(bytes);
+
+    var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const path = restartStatePath(&path_buf) orelse {
+        std.log.err("restart: cannot determine state file path", .{});
+        return;
+    };
+    // write atomically: temp then rename
+    var tmp_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const tmp_path = std.fmt.bufPrint(&tmp_buf, "{s}.tmp", .{path}) catch {
+        std.log.err("restart: state path too long", .{});
+        return;
+    };
+    var tmp_z: [std.fs.max_path_bytes:0]u8 = undefined;
+    @memcpy(tmp_z[0..tmp_path.len], tmp_path);
+    tmp_z[tmp_path.len] = 0;
+    var path_z2: [std.fs.max_path_bytes:0]u8 = undefined;
+    @memcpy(path_z2[0..path.len], path);
+    path_z2[path.len] = 0;
+    {
+        const f = std.c.fopen(@ptrCast(&tmp_z), "wb") orelse {
+            std.log.err("restart: cannot create temp state file: {s}", .{tmp_path});
+            return;
+        };
+        // best-effort private mode
+        _ = std.c.chmod(@ptrCast(&tmp_z), 0o600);
+        const wrote = std.c.fwrite(bytes.ptr, 1, bytes.len, f);
+        _ = std.c.fclose(f);
+        if (wrote != bytes.len) {
+            std.log.err("restart: cannot write state file", .{});
+            _ = std.c.unlink(@ptrCast(&tmp_z));
+            return;
+        }
+    }
+    if (std.c.rename(@ptrCast(&tmp_z), @ptrCast(&path_z2)) != 0) {
+        std.log.err("restart: cannot rename state file", .{});
+        _ = std.c.unlink(@ptrCast(&tmp_z));
+        return;
+    }
+
+    // release grabs before exec
+    _ = c.xcb_ungrab_keyboard(conn, c.XCB_CURRENT_TIME);
+    _ = c.xcb_ungrab_pointer(conn, c.XCB_CURRENT_TIME);
+    _ = c.xcb_flush(conn);
+
+    var exe_z: [std.fs.max_path_bytes:0]u8 = undefined;
+    if (exe.len >= exe_z.len) {
+        std.log.err("restart: executable path too long", .{});
+        return;
+    }
+    @memcpy(exe_z[0..exe.len], exe);
+    exe_z[exe.len] = 0;
+    const argv = [_:null]?[*:0]const u8{ @ptrCast(&exe_z), null };
+    const envp: [*:null]const ?[*:0]const u8 = @ptrCast(std.c.environ);
+    _ = std.c.execve(@ptrCast(&exe_z), @ptrCast(&argv), @ptrCast(envp));
+    std.log.err("restart: execve failed", .{});
+    // leave state file for manual debugging? better unlink on failed exec
+    var path_z3: [std.fs.max_path_bytes:0]u8 = undefined;
+    @memcpy(path_z3[0..path.len], path);
+    path_z3[path.len] = 0;
+    _ = std.c.unlink(@ptrCast(&path_z3));
+}
 
 fn buttonX(width: u16, from_right: u16) i16 {
     const x: i32 = @as(i32, width) - @as(i32, from_right);

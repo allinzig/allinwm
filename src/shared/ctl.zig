@@ -8,6 +8,7 @@ pub const Cmd = enum(u32) {
     focus_window = 5,
     ws_next = 6,
     ws_prev = 7,
+    restart = 8,
     _,
 };
 
@@ -20,6 +21,7 @@ pub const ParseError = error{
 pub const Action = union(enum) {
     status,
     reload,
+    restart,
     close_active,
     switch_desktop: u32,
     toggle_fullscreen,
@@ -54,6 +56,10 @@ pub fn parse(args: []const []const u8) ParseError!Action {
     if (std.mem.eql(u8, cmd, "reload")) {
         if (args.len != 1) return error.InvalidArg;
         return .reload;
+    }
+    if (std.mem.eql(u8, cmd, "restart")) {
+        if (args.len != 1) return error.InvalidArg;
+        return .restart;
     }
     if (std.mem.eql(u8, cmd, "close")) {
         if (args.len != 1) return error.InvalidArg;
@@ -104,6 +110,7 @@ pub fn toWire(action: Action) ?struct { cmd: Cmd, arg: u32 } {
     return switch (action) {
         .status => null,
         .reload => .{ .cmd = .reload, .arg = 0 },
+        .restart => .{ .cmd = .restart, .arg = 0 },
         .close_active => .{ .cmd = .close_active, .arg = 0 },
         .switch_desktop => |n| .{ .cmd = .switch_desktop, .arg = n },
         .toggle_fullscreen => .{ .cmd = .toggle_fullscreen, .arg = 0 },
@@ -116,6 +123,7 @@ pub fn toWire(action: Action) ?struct { cmd: Cmd, arg: u32 } {
 test "parse status and actions" {
     try std.testing.expectEqual(Action.status, try parse(&.{"status"}));
     try std.testing.expectEqual(Action.reload, try parse(&.{"reload"}));
+    try std.testing.expectEqual(Action.restart, try parse(&.{"restart"}));
     try std.testing.expectEqual(Action.close_active, try parse(&.{"close"}));
     try std.testing.expectEqual(Action.toggle_fullscreen, try parse(&.{"toggle-fullscreen"}));
     try std.testing.expectEqual(Action.ws_next, try parse(&.{"ws-next"}));
@@ -132,6 +140,7 @@ test "parse rejects malformed input" {
     try std.testing.expectError(error.InvalidArg, parse(&.{ "focus", "notawin" }));
     try std.testing.expectError(error.InvalidArg, parse(&.{ "status", "extra" }));
     try std.testing.expectError(error.InvalidArg, parse(&.{ "reload", "extra" }));
+    try std.testing.expectError(error.InvalidArg, parse(&.{ "restart", "extra" }));
     try std.testing.expectError(error.InvalidArg, parse(&.{ "ws-next", "extra" }));
     try std.testing.expectError(error.InvalidArg, parse(&.{ "switch-desktop", "2", "extra" }));
     try std.testing.expectError(error.InvalidArg, parse(&.{ "focus", "0x1234", "extra" }));
@@ -149,6 +158,8 @@ test "toWire maps actions" {
     try std.testing.expect(toWire(.status) == null);
     const r = toWire(.reload).?;
     try std.testing.expectEqual(Cmd.reload, r.cmd);
+    const rs = toWire(.restart).?;
+    try std.testing.expectEqual(Cmd.restart, rs.cmd);
     const s = toWire(.{ .switch_desktop = 3 }).?;
     try std.testing.expectEqual(Cmd.switch_desktop, s.cmd);
     try std.testing.expectEqual(@as(u32, 3), s.arg);

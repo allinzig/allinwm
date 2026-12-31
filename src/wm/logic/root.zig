@@ -2,6 +2,7 @@ const std = @import("std");
 const model = @import("model");
 
 pub const config = @import("config.zig");
+pub const restart = @import("restart.zig");
 
 pub fn clampSize(value: u16, min: u16) u16 {
     return if (value < min) min else value;
