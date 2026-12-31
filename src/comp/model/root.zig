@@ -176,9 +176,12 @@ pub const Stack = struct {
 
     pub fn anyAnimating(self: *const Stack) bool {
         for (self.items[0..self.len]) |w| {
+            if (!w.mapped and !w.anim_closing) continue;
             if (w.anim_closing) return true;
-            if (@abs(w.anim_alpha - 1.0) > 0.01) return true;
-            if (@abs(w.anim_scale - 1.0) > 0.01) return true;
+            if (@abs(w.anim_alpha - 1.0) > 0.001) return true;
+            if (@abs(w.anim_scale - 1.0) > 0.001) return true;
+            if (@abs(w.anim_alpha_vel) > 0.01) return true;
+            if (@abs(w.anim_scale_vel) > 0.01) return true;
         }
         return false;
     }
@@ -278,6 +281,28 @@ test "Stack moveToBottom and moveAbove edge cases" {
     try std.testing.expectEqual(@as(u32, 20), s.items[0].id);
     try std.testing.expectEqual(@as(u32, 30), s.items[1].id);
     try std.testing.expectEqual(@as(u32, 10), s.items[2].id);
+}
+
+test "anyAnimating skips unmapped non-closing and respects velocity" {
+    var s: Stack = .{};
+    // unmapped, non-closing, not settled -> should not animate
+    try std.testing.expect(s.add(.{ .id = 1, .mapped = false, .anim_closing = false, .anim_alpha = 0.5, .anim_scale = 0.8 }));
+    try std.testing.expect(!s.anyAnimating());
+
+    // closing (even if unmapped) -> animate
+    var s2: Stack = .{};
+    try std.testing.expect(s2.add(.{ .id = 2, .mapped = false, .anim_closing = true, .anim_alpha = 0.0, .anim_scale = 1.0 }));
+    try std.testing.expect(s2.anyAnimating());
+
+    // mapped, settled values but residual velocity -> animate
+    var s3: Stack = .{};
+    try std.testing.expect(s3.add(.{ .id = 3, .mapped = true, .anim_closing = false, .anim_alpha = 1.0, .anim_scale = 1.0, .anim_alpha_vel = 0.02, .anim_scale_vel = 0.0 }));
+    try std.testing.expect(s3.anyAnimating());
+
+    // mapped, fully settled -> not animating
+    var s4: Stack = .{};
+    try std.testing.expect(s4.add(.{ .id = 4, .mapped = true, .anim_closing = false, .anim_alpha = 1.0, .anim_scale = 1.0, .anim_alpha_vel = 0.0, .anim_scale_vel = 0.0 }));
+    try std.testing.expect(!s4.anyAnimating());
 }
 
 test "FrameStats records paint/latency/idle" {
