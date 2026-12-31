@@ -2682,7 +2682,7 @@ fn manageWindow(conn: *c.xcb_connection_t, clients: *model.ClientList, win: c.xc
     const framed = (kind == .normal or kind == .dialog) and !isCsdWindow(conn, win) and !(rule_borderless orelse false);
 
     // Capture geometry before mutating border/position (critical for --replace adoption).
-    const initial_geom = if (framed or kind == .dialog) getWindowRect(conn, win) else model.Rect{};
+    const initial_geom = if (framed or kind == .dialog or kind == .normal) getWindowRect(conn, win) else model.Rect{};
 
     const border: [1]u32 = .{g_config.border_width};
     _ = c.xcb_configure_window(conn, win, c.XCB_CONFIG_WINDOW_BORDER_WIDTH, &border);
@@ -2744,8 +2744,12 @@ fn manageWindow(conn: *c.xcb_connection_t, clients: *model.ClientList, win: c.xc
     var btn_max: c.xcb_window_t = 0;
     if (framed) {
         const g = initial_geom;
-        const w: u16 = if (g.w > 0) g.w else if (adopted) @intCast(@min(@max(@as(u32, 1), screen.width_in_pixels / 2), @as(u32, std.math.maxInt(u16)))) else 400;
-        const h: u16 = if (g.h > 0) g.h else if (adopted) @intCast(@min(@max(@as(u32, 1), (screen.height_in_pixels / 2) -| TITLE_H), @as(u32, std.math.maxInt(u16)))) else 300;
+        var w: u16 = if (g.w > 0) g.w else if (adopted) @intCast(@min(@max(@as(u32, 1), screen.width_in_pixels / 2), @as(u32, std.math.maxInt(u16)))) else 400;
+        var h: u16 = if (g.h > 0) g.h else if (adopted) @intCast(@min(@max(@as(u32, 1), (screen.height_in_pixels / 2) -| TITLE_H), @as(u32, std.math.maxInt(u16)))) else 300;
+        const size_hints = getSizeHints(conn, win);
+        const hinted = logic.applySizeHints(size_hints, @intCast(w), @intCast(h));
+        w = hinted.w;
+        h = hinted.h;
         var x: i16 = if (g.x != 0) g.x else 40;
         var y: i16 = if (g.y != 0) g.y else 40;
         if (adopted) {
@@ -2846,6 +2850,17 @@ fn manageWindow(conn: *c.xcb_connection_t, clients: *model.ClientList, win: c.xc
         _ = c.xcb_configure_window(conn, win, c.XCB_CONFIG_WINDOW_WIDTH, &cw);
         _ = c.xcb_configure_window(conn, win, c.XCB_CONFIG_WINDOW_HEIGHT, &ch);
     } else {
+        if (kind == .normal or kind == .dialog) {
+            const g = initial_geom;
+            if (g.w > 0 and g.h > 0) {
+                const size_hints = getSizeHints(conn, win);
+                const hinted = logic.applySizeHints(size_hints, @intCast(g.w), @intCast(g.h));
+                if (hinted.w != g.w or hinted.h != g.h) {
+                    const vals = [_]u32{ hinted.w, hinted.h };
+                    _ = c.xcb_configure_window(conn, win, c.XCB_CONFIG_WINDOW_WIDTH | c.XCB_CONFIG_WINDOW_HEIGHT, &vals);
+                }
+            }
+        }
         if (!clients.add(win, frame, desktop)) {
             std.log.err("client limit reached ({d}); leaving window 0x{x} mapped but unmanaged", .{ clients.len, win });
             _ = c.xcb_flush(conn);

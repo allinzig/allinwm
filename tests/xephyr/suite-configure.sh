@@ -10,7 +10,7 @@ start_wm "$BASE/allinwm.log"
 start_dialog MIN_UN 0 100 100 300 160 "typed csd min"
 MIN_UN_W=$LAST_WIN
 sleep 0.4
-check_eq "unframed min initial geometry" "$(geom_at "$MIN_UN_W")" "362,220,300,160"
+check_eq "unframed min initial geometry" "$(geom_at "$MIN_UN_W")" "362,220,300,180"
 xdotool windowsize "$MIN_UN_W" 100 100
 sleep 0.4
 check_eq "unframed min hint clamps resize" "$(geom_at "$MIN_UN_W")" "362,220,250,180"
@@ -28,7 +28,7 @@ check_eq "unframed max hint clamps resize" "$(geom_at "$MAX_UN_W")" "362,220,400
 start_dialog INC_UN 0 100 100 300 200 "typed csd inc"
 INC_UN_W=$LAST_WIN
 sleep 0.4
-check_eq "unframed inc initial geometry" "$(geom_at "$INC_UN_W")" "362,200,300,200"
+check_eq "unframed inc initial geometry" "$(geom_at "$INC_UN_W")" "362,200,260,180"
 xdotool windowsize "$INC_UN_W" 300 200
 sleep 0.4
 check_eq "unframed inc rounds to base+increment" "$(geom_at "$INC_UN_W")" "362,200,260,180"
@@ -40,7 +40,7 @@ check_eq "unframed inc rounds smaller request" "$(geom_at "$INC_UN_W")" "362,200
 start_dialog ASP_UN 0 100 100 300 300 "typed csd aspect"
 ASP_UN_W=$LAST_WIN
 sleep 0.4
-check_eq "unframed aspect initial geometry" "$(geom_at "$ASP_UN_W")" "362,150,300,300"
+check_eq "unframed aspect initial geometry" "$(geom_at "$ASP_UN_W")" "362,150,400,300"
 xdotool windowsize "$ASP_UN_W" 300 300
 sleep 0.4
 check_eq "unframed aspect min widens constraint" "$(geom_at "$ASP_UN_W")" "362,150,400,300"
@@ -54,8 +54,8 @@ MIN_FR_W=$LAST_WIN
 sleep 0.4
 MIN_FR_F=$(frame_of "$MIN_FR_W")
 if [ -n "$MIN_FR_F" ]; then pass "framed min window has a frame"; else fail "framed min window has no frame"; fi
-check_eq "framed min initial frame" "$(geom_of "$MIN_FR_F")" "300x180+362+210"
-check_eq "framed min initial client" "$(geom_at "$MIN_FR_W")" "362,230,300,160"
+check_eq "framed min initial frame" "$(geom_of "$MIN_FR_F")" "300x200+362+210"
+check_eq "framed min initial client" "$(geom_at "$MIN_FR_W")" "362,230,300,180"
 xdotool windowsize "$MIN_FR_W" 100 100
 sleep 0.4
 check_eq "framed min frame clamps request" "$(geom_of "$MIN_FR_F")" "250x200+362+210"
