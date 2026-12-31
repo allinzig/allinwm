@@ -153,11 +153,41 @@ pub fn run(mode_arg: ?[]const u8) !void {
     _ = c.xcb_configure_window(conn, window, c.XCB_CONFIG_WINDOW_STACK_MODE, &[_]u32{c.XCB_STACK_MODE_ABOVE});
     _ = c.xcb_flush(conn);
 
-    // Best-effort async keyboard grab so Escape works even if focus races under the WM.
-    const grab_cookie = c.xcb_grab_keyboard(conn, 0, window, c.XCB_CURRENT_TIME, c.XCB_GRAB_MODE_ASYNC, c.XCB_GRAB_MODE_ASYNC);
-    if (c.xcb_grab_keyboard_reply(conn, grab_cookie, null)) |grab_reply| {
-        defer c.free(grab_reply);
-        // status != SUCCESS is non-fatal (overlay still works when focused).
+    // Grab keyboard so Escape/typing work even if focus races under the WM.
+    // Retry briefly on ALREADY_GRABBED (common during focus transitions).
+    var grabbed = false;
+    var grab_attempt: usize = 0;
+    while (grab_attempt < 10) : (grab_attempt += 1) {
+        const grab_cookie = c.xcb_grab_keyboard(conn, 0, window, c.XCB_CURRENT_TIME, c.XCB_GRAB_MODE_ASYNC, c.XCB_GRAB_MODE_ASYNC);
+        if (c.xcb_grab_keyboard_reply(conn, grab_cookie, null)) |grab_reply| {
+            defer c.free(grab_reply);
+            if (grab_reply.*.status == c.XCB_GRAB_STATUS_SUCCESS) {
+                grabbed = true;
+                break;
+            }
+            if (grab_reply.*.status != c.XCB_GRAB_STATUS_ALREADY_GRABBED) {
+                std.log.warn("shell: keyboard grab failed (status={d})", .{grab_reply.*.status});
+                break;
+            }
+        } else {
+            std.log.warn("shell: keyboard grab reply missing", .{});
+            break;
+        }
+        // brief backoff via a few round-trips
+        _ = c.xcb_flush(conn);
+        var spin: u32 = 0;
+        while (spin < 2_000_000) : (spin += 1) std.mem.doNotOptimizeAway(spin);
+    }
+    if (!grabbed) {
+        std.log.warn("shell: could not grab keyboard; closing overlay", .{});
+        if (restore_focus != 0 and restore_focus != window) {
+            _ = c.xcb_set_input_focus(conn, restore_revert_to, restore_focus, c.XCB_CURRENT_TIME);
+        }
+        _ = c.xcb_free_gc(conn, gc);
+        _ = c.xcb_close_font(conn, font);
+        _ = c.xcb_destroy_window(conn, window);
+        _ = c.xcb_flush(conn);
+        return;
     }
 
     const keysyms = c.xcb_key_symbols_alloc(conn);
