@@ -2101,6 +2101,10 @@ fn applyWmState(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, clients: *mo
     } else if ((marker_changed or became_visible) and !st.hidden) {
         drawTitle(conn, clients, win, frameBgColor(clients, win, focused));
     }
+    if (!st.hidden and !st.fullscreen and !st.above) {
+        const kind = classifyWindow(conn, win);
+        if (kind == .normal or kind == .dialog) restackDockLayer(conn, clients);
+    }
     _ = c.xcb_flush(conn);
 }
 
@@ -2580,6 +2584,8 @@ fn switchDesktop(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, clients: *m
         }
     }
     applyWorkspaceLayout(conn, screen, clients, monitors, target, focus_target);
+    const fs = if (focus_target != 0) (clients.state(focus_target) orelse model.StateFlags{}).fullscreen else false;
+    if (!fs) restackDockLayer(conn, clients);
     publishActiveWindow(conn, screen.root, focus_target);
     publishClientList(conn, screen.root, clients);
     _ = c.xcb_flush(conn);
@@ -3526,6 +3532,12 @@ fn manageWindow(conn: *c.xcb_connection_t, clients: *model.ClientList, win: c.xc
         applyWorkspaceLayout(conn, screen, clients, monitors, desktop, layout_focus);
     }
 
+    if (visible) {
+        const focus_now = if (result_focus != 0) result_focus else focused;
+        const fs = if (focus_now != 0) (clients.state(focus_now) orelse model.StateFlags{}).fullscreen else false;
+        if (!fs) restackDockLayer(conn, clients);
+    }
+
     _ = c.xcb_flush(conn);
     std.log.info("managed window 0x{x} kind={s} desktop={d} (clients={d})", .{ win, @tagName(kind), desktop, clients.len });
     return result_focus;
@@ -4132,10 +4144,35 @@ fn setFrameColor(conn: *c.xcb_connection_t, clients: *const model.ClientList, wi
     _ = c.xcb_change_window_attributes(conn, win, c.XCB_CW_BORDER_PIXEL, &v);
 }
 
+fn isDockLayerKind(kind: WindowKind) bool {
+    return kind == .dock or kind == .notification or kind == .splash;
+}
+
+fn restackDockLayer(conn: *c.xcb_connection_t, clients: *const model.ClientList) void {
+    // Keep dock/notification windows above normal clients.
+    // Fullscreen windows may cover docks (caller must not restack in that case).
+    for (clients.items[0..clients.len]) |cw| {
+        if (!isDockLayerKind(classifyWindow(conn, cw))) continue;
+        const st = clients.state(cw) orelse model.StateFlags{};
+        if (st.hidden) continue;
+        const target = if (clients.frameOf(cw)) |f| (if (f != 0) f else cw) else cw;
+        const stack = [_]u32{c.XCB_STACK_MODE_ABOVE};
+        _ = c.xcb_configure_window(conn, target, c.XCB_CONFIG_WINDOW_STACK_MODE, &stack);
+    }
+}
+
 fn raiseWindow(conn: *c.xcb_connection_t, clients: *const model.ClientList, win: c.xcb_window_t) void {
     const target = if (clients.frameOf(win)) |f| (if (f != 0) f else win) else win;
     const stack = [_]u32{c.XCB_STACK_MODE_ABOVE};
     _ = c.xcb_configure_window(conn, target, c.XCB_CONFIG_WINDOW_STACK_MODE, &stack);
+
+    const kind = classifyWindow(conn, win);
+    const st = clients.state(win) orelse model.StateFlags{};
+    // Normal/dialog windows must not cover dock/notification layer.
+    // Fullscreen (and above-state) windows are exempt here.
+    if ((kind == .normal or kind == .dialog) and !st.fullscreen and !st.above) {
+        restackDockLayer(conn, clients);
+    }
 }
 
 fn modalBlocker(clients: *const model.ClientList, current_desktop: u32, win: c.xcb_window_t) ?c.xcb_window_t {
@@ -5695,6 +5732,10 @@ fn configureWindow(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, clients: 
 
     if (isTiledState(st)) {
         configureExtras(conn, clients, target, e, false);
+        if ((e.value_mask & c.XCB_CONFIG_WINDOW_STACK_MODE) != 0 and !st.fullscreen and !st.above) {
+            const kind = classifyWindow(conn, e.window);
+            if (kind == .normal or kind == .dialog) restackDockLayer(conn, clients);
+        }
         return;
     }
 
@@ -5735,6 +5776,17 @@ fn configureWindow(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, clients: 
     }
     if (req_x or req_y or req_w or req_h) {
         applyRectToClient(conn, clients, e.window, final, false);
+        if (clients.isFloating(e.window)) {
+            clients.setFloatRect(e.window, final);
+        } else if (clients.desktopOf(e.window)) |desk| {
+            if (desk != 0xFFFFFFFF and wsLayoutMode(desk) == .floating) {
+                clients.setFloatRect(e.window, final);
+            }
+        }
     }
     configureExtras(conn, clients, target, e, true);
+    if ((e.value_mask & c.XCB_CONFIG_WINDOW_STACK_MODE) != 0 and !st.fullscreen and !st.above) {
+        const kind = classifyWindow(conn, e.window);
+        if (kind == .normal or kind == .dialog) restackDockLayer(conn, clients);
+    }
 }

@@ -4,6 +4,11 @@ set -u
 SUITE=randr
 source "$(dirname "$0")/common.sh"
 
+cat >"$XDG_CONFIG_HOME/allinwm/allinwm.toml" <<'CFG'
+[general]
+default_layout = "floating"
+CFG
+
 wa4() { workarea | cut -d, -f1-4 | tr -d ' '; }
 blocked() { echo "BLOCKED: $*"; exit 77; }
 
@@ -97,6 +102,28 @@ else
   check_eq "maximized client restored" "$(geom_at "$MAXED_W")" "0,20,1024,580"
   check_eq "fullscreen frame restored" "$(geom_of "$FULL_F")" "1024x600+0+0"
   check_eq "fullscreen client restored" "$(geom_at "$FULL_W")" "0,0,1024,600"
+fi
+
+
+# Top dock keeps y==monitor_y across RandR reconfigure.
+start_dock RR_DOCK 0 0 1024 24 24 "top,0,1023"
+RR_DOCK_W=$LAST_WIN
+sleep 0.4
+check_eq "randr dock at top edge" "$(geom_of "$RR_DOCK_W")" "1024x24+0+0"
+check_eq "randr dock workarea includes top strut" "$(wa4)" "0,24,1024,576"
+if ! xrandr --output "$OUT" --mode 800x600 2>/dev/null; then
+  fail "failed to switch RandR output $OUT to 800x600 for dock check"
+else
+  if ! wait_wa "0,24,800,576"; then
+    fail "workarea did not update after RandR dock change: got '$(wa4)' want '0,24,800,576'"
+  fi
+  check_eq "randr dock y unchanged after resize" "$(geom_of "$RR_DOCK_W" | sed -n 's/.*+\(-*[0-9]*\)+\(-*[0-9]*\)$/\2/p')" "0"
+  if ! xrandr --output "$OUT" --mode 1024x600 2>/dev/null; then
+    fail "failed to restore RandR mode 1024x600 after dock check"
+  else
+    wait_wa "0,24,1024,576" || true
+    check_eq "randr dock at top edge after restore" "$(geom_of "$RR_DOCK_W")" "1024x24+0+0"
+  fi
 fi
 
 common_finish

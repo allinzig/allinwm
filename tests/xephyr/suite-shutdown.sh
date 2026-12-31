@@ -4,6 +4,11 @@ set -u
 SUITE=shutdown
 source "$(dirname "$0")/common.sh"
 
+cat >"$XDG_CONFIG_HOME/allinwm/allinwm.toml" <<'CFG'
+[general]
+default_layout = "floating"
+CFG
+
 prop_missing() { xprop -root -notype "$1" 2>&1 | grep -Fq 'not found' && echo yes || echo no; }
 win_prop_missing() { xprop -id "$1" -notype "$2" 2>&1 | grep -Fq 'not found' && echo yes || echo no; }
 

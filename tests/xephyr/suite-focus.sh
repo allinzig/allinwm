@@ -4,6 +4,11 @@ set -u
 SUITE=focus
 source "$(dirname "$0")/common.sh"
 
+cat >"$XDG_CONFIG_HOME/allinwm/allinwm.toml" <<'CFG'
+[general]
+default_layout = "floating"
+CFG
+
 input_focus() { "$BASE/bin/xcb_input_focus" 2>/dev/null; }
 
 start_wm "$BASE/focus.log"

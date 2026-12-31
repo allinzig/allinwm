@@ -4,6 +4,11 @@ set -u
 SUITE=docks
 source "$(dirname "$0")/common.sh"
 
+cat >"$XDG_CONFIG_HOME/allinwm/allinwm.toml" <<'CFG'
+[general]
+default_layout = "floating"
+CFG
+
 start_wm "$BASE/allinwm.log"
 
 wa4() { workarea | cut -d, -f1-4 | tr -d ' '; }
@@ -137,5 +142,60 @@ check_eq "late dock still mapped after switch back" "$(map_of "$LATE_W")" "2"
 check_eq "normal client restored after switch back" "$(map_of "$CLIENT_F")" "2"
 stop_dock "$LATE_PID"
 check_eq "removing late dock restores workarea" "$(wa4)" "0,0,1024,600"
+
+# Regression: top dock must stay at monitor top (y=0), keep top strut, and remain
+# above normal/maximized windows in X11 stacking after focus/raise/maximize cycles.
+start_tracked_dock DOCK_TOP 0 0 1024 24 24 "top,0,1023"
+TOP_PID=$DOCK_LAST_PID
+TOP_W=$DOCK_LAST_WIN
+sleep 0.4
+check_eq "top dock at monitor top edge" "$(geom_of "$TOP_W")" "1024x24+0+0"
+check_eq "top dock reserves top workarea" "$(wa4)" "0,24,1024,576"
+
+start_client RAISE_ME 100 100
+RAISE_W=$LAST_WIN
+RAISE_F=$(frame_of "$RAISE_W")
+sleep 0.4
+check_eq "raise target initial frame" "$(geom_of "$RAISE_F")" "300x180+100+100"
+xdotool windowactivate --sync "$RAISE_W"
+sleep 0.3
+STACK=$(xprop -root -notype _NET_CLIENT_LIST_STACKING 2>/dev/null | sed 's/.*# //')
+DOCK_POS=$(echo "$STACK" | tr ',' '\n' | sed 's/^ *//' | grep -n "$TOP_W" | head -1 | cut -d: -f1)
+RAISE_POS=$(echo "$STACK" | tr ',' '\n' | sed 's/^ *//' | grep -n "$RAISE_W" | head -1 | cut -d: -f1)
+if [ -n "$DOCK_POS" ] && [ -n "$RAISE_POS" ] && [ "$DOCK_POS" -gt "$RAISE_POS" ]; then
+  pass "dock stacks above focused normal window"
+else
+  fail "dock not above focused normal window (dock_pos=$DOCK_POS raise_pos=$RAISE_POS stack=$STACK)"
+fi
+check_eq "top dock still at top edge after focus/raise" "$(geom_of "$TOP_W")" "1024x24+0+0"
+
+# Maximize: window fills workarea below dock and stays below dock in stacking.
+keys_shift m
+sleep 0.4
+state_has "$RAISE_W" _NET_WM_STATE_MAXIMIZED_HORZ && pass "raised window maximized horz" || fail "raised window not maximized horz"
+state_has "$RAISE_W" _NET_WM_STATE_MAXIMIZED_VERT && pass "raised window maximized vert" || fail "raised window not maximized vert"
+check_eq "maximized frame below dock strut" "$(geom_of "$RAISE_F")" "1024x576+0+24"
+check_eq "maximized client below dock strut" "$(geom_at "$RAISE_W")" "0,44,1024,556"
+STACK2=$(xprop -root -notype _NET_CLIENT_LIST_STACKING 2>/dev/null | sed 's/.*# //')
+DOCK_POS2=$(echo "$STACK2" | tr ',' '\n' | sed 's/^ *//' | grep -n "$TOP_W" | head -1 | cut -d: -f1)
+RAISE_POS2=$(echo "$STACK2" | tr ',' '\n' | sed 's/^ *//' | grep -n "$RAISE_W" | head -1 | cut -d: -f1)
+if [ -n "$DOCK_POS2" ] && [ -n "$RAISE_POS2" ] && [ "$DOCK_POS2" -gt "$RAISE_POS2" ]; then
+  pass "dock stacks above maximized window"
+else
+  fail "dock not above maximized window (dock_pos=$DOCK_POS2 raise_pos=$RAISE_POS2 stack=$STACK2)"
+fi
+
+# Unmaximize: dock still on top.
+keys_shift m
+sleep 0.4
+STACK3=$(xprop -root -notype _NET_CLIENT_LIST_STACKING 2>/dev/null | sed 's/.*# //')
+DOCK_POS3=$(echo "$STACK3" | tr ',' '\n' | sed 's/^ *//' | grep -n "$TOP_W" | head -1 | cut -d: -f1)
+RAISE_POS3=$(echo "$STACK3" | tr ',' '\n' | sed 's/^ *//' | grep -n "$RAISE_W" | head -1 | cut -d: -f1)
+if [ -n "$DOCK_POS3" ] && [ -n "$RAISE_POS3" ] && [ "$DOCK_POS3" -gt "$RAISE_POS3" ]; then
+  pass "dock stacks above unmaximized window"
+else
+  fail "dock not above unmaximized window (dock_pos=$DOCK_POS3 raise_pos=$RAISE_POS3 stack=$STACK3)"
+fi
+check_eq "top dock still at top edge after maximize cycle" "$(geom_of "$TOP_W")" "1024x24+0+0"
 
 common_finish

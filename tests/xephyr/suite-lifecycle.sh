@@ -4,6 +4,11 @@ set -u
 SUITE=lifecycle
 source "$(dirname "$0")/common.sh"
 
+cat >"$XDG_CONFIG_HOME/allinwm/allinwm.toml" <<'CFG'
+[general]
+default_layout = "floating"
+CFG
+
 start_wm "$BASE/allinwm.log"
 
 # Framed window: placement, maximize/restore, fullscreen/restore, unmap cleanup.
