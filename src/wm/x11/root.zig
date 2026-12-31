@@ -2623,6 +2623,7 @@ fn isLayoutManagedCandidate(clients: *const model.ClientList, win: u32, desktop:
     if (clients.transients[i] != 0) return false;
     if (st.skip_focus and (d == 0xFFFFFFFF)) {
         // likely dock/desktop special; skip
+        return false;
     }
     return true;
 }
@@ -2731,6 +2732,7 @@ fn applyDwindleLayout(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, client
         const d = clients.desktops[i];
         if (d != desktop and !(st.sticky and d == 0xFFFFFFFF)) continue;
         if (st.hidden or st.fullscreen or st.maximized_h or st.maximized_v) continue;
+        if (isWorkAreaExempt(conn, win)) continue;
         if (clients.transients[i] != 0 or clients.is_floating[i] or wsLayoutMode(desktop) == .floating) {
             ensureFloatRect(conn, screen, clients, monitors, win);
             const r = clampFloatRectToWorkArea(workAreaForWindow(conn, screen, clients, monitors, win), clients.float_rects[i]);
@@ -2790,6 +2792,7 @@ fn applyMonocleLayout(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, client
         const d = clients.desktops[i];
         if (d != desktop and !(st.sticky and d == 0xFFFFFFFF)) continue;
         if (st.hidden or st.fullscreen or st.maximized_h or st.maximized_v) continue;
+        if (isWorkAreaExempt(conn, win)) continue;
         if (clients.transients[i] != 0 or clients.is_floating[i]) {
             ensureFloatRect(conn, screen, clients, monitors, win);
             const r = clampFloatRectToWorkArea(workAreaForWindow(conn, screen, clients, monitors, win), clients.float_rects[i]);
@@ -2813,6 +2816,7 @@ fn applyFloatingLayout(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, clien
         const d = clients.desktops[i];
         if (d != desktop and !(st.sticky and d == 0xFFFFFFFF)) continue;
         if (st.hidden or st.fullscreen or st.maximized_h or st.maximized_v) continue;
+        if (isWorkAreaExempt(conn, win)) continue;
         ensureFloatRect(conn, screen, clients, monitors, win);
         const r = clampFloatRectToWorkArea(workAreaForWindow(conn, screen, clients, monitors, win), clients.float_rects[i]);
         clients.float_rects[i] = r;
