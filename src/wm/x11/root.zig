@@ -617,10 +617,18 @@ fn setupRandr(conn: *c.xcb_connection_t, root: c.xcb_window_t) RandrInfo {
     defer std.c.free(ver);
     const has_monitors = ver.*.major_version > 1 or (ver.*.major_version == 1 and ver.*.minor_version >= 5);
 
-    const sel_cookie = c.xcb_randr_select_input_checked(conn, root, c.XCB_RANDR_NOTIFY_MASK_SCREEN_CHANGE);
+    const mask: u16 = c.XCB_RANDR_NOTIFY_MASK_SCREEN_CHANGE |
+        c.XCB_RANDR_NOTIFY_MASK_CRTC_CHANGE |
+        c.XCB_RANDR_NOTIFY_MASK_OUTPUT_CHANGE;
+    const sel_cookie = c.xcb_randr_select_input_checked(conn, root, mask);
     if (c.xcb_request_check(conn, sel_cookie)) |err| {
         std.c.free(err);
-        return .{ .available = true };
+        // Fallback to screen-change only on older servers.
+        const fallback = c.xcb_randr_select_input_checked(conn, root, c.XCB_RANDR_NOTIFY_MASK_SCREEN_CHANGE);
+        if (c.xcb_request_check(conn, fallback)) |err2| {
+            std.c.free(err2);
+            return .{ .available = true };
+        }
     }
     return .{ .base = ext.*.first_event, .available = true, .has_monitors = has_monitors };
 }
@@ -930,30 +938,29 @@ fn eventLoop(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, screen_num: c_i
         killStaleCloseRequests(conn, &clients);
 
         const kind = ev.*.response_type & 0x7f;
-        if (randr.base != 0 and kind == randr.base + c.XCB_RANDR_SCREEN_CHANGE_NOTIFY) {
+        const is_randr = randr.base != 0 and
+            (kind == randr.base + c.XCB_RANDR_SCREEN_CHANGE_NOTIFY or kind == randr.base + c.XCB_RANDR_NOTIFY);
+        if (is_randr) {
+            const old_len = monitors.len;
             const new_monitors = queryMonitors(conn, root, screen, randr);
-            monitors.deinit();
-            monitors.* = new_monitors;
-            if (monitors.len == 0) _ = monitors.set(&.{screenRect(screen)});
+            if (new_monitors.len == 0) {
+                // Zero-output transient: keep previous state; fall back to screen rect only when empty.
+                var keep = new_monitors;
+                keep.deinit();
+                if (monitors.len == 0) _ = monitors.set(&.{screenRect(screen)});
+                std.log.warn("randr change reported 0 outputs; keeping previous monitor state", .{});
+            } else {
+                monitors.deinit();
+                monitors.* = new_monitors;
+            }
             updateWorkArea(conn, screen, &clients, desktop_count);
+            applyWorkAreaToClients(conn, screen, &clients, monitors, current_desktop);
             for (clients.items[0..clients.len], 0..) |win, i| {
                 const st = clients.states[i];
-                if (isTiledState(st)) {
-                    applyTiledGeometry(conn, screen, &clients, monitors, win, st);
-                    continue;
-                }
-                if (isWorkAreaExempt(conn, win)) continue;
-                const r = windowRect(conn, &clients, win);
-                if (r.w == 0 or r.h == 0) continue;
-                const mon = monitorForRect(monitors, screen, r);
-                const wa = workAreaForMonitor(conn, screen, &clients, mon);
-                const clamped = logic.rescuesRect(wa, r);
-                if (clamped.x != r.x or clamped.y != r.y or clamped.w != r.w or clamped.h != r.h) {
-                    applyRectToClient(conn, &clients, win, clamped, false);
-                }
+                if (isTiledState(st)) applyTiledGeometry(conn, screen, &clients, monitors, win, st);
             }
             _ = c.xcb_flush(conn);
-            std.log.info("randr screen change: monitors={d}", .{monitors.len});
+            std.log.info("randr change: monitors={d} (was {d})", .{ monitors.len, old_len });
             continue;
         }
         switch (kind) {
