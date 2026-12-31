@@ -5565,6 +5565,10 @@ fn loadConfig() void {
         @memcpy(g_config.brightness_down_cmd[0..def_bd.len], def_bd); g_config.brightness_down_cmd_len = def_bd.len;
         // status was set by loadConfigInto
     }
+    if (!g_layouts_initialized) {
+        for (&g_ws_layouts) |*ws| ws.mode = g_config.default_layout;
+        g_layouts_initialized = true;
+    }
 }
 
 fn spawnTerminal() void {
