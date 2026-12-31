@@ -2615,10 +2615,20 @@ fn configStatus() []const u8 {
 
 fn recordConfigError(comptime fmt: []const u8, args: anytype) void {
     g_config_error_count += 1;
-    var buf: [max_config_status_len]u8 = undefined;
-    const msg = std.fmt.bufPrint(&buf, fmt, args) catch "config error";
-    setConfigStatus(msg, true);
-    std.log.warn("{s}", .{configStatus()});
+    g_config_had_error = true;
+    std.log.warn(fmt, args);
+}
+
+fn finalizeConfigStatus(loaded: bool) void {
+    if (g_config_error_count > 0) {
+        var buf: [max_config_status_len]u8 = undefined;
+        const msg = std.fmt.bufPrint(&buf, "warn: {d} issue(s)", .{g_config_error_count}) catch "warn: config issues";
+        setConfigStatus(msg, true);
+    } else if (loaded) {
+        setConfigStatus("ok: config loaded", false);
+    } else {
+        setConfigStatus("ok: defaults (no config file)", false);
+    }
 }
 
 fn manageWindow(conn: *c.xcb_connection_t, clients: *model.ClientList, win: c.xcb_window_t, screen: *c.xcb_screen_t, monitors: *const model.MonitorList, focused: c.xcb_window_t, current_desktop: u32, desktop_count: u32, initial_desktop: ?u32, initial_state: ?model.StateFlags, adopted: bool) c.xcb_window_t {
@@ -4010,16 +4020,6 @@ fn reloadConfig(
     g_config = .{};
     loadConfig();
     const new_count: u32 = @max(@as(u32, 1), @min(g_config.desktops, 9));
-    if (g_config_error_count > 0) {
-        // Keep previous working config/bindings on load failure.
-        g_config = old_cfg;
-        g_config_error_count = old_error_count;
-        setConfigStatus(old_status[0..old_status_len], old_had_error);
-        publishConfigStatus(conn, screen.root, configStatus());
-        _ = c.xcb_flush(conn);
-        std.log.warn("config reload failed; keeping previous keybindings/config", .{});
-        return;
-    }
 
     // Apply keybindings transactionally: grab only new key combinations, rollback on failure.
     if (c.xcb_key_symbols_alloc(conn)) |syms| {
@@ -4547,14 +4547,17 @@ fn loadConfigFile(path: []const u8) bool {
     path_z[path.len] = 0;
     const f = c.fopen(@ptrCast(path_z[0..path.len :0].ptr), "r") orelse return false;
     defer _ = c.fclose(f);
-    var buf: [1024]u8 = undefined;
-    const raw_n = c.fread(&buf, 1, buf.len, f);
+    const max_size: usize = 64 * 1024;
+    const buf = std.heap.page_allocator.alloc(u8, max_size) catch return false;
+    defer std.heap.page_allocator.free(buf);
+    const raw_n = c.fread(buf.ptr, 1, buf.len, f);
     if (raw_n == 0) return true;
     var n: usize = @intCast(raw_n);
     if (n >= buf.len) {
         var extra: [1]u8 = undefined;
         if (c.fread(&extra, 1, 1, f) > 0) {
-            std.log.warn("config {s}: exceeds {d} bytes; truncating", .{ path, buf.len });
+            recordConfigError("config {s}: exceeds {d} bytes", .{ path, buf.len });
+            return true;
         }
         n = buf.len;
     }
@@ -4568,9 +4571,7 @@ fn loadConfigFile(path: []const u8) bool {
             const val = l["terminal=".len..];
             switch (logic.config.terminalCommandLenDecision(val.len, g_config.terminal.len)) {
                 .use_default => {
-                    std.log.warn("config {s}:{d}: terminal is empty, using default", .{ path, line_no });
-                    @memcpy(g_config.terminal[0..default_terminal_cmd.len], default_terminal_cmd);
-                    g_config.terminal_len = default_terminal_cmd.len;
+                    recordConfigError("config {s}:{d}: terminal is empty, keeping previous value", .{ path, line_no });
                     continue;
                 },
                 .truncate => {
@@ -4633,30 +4634,26 @@ fn loadConfigFile(path: []const u8) bool {
         } else if (std.mem.startsWith(u8, l, "desktops=")) {
             const val = l["desktops=".len..];
             const n_desktops = logic.config.parseDesktops(val) orelse {
-                std.log.warn("config {s}:{d}: desktops must be 1-9", .{ path, line_no });
-                g_config.desktops = default_desktops;
+                recordConfigError("config {s}:{d}: desktops must be 1-9", .{ path, line_no });
                 continue;
             };
             g_config.desktops = n_desktops;
         } else if (std.mem.startsWith(u8, l, "focus_color=")) {
             const val = parseColor(l["focus_color=".len..]) orelse {
-                std.log.warn("config {s}:{d}: focus_color must be hex (e.g. 4a90d9)", .{ path, line_no });
-                g_config.focus_color = default_focus_color;
+                recordConfigError("config {s}:{d}: focus_color must be hex (e.g. 4a90d9)", .{ path, line_no });
                 continue;
             };
             g_config.focus_color = val;
         } else if (std.mem.startsWith(u8, l, "normal_color=")) {
             const val = parseColor(l["normal_color=".len..]) orelse {
-                std.log.warn("config {s}:{d}: normal_color must be hex (e.g. 2d2d2d)", .{ path, line_no });
-                g_config.normal_color = default_normal_color;
+                recordConfigError("config {s}:{d}: normal_color must be hex (e.g. 2d2d2d)", .{ path, line_no });
                 continue;
             };
             g_config.normal_color = val;
         } else if (std.mem.startsWith(u8, l, "focus_follows_mouse=")) {
             const val = l["focus_follows_mouse=".len..];
             const parsed = logic.config.parseBoolStrict(val) orelse {
-                std.log.warn("config {s}:{d}: focus_follows_mouse must be 0/1/true/false", .{ path, line_no });
-                g_config.focus_follows_mouse = default_focus_follows_mouse;
+                recordConfigError("config {s}:{d}: focus_follows_mouse must be 0/1/true/false", .{ path, line_no });
                 continue;
             };
             g_config.focus_follows_mouse = parsed;
@@ -4670,24 +4667,21 @@ fn loadConfigFile(path: []const u8) bool {
         } else if (std.mem.startsWith(u8, l, "border_width=")) {
             const val = l["border_width=".len..];
             const bw = logic.config.parseBorderWidth(val) orelse {
-                std.log.warn("config {s}:{d}: border_width must be 0-32", .{ path, line_no });
-                g_config.border_width = default_border_width;
+                recordConfigError("config {s}:{d}: border_width must be 0-32", .{ path, line_no });
                 continue;
             };
             g_config.border_width = bw;
         } else if (std.mem.startsWith(u8, l, "gap=")) {
             const val = l["gap=".len..];
             const gap = logic.config.parseGap(val) orelse {
-                std.log.warn("config {s}:{d}: gap must be 0-64", .{ path, line_no });
-                g_config.gap = 0;
+                recordConfigError("config {s}:{d}: gap must be 0-64", .{ path, line_no });
                 continue;
             };
             g_config.gap = gap;
         } else if (std.mem.startsWith(u8, l, "snap_gap=")) {
             const val = l["snap_gap=".len..];
             const gap = logic.config.parseGap(val) orelse {
-                std.log.warn("config {s}:{d}: snap_gap must be 0-64", .{ path, line_no });
-                g_config.snap_gap = 0;
+                recordConfigError("config {s}:{d}: snap_gap must be 0-64", .{ path, line_no });
                 continue;
             };
             g_config.snap_gap = gap;
@@ -4712,15 +4706,15 @@ fn loadConfigFile(path: []const u8) bool {
             const action_name = rest[0..eq];
             const spec_str = rest[eq + 1 ..];
             const action = logic.actionFromName(action_name) orelse {
-                std.log.warn("config {s}:{d}: unknown bind action '{s}'", .{ path, line_no, action_name });
+                recordConfigError("config {s}:{d}: unknown bind action '{s}'", .{ path, line_no, action_name });
                 continue;
             };
             const spec = logic.parseBindingSpec(spec_str) orelse {
-                std.log.warn("config {s}:{d}: invalid binding spec for '{s}': {s}", .{ path, line_no, action_name, spec_str });
+                recordConfigError("config {s}:{d}: invalid binding spec for '{s}': {s}", .{ path, line_no, action_name, spec_str });
                 continue;
             };
             if (keysymFromName(spec.keyName()) == null) {
-                std.log.warn("config {s}:{d}: unknown key name '{s}' in binding for '{s}'", .{ path, line_no, spec.keyName(), action_name });
+                recordConfigError("config {s}:{d}: unknown key name '{s}' in binding for '{s}'", .{ path, line_no, spec.keyName(), action_name });
                 continue;
             }
             // Reject duplicate mod+key used by a different action (keep previous/default for this entry).
@@ -4733,7 +4727,7 @@ fn loadConfigFile(path: []const u8) bool {
                 }
             }
             if (conflict) |cact| {
-                std.log.warn("config {s}:{d}: duplicate binding '{s}' conflicts with action '{s}'; keeping previous binding for '{s}'", .{ path, line_no, spec_str, logic.actionName(cact.kind), action_name });
+                recordConfigError("config {s}:{d}: duplicate binding '{s}' conflicts with action '{s}'; keeping previous binding for '{s}'", .{ path, line_no, spec_str, logic.actionName(cact.kind), action_name });
                 continue;
             }
             g_config.setBinding(action, spec);
@@ -4747,6 +4741,7 @@ fn loadConfigFile(path: []const u8) bool {
 fn loadConfig() void {
     g_config.loadDefaultBindings();
     g_config_error_count = 0;
+    g_config_had_error = false;
     setConfigStatus("ok: defaults (no config file)", false);
     var loaded = false;
     if (std.c.getenv("XDG_CONFIG_HOME")) |p| {
@@ -4771,13 +4766,7 @@ fn loadConfig() void {
             }
         }
     }
-    if (!g_config_had_error) {
-        if (loaded) {
-            setConfigStatus("ok: config loaded", false);
-        } else {
-            setConfigStatus("ok: defaults (no config file)", false);
-        }
-    }
+    finalizeConfigStatus(loaded);
 }
 
 fn spawnTerminal() void {

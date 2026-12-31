@@ -58,7 +58,7 @@ FX=$(win_geom_part "$FRAME" 3)
 FY=$(win_geom_part "$FRAME" 4)
 check_eq "valid reload focus frame color" "$(pixel_at $((FX + 5)) $((FY + 5)))" "abcdef"
 
-# Duplicate invalid values reset to built-in defaults.
+# Duplicate invalid values keep earlier valid values and report status issues.
 cat >"$CONFIG" <<'CFG'
 terminal=foo
 terminal=
@@ -74,15 +74,15 @@ focus_follows_mouse=true
 focus_follows_mouse=maybe
 CFG
 reload
-check_eq "malformed reload desktop count" "$(num_desktops)" "4"
-check_eq "malformed reload frame border width" "$(border_bw "$FRAME")" "0"
+check_eq "malformed reload desktop count" "$(num_desktops)" "6"
+check_eq "malformed reload frame border width" "$(border_bw "$FRAME")" "5"
 check_eq "malformed reload client border width" "$(border_bw "$W")" "0"
 check_eq "malformed reload window desktop" "$(win_desktop "$W")" "1"
 check_eq "malformed reload current desktop" "$(current_desktop)" "1"
 LOG=$(cat "$BASE/allinwm.log")
 check_contains "malformed reload summary" "$LOG" \
-  "config reloaded (terminal=xterm -fa Monospace -fs 10, desktops=4, gap=0, status=ok: config loaded)"
-check_contains "malformed terminal warning" "$LOG" "terminal is empty, using default"
+  "config reloaded (terminal=foo, desktops=6, gap=0, status=warn: 6 issue(s))"
+check_contains "malformed terminal warning" "$LOG" "terminal is empty, keeping previous value"
 check_contains "malformed focus_color warning" "$LOG" "focus_color must be hex"
 check_contains "malformed normal_color warning" "$LOG" "normal_color must be hex"
 check_contains "malformed desktops warning" "$LOG" "desktops must be 1-9"
@@ -90,9 +90,9 @@ check_contains "malformed border_width warning" "$LOG" "border_width must be 0-3
 check_contains "malformed focus_follows warning" "$LOG" "focus_follows_mouse must be 0/1/true/false"
 FX=$(win_geom_part "$FRAME" 3)
 FY=$(win_geom_part "$FRAME" 4)
-check_eq "malformed reload focus frame color" "$(pixel_at $((FX + 5)) $((FY + 5)))" "4a90d9"
+check_eq "malformed reload focus frame color" "$(pixel_at $((FX + 5)) $((FY + 5)))" "ff0000"
 
-# Oversized config is truncated after 1024 bytes and logs a warning.
+# Oversized config (>1024 bytes) is read fully (no truncation).
 {
   printf 'desktops=3\n'
   printf 'focus_color=112233\n'
@@ -105,7 +105,7 @@ check_eq "malformed reload focus frame color" "$(pixel_at $((FX + 5)) $((FY + 5)
 } >"$CONFIG"
 reload
 LOG=$(cat "$BASE/allinwm.log")
-check_contains "oversized config warning" "$LOG" "exceeds 1024 bytes; truncating"
+check_not_contains "oversized config not truncated" "$LOG" "truncating"
 check_eq "oversized config desktop count" "$(num_desktops)" "3"
 check_eq "oversized config current desktop" "$(current_desktop)" "1"
 check_eq "oversized config window desktop" "$(win_desktop "$W")" "1"
@@ -137,7 +137,7 @@ check_contains "bind unknown action warning" "$LOG" "unknown bind action 'bogus'
 check_contains "bind invalid spec warning" "$LOG" "invalid binding spec for 'close'"
 check_contains "bind unknown key warning" "$LOG" "unknown key name 'NoSuchKey' in binding for 'terminal'"
 check_contains "bind conflict warning" "$LOG" "duplicate binding 'Mod4+Shift+n' conflicts with action 'minimize'; keeping previous binding for 'quit'"
-check_contains "rebind reload summary" "$LOG" "config reloaded (terminal=xterm -fa Monospace -fs 10, desktops=2, gap=0, status=ok: config loaded)"
+check_contains "rebind reload summary" "$LOG" "config reloaded (terminal=xterm -fa Monospace -fs 10, desktops=2, gap=0, status=warn: 4 issue(s))"
 check_eq "rebind reload desktop count" "$(num_desktops)" "2"
 check_eq "rebind reload current desktop" "$(current_desktop)" "1"
 check_eq "rebind reload window desktop" "$(win_desktop "$W")" "1"
