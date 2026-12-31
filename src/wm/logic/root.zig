@@ -71,25 +71,63 @@ fn axisIntersects(a_start: u32, a_end: u32, b_start: i64, b_end: i64) bool {
     return s <= b_end and e >= b_start;
 }
 
+fn overlapStart(edge: u32, root_start: i64, screen_start: i64, screen_end: i64) u32 {
+    if (edge == 0) return 0;
+    const reserve_end: i64 = root_start + @as(i64, edge);
+    const lo = @max(root_start, screen_start);
+    const hi = @min(reserve_end, screen_end);
+    if (hi <= lo) return 0;
+    const ov = hi - lo;
+    return @intCast(@min(ov, @as(i64, std.math.maxInt(u32))));
+}
+
+fn overlapEnd(edge: u32, root_end: i64, screen_start: i64, screen_end: i64) u32 {
+    if (edge == 0) return 0;
+    const reserve_start: i64 = root_end - @as(i64, edge);
+    const lo = @max(reserve_start, screen_start);
+    const hi = @min(root_end, screen_end);
+    if (hi <= lo) return 0;
+    const ov = hi - lo;
+    return @intCast(@min(ov, @as(i64, std.math.maxInt(u32))));
+}
+
 /// Merge struts from docks that apply to `screen`. Plain `_NET_WM_STRUT`
 /// applies to every monitor; partial struts apply only when their edge span
-/// intersects this monitor's corresponding axis.
-pub fn workAreaPartial(screen: model.Rect, docks: []const model.PartialStrut) model.Rect {
+/// intersects this monitor's corresponding axis. Root-edge strut thickness is
+/// intersected with the monitor so a strut on one monitor does not bleed into a
+/// neighbor.
+pub fn workAreaPartial(root: model.Rect, screen: model.Rect, docks: []const model.PartialStrut) model.Rect {
     var merged: Strut = .{};
     if (screen.w == 0 or screen.h == 0) return workArea(screen, merged);
+    const ref = if (root.w == 0 or root.h == 0) screen else root;
     const sx: i64 = screen.x;
     const sy: i64 = screen.y;
-    const ex: i64 = sx + @as(i64, screen.w) - 1;
-    const ey: i64 = sy + @as(i64, screen.h) - 1;
+    const sx_end: i64 = sx + @as(i64, screen.w);
+    const sy_end: i64 = sy + @as(i64, screen.h);
+    const rx: i64 = ref.x;
+    const ry: i64 = ref.y;
+    const rx_end: i64 = rx + @as(i64, ref.w);
+    const ry_end: i64 = ry + @as(i64, ref.h);
     for (docks) |d| {
         if (!d.partial) {
-            merged = merged.max(.{ .left = d.left, .right = d.right, .top = d.top, .bottom = d.bottom });
+            merged.left = @max(merged.left, overlapStart(d.left, rx, sx, sx_end));
+            merged.right = @max(merged.right, overlapEnd(d.right, rx_end, sx, sx_end));
+            merged.top = @max(merged.top, overlapStart(d.top, ry, sy, sy_end));
+            merged.bottom = @max(merged.bottom, overlapEnd(d.bottom, ry_end, sy, sy_end));
             continue;
         }
-        if (d.left > 0 and axisIntersects(d.left_start_y, d.left_end_y, sy, ey)) merged.left = @max(merged.left, d.left);
-        if (d.right > 0 and axisIntersects(d.right_start_y, d.right_end_y, sy, ey)) merged.right = @max(merged.right, d.right);
-        if (d.top > 0 and axisIntersects(d.top_start_x, d.top_end_x, sx, ex)) merged.top = @max(merged.top, d.top);
-        if (d.bottom > 0 and axisIntersects(d.bottom_start_x, d.bottom_end_x, sx, ex)) merged.bottom = @max(merged.bottom, d.bottom);
+        if (d.left > 0 and axisIntersects(d.left_start_y, d.left_end_y, sy, sy_end - 1)) {
+            merged.left = @max(merged.left, overlapStart(d.left, rx, sx, sx_end));
+        }
+        if (d.right > 0 and axisIntersects(d.right_start_y, d.right_end_y, sy, sy_end - 1)) {
+            merged.right = @max(merged.right, overlapEnd(d.right, rx_end, sx, sx_end));
+        }
+        if (d.top > 0 and axisIntersects(d.top_start_x, d.top_end_x, sx, sx_end - 1)) {
+            merged.top = @max(merged.top, overlapStart(d.top, ry, sy, sy_end));
+        }
+        if (d.bottom > 0 and axisIntersects(d.bottom_start_x, d.bottom_end_x, sx, sx_end - 1)) {
+            merged.bottom = @max(merged.bottom, overlapEnd(d.bottom, ry_end, sy, sy_end));
+        }
     }
     return workArea(screen, merged);
 }
@@ -353,11 +391,12 @@ test "applySizeHints enforces max after rounding and per axis" {
 }
 
 test "workAreaPartial filters struts by monitor axis span" {
+    const root: model.Rect = .{ .x = 0, .y = 0, .w = 3840, .h = 1080 };
     const left: model.Rect = .{ .x = 0, .y = 0, .w = 1920, .h = 1080 };
     const right: model.Rect = .{ .x = 1920, .y = 0, .w = 1920, .h = 1080 };
     const docks = [_]model.PartialStrut{.{ .top = 30, .top_start_x = 0, .top_end_x = 1919, .partial = true }};
-    const wl = workAreaPartial(left, &docks);
-    const wr = workAreaPartial(right, &docks);
+    const wl = workAreaPartial(root, left, &docks);
+    const wr = workAreaPartial(root, right, &docks);
     try std.testing.expectEqual(@as(i16, 30), wl.y);
     try std.testing.expectEqual(@as(u16, 1050), wl.h);
     try std.testing.expectEqual(@as(i16, 0), wr.y);
@@ -365,11 +404,12 @@ test "workAreaPartial filters struts by monitor axis span" {
 }
 
 test "workAreaPartial applies vertical span only on matching monitor" {
+    const root: model.Rect = .{ .x = 0, .y = 0, .w = 1920, .h = 2160 };
     const top: model.Rect = .{ .x = 0, .y = 0, .w = 1920, .h = 1080 };
     const bottom: model.Rect = .{ .x = 0, .y = 1080, .w = 1920, .h = 1080 };
     const docks = [_]model.PartialStrut{.{ .left = 60, .left_start_y = 1080, .left_end_y = 2159, .partial = true }};
-    const wt = workAreaPartial(top, &docks);
-    const wb = workAreaPartial(bottom, &docks);
+    const wt = workAreaPartial(root, top, &docks);
+    const wb = workAreaPartial(root, bottom, &docks);
     try std.testing.expectEqual(@as(i16, 60), wb.x);
     try std.testing.expectEqual(@as(u16, 1860), wb.w);
     try std.testing.expectEqual(@as(i16, 0), wt.x);
@@ -377,17 +417,35 @@ test "workAreaPartial applies vertical span only on matching monitor" {
 }
 
 test "workAreaPartial merges multiple docks and legacy struts" {
+    const root: model.Rect = .{ .x = 0, .y = 0, .w = 1000, .h = 800 };
     const mon: model.Rect = .{ .x = 0, .y = 0, .w = 1000, .h = 800 };
     const docks = [_]model.PartialStrut{
         .{ .top = 24, .top_start_x = 0, .top_end_x = 499, .partial = true },
         .{ .top = 40, .top_start_x = 400, .top_end_x = 999, .partial = true },
         .{ .left = 20, .partial = false },
     };
-    const wa = workAreaPartial(mon, &docks);
+    const wa = workAreaPartial(root, mon, &docks);
     try std.testing.expectEqual(@as(i16, 20), wa.x);
     try std.testing.expectEqual(@as(i16, 40), wa.y);
     try std.testing.expectEqual(@as(u16, 980), wa.w);
     try std.testing.expectEqual(@as(u16, 760), wa.h);
+}
+
+test "workAreaPartial does not bleed root-edge strut into neighbor monitor" {
+    const root: model.Rect = .{ .x = 0, .y = 0, .w = 3840, .h = 1080 };
+    const left: model.Rect = .{ .x = 0, .y = 0, .w = 1920, .h = 1080 };
+    const right: model.Rect = .{ .x = 1920, .y = 0, .w = 1920, .h = 1080 };
+    // Left panel on left monitor; perpendicular span overlaps both monitors.
+    const docks = [_]model.PartialStrut{
+        .{ .left = 64, .left_start_y = 0, .left_end_y = 1079, .partial = true },
+        .{ .right = 48, .right_start_y = 0, .right_end_y = 1079, .partial = true },
+    };
+    const wl = workAreaPartial(root, left, &docks);
+    const wr = workAreaPartial(root, right, &docks);
+    try std.testing.expectEqual(@as(i16, 64), wl.x);
+    try std.testing.expectEqual(@as(u16, 1856), wl.w);
+    try std.testing.expectEqual(@as(i16, 1920), wr.x);
+    try std.testing.expectEqual(@as(u16, 1872), wr.w);
 }
 
 test "applySizeHints enforces aspect ratio" {

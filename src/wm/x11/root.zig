@@ -977,7 +977,7 @@ fn eventLoop(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, screen_num: c_i
                 const r = windowRect(conn, &clients, win);
                 if (r.w == 0 or r.h == 0) continue;
                 const mon = monitorForRect(monitors, screen, r);
-                const wa = workAreaForMonitor(conn, &clients, mon);
+                const wa = workAreaForMonitor(conn, screen, &clients, mon);
                 const clamped = logic.rescuesRect(wa, r);
                 if (clamped.x != r.x or clamped.y != r.y or clamped.w != r.w or clamped.h != r.h) {
                     applyRectToClient(conn, &clients, win, clamped, false);
@@ -1530,10 +1530,10 @@ fn monitorForWindow(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, clients:
     return monitorForRect(monitors, screen, windowRect(conn, clients, win));
 }
 
-fn workAreaForMonitor(conn: *c.xcb_connection_t, clients: *const model.ClientList, monitor: model.Rect) model.Rect {
+fn workAreaForMonitor(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, clients: *const model.ClientList, monitor: model.Rect) model.Rect {
     _ = conn;
     var buf: [256]model.PartialStrut = undefined;
-    var wa = logic.workAreaPartial(monitor, storedDockStruts(clients, &buf));
+    var wa = logic.workAreaPartial(screenRect(screen), monitor, storedDockStruts(clients, &buf));
     const gap: u32 = g_config.gap;
     if (gap > 0 and wa.w > gap * 2 and wa.h > gap * 2) {
         wa.x = @intCast(@as(i32, wa.x) + @as(i32, @intCast(gap)));
@@ -1545,7 +1545,7 @@ fn workAreaForMonitor(conn: *c.xcb_connection_t, clients: *const model.ClientLis
 }
 
 fn workAreaForWindow(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, clients: *const model.ClientList, monitors: *const model.MonitorList, win: c.xcb_window_t) model.Rect {
-    return workAreaForMonitor(conn, clients, monitorForWindow(conn, screen, clients, monitors, win));
+    return workAreaForMonitor(conn, screen, clients, monitorForWindow(conn, screen, clients, monitors, win));
 }
 
 fn publishWorkArea(conn: *c.xcb_connection_t, root: c.xcb_window_t, net_workarea: c.xcb_atom_t, wa: model.Rect, desktop_count: u32) void {
@@ -1568,7 +1568,7 @@ fn updateWorkArea(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, clients: *
     // The cached setup screen keeps startup dimensions after a RandR resize.
     const current = getWindowRect(conn, screen.root);
     const bounds = if (current.w == 0 or current.h == 0) screenRect(screen) else current;
-    publishWorkArea(conn, screen.root, net_workarea, workAreaForMonitor(conn, clients, bounds), desktop_count);
+    publishWorkArea(conn, screen.root, net_workarea, workAreaForMonitor(conn, screen, clients, bounds), desktop_count);
     _ = c.xcb_flush(conn);
 }
 
@@ -2747,7 +2747,7 @@ fn manageWindow(conn: *c.xcb_connection_t, clients: *model.ClientList, win: c.xc
             const cx: i16 = @intCast(@min(@divTrunc(@as(i32, screen.width_in_pixels), 2), @as(i32, std.math.maxInt(i16))));
             const cy: i16 = @intCast(@min(@divTrunc(@as(i32, screen.height_in_pixels), 2), @as(i32, std.math.maxInt(i16))));
             const mon = monitorForRect(monitors, screen, .{ .x = cx, .y = cy, .w = 1, .h = 1 });
-            const wa = workAreaForMonitor(conn, clients, mon);
+            const wa = workAreaForMonitor(conn, screen, clients, mon);
             var pos = logic.centeredPlacement(wa, w, @as(u16, frameHeight(h)));
             var existing: i32 = 0;
             for (clients.items[0..clients.len]) |cw| {
@@ -3082,9 +3082,9 @@ fn currentDialogWorkArea(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, cli
     if (reply != null) {
         defer std.c.free(reply);
         const point = model.Rect{ .x = reply.*.root_x, .y = reply.*.root_y, .w = 1, .h = 1 };
-        return workAreaForMonitor(conn, clients, monitorForRect(monitors, screen, point));
+        return workAreaForMonitor(conn, screen, clients, monitorForRect(monitors, screen, point));
     }
-    return workAreaForMonitor(conn, clients, monitorForRect(monitors, screen, screenRect(screen)));
+    return workAreaForMonitor(conn, screen, clients, monitorForRect(monitors, screen, screenRect(screen)));
 }
 
 fn dialogPlacement(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, clients: *const model.ClientList, monitors: *const model.MonitorList, win: c.xcb_window_t, geometry: model.Rect, framed: bool, focused: c.xcb_window_t) ?logic.WindowPos {
@@ -3096,7 +3096,7 @@ fn dialogPlacement(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, clients: 
         const r = windowRect(conn, clients, transient);
         if (r.w > 0 and r.h > 0) anchor = r;
     }
-    const bounds = if (anchor) |a| workAreaForMonitor(conn, clients, monitorForRect(monitors, screen, a)) else currentDialogWorkArea(conn, screen, clients, monitors, focused);
+    const bounds = if (anchor) |a| workAreaForMonitor(conn, screen, clients, monitorForRect(monitors, screen, a)) else currentDialogWorkArea(conn, screen, clients, monitors, focused);
     return logic.dialogPosition(anchor, geometry.w, outer_h, bounds);
 }
 
@@ -4308,7 +4308,7 @@ fn handleKeyAction(
                 return false;
             }
             if (win == 0 or !clients.contains(win)) return false;
-            const wa = workAreaForMonitor(conn, clients, target_mon);
+            const wa = workAreaForMonitor(conn, screen, clients, target_mon);
             const frame = clients.frameOf(win) orelse 0;
             const old = getWindowRect(conn, if (frame != 0) frame else win);
             const nx = @as(i32, wa.x) + @divTrunc(@max(0, @as(i32, wa.w) - @as(i32, old.w)), 2);
@@ -4889,7 +4889,7 @@ fn configureWindow(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, clients: 
     var final = outer;
     if (!isWorkAreaExempt(conn, e.window)) {
         const mon = monitorForRect(monitors, screen, outer);
-        const wa = workAreaForMonitor(conn, clients, mon);
+        const wa = workAreaForMonitor(conn, screen, clients, mon);
         final = logic.rescuesRect(wa, outer);
     }
     if (req_x or req_y or req_w or req_h) {
