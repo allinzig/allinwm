@@ -294,17 +294,6 @@ session_wrapper_tmp=""
 echo "Installed allinwm to $INSTALL_DIR/allinwm"
 echo "Installed session wrapper to $INSTALL_DIR/allinwm-session"
 
-session_dir="${ALLINWM_SESSION_DIR:-}"
-if [ -z "$session_dir" ]; then
-    if [ -w /usr/share/xsessions ]; then
-        session_dir=/usr/share/xsessions
-    elif [ -w /usr/local/share/xsessions ]; then
-        session_dir=/usr/local/share/xsessions
-    else
-        session_dir="${XDG_DATA_HOME:-$HOME/.local/share}/xsessions"
-    fi
-fi
-
 session_tmp="$tmpdir/allinwm.desktop"
 exec_path="$INSTALL_DIR/allinwm-session"
 # Desktop entry quoting rules: quote arguments and escape special characters.
@@ -323,26 +312,68 @@ DesktopNames=AllinWM
 X-GDM-SessionRegisters=true
 EOF
 
-installed_session=""
-if mkdir -p "$session_dir" 2>/dev/null && [ -w "$session_dir" ]; then
-    cp "$session_tmp" "$session_dir/allinwm.desktop"
-    chmod 0644 "$session_dir/allinwm.desktop" 2>/dev/null || true
-    installed_session="$session_dir/allinwm.desktop"
-    echo "Installed X11 session entry to $installed_session"
-fi
+install_session_file() {
+    _dest="$1"
+    _dir=$(dirname "$_dest")
+    mkdir -p "$_dir" 2>/dev/null || true
+    cp "$session_tmp" "$_dest" && chmod 0644 "$_dest" 2>/dev/null || true
+}
 
-case "${installed_session:-}" in
-    /usr/share/xsessions/*|/usr/local/share/xsessions/*)
-        ;;
-    *)
-        if [ -n "$installed_session" ]; then
-            echo "SDDM reads /usr/share/xsessions; to make AllinWM appear in SDDM, run:"
-            echo "  sudo install -Dm644 '$installed_session' /usr/share/xsessions/allinwm.desktop"
-        else
-            echo "SDDM reads /usr/share/xsessions; to make AllinWM appear in SDDM, create /usr/share/xsessions/allinwm.desktop with Exec=$INSTALL_DIR/allinwm-session"
+installed_system_session=""
+user_session_dir="${XDG_DATA_HOME:-$HOME/.local/share}/xsessions"
+
+if [ -n "${ALLINWM_SESSION_DIR:-}" ]; then
+    session_dir="$ALLINWM_SESSION_DIR"
+    if install_session_file "$session_dir/allinwm.desktop" && [ -f "$session_dir/allinwm.desktop" ]; then
+        echo "Installed X11 session entry to $session_dir/allinwm.desktop"
+        case "$session_dir" in
+            /usr/share/xsessions|/usr/local/share/xsessions) installed_system_session="$session_dir/allinwm.desktop" ;;
+        esac
+    else
+        echo "error: failed to install X11 session entry to $session_dir/allinwm.desktop" >&2
+        exit 1
+    fi
+else
+    # Prefer the system location SDDM reads.
+    for session_dir in /usr/share/xsessions /usr/local/share/xsessions; do
+        if [ -n "$installed_system_session" ]; then
+            break
         fi
-        ;;
-esac
+        if mkdir -p "$session_dir" 2>/dev/null && [ -w "$session_dir" ]; then
+            if install_session_file "$session_dir/allinwm.desktop" && [ -f "$session_dir/allinwm.desktop" ]; then
+                installed_system_session="$session_dir/allinwm.desktop"
+                echo "Installed X11 session entry to $installed_system_session"
+                break
+            fi
+        elif command -v sudo >/dev/null 2>&1; then
+            echo "Installing SDDM session entry to $session_dir/allinwm.desktop (sudo password may be required)..."
+            if [ -r /dev/tty ]; then
+                if sudo mkdir -p "$session_dir" </dev/tty && sudo cp "$session_tmp" "$session_dir/allinwm.desktop" </dev/tty && sudo chmod 0644 "$session_dir/allinwm.desktop" </dev/tty; then
+                    installed_system_session="$session_dir/allinwm.desktop"
+                    echo "Installed X11 session entry to $installed_system_session"
+                    break
+                fi
+            else
+                if sudo mkdir -p "$session_dir" && sudo cp "$session_tmp" "$session_dir/allinwm.desktop" && sudo chmod 0644 "$session_dir/allinwm.desktop"; then
+                    installed_system_session="$session_dir/allinwm.desktop"
+                    echo "Installed X11 session entry to $installed_system_session"
+                    break
+                fi
+            fi
+        fi
+    done
+
+    # Also install a user-local copy for non-SDDM setups.
+    if mkdir -p "$user_session_dir" 2>/dev/null && cp "$session_tmp" "$user_session_dir/allinwm.desktop" 2>/dev/null; then
+        chmod 0644 "$user_session_dir/allinwm.desktop" 2>/dev/null || true
+        echo "Installed X11 session entry to $user_session_dir/allinwm.desktop"
+    fi
+
+    if [ -z "$installed_system_session" ]; then
+        echo "warning: could not install system SDDM session entry automatically (sudo unavailable or declined)." >&2
+        echo "warning: a user-local session entry was installed when possible, but SDDM may require /usr/share/xsessions/allinwm.desktop." >&2
+    fi
+fi
 
 case ":${PATH:-}:" in
     *":$INSTALL_DIR:"*)
