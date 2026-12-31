@@ -162,7 +162,8 @@ else
   fail "compositor exited after SIGHUP reload"
 fi
 
-# Property-notify reload smoke: root _ALLINWM_CONFIG_STATUS NEW_VALUE triggers reload.
+# WM config-status property must NOT trigger compositor reload (decoupled).
+RELOAD_BEFORE=$(grep -c "compositor config reloaded (" "$BASE/comp-config.log" 2>/dev/null || true)
 cat >"$CFG_HOME/allinwm/compositor.conf" <<'CFG'
 blur=0
 shadow=0
@@ -172,24 +173,29 @@ unredirect=1
 corner_radius=9
 CFG
 xprop -root -f _ALLINWM_CONFIG_STATUS 8s -set _ALLINWM_CONFIG_STATUS "ok: reload smoke" >/dev/null 2>&1 || true
+sleep 0.3
+RELOAD_AFTER=$(grep -c "compositor config reloaded (" "$BASE/comp-config.log" 2>/dev/null || true)
+if [ "$RELOAD_AFTER" = "$RELOAD_BEFORE" ]; then
+  pass "WM config-status property does not reload compositor"
+else
+  fail "WM config-status property unexpectedly reloaded compositor"
+fi
+
+# SIGHUP reload still applies updated config after decoupling.
+kill -HUP "$COMP4_PID" 2>/dev/null || true
 for i in $(seq 1 60); do
-  if grep -q "compositor config reloaded (root _ALLINWM_CONFIG_STATUS" "$BASE/comp-config.log" 2>/dev/null; then break; fi
+  if grep -q "blur=0 shadow=0 animations=0 round_corners=1 unredirect=1 corner_radius=9.00" "$BASE/comp-config.log" 2>/dev/null; then break; fi
   sleep 0.05
 done
-if grep -q "compositor config reloaded (root _ALLINWM_CONFIG_STATUS" "$BASE/comp-config.log" 2>/dev/null; then
-  pass "compositor root config-status property reload logged"
-else
-  fail "compositor root config-status property reload log missing"
-fi
 if grep -q "blur=0 shadow=0 animations=0 round_corners=1 unredirect=1 corner_radius=9.00" "$BASE/comp-config.log" 2>/dev/null; then
-  pass "compositor property-notify reload applied updated values"
+  pass "compositor SIGHUP reload after decoupling applied updated values"
 else
-  fail "compositor property-notify reload did not apply updated values"
+  fail "compositor SIGHUP reload after decoupling did not apply updated values"
 fi
 if kill -0 "$COMP4_PID" 2>/dev/null; then
-  pass "compositor alive after property-notify reload"
+  pass "compositor alive after SIGHUP reload (decoupled)"
 else
-  fail "compositor exited after property-notify reload"
+  fail "compositor exited after SIGHUP reload (decoupled)"
 fi
 
 # SIGUSR1 metrics snapshot smoke: emits structured numeric metrics without behavior change.

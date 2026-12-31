@@ -57,7 +57,6 @@ const Atoms = struct {
     allinwm_corner_radius: c.xcb_atom_t = 0,
     allinwm_blur: c.xcb_atom_t = 0,
     allinwm_anim_target: c.xcb_atom_t = 0,
-    allinwm_config_status: c.xcb_atom_t = 0,
     allinwm_frame_client: c.xcb_atom_t = 0,
 };
 
@@ -271,7 +270,6 @@ fn initAtoms(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t) Atoms {
     atoms.allinwm_corner_radius = internAtomAny(conn, "_ALLINWM_CORNER_RADIUS");
     atoms.allinwm_blur = internAtomAny(conn, "_ALLINWM_BLUR");
     atoms.allinwm_anim_target = internAtomAny(conn, "_ALLINWM_ANIM_TARGET");
-    atoms.allinwm_config_status = internAtomAny(conn, "_ALLINWM_CONFIG_STATUS");
     atoms.allinwm_frame_client = internAtomAny(conn, "_ALLINWM_FRAME_CLIENT");
     return atoms;
 }
@@ -2080,11 +2078,9 @@ fn eventLoop(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, stack: *model.S
                     const e: *c.xcb_property_notify_event_t = @ptrCast(@alignCast(ev));
                     if (e.window == root) {
                         const root_pix = (e.atom == atoms.xrootpmap_id);
-                        const config_status = (e.atom == atoms.allinwm_config_status and e.state == c.XCB_PROPERTY_NEW_VALUE);
                         const active_changed = (e.atom == atoms.net_active_window);
-                        if (!root_pix and !config_status and !active_changed) continue;
+                        if (!root_pix and !active_changed) continue;
                         if (root_pix) updateRootPixmap(conn, screen, gl, atoms);
-                        if (config_status) reloadCompConfig(conn, stack, atoms, "root _ALLINWM_CONFIG_STATUS");
                         need_paint = true;
                     } else {
                         const relevant = (e.atom == atoms.net_wm_window_opacity or
