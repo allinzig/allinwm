@@ -5375,30 +5375,21 @@ fn parseTomlFileInto(
 }
 
 fn applyParsedToConfig(out: *Config, parsed: *const logic.config.ParsedConfig) bool {
-    out.* = .{};
-
-    // commands
-    if (parsed.terminal.len > 0) {
-        @memcpy(out.terminal[0..parsed.terminal.len], parsed.terminal.slice());
-        out.terminal_len = parsed.terminal.len;
-    } else {
-        const def = "xterm -fa Monospace -fs 10";
-        @memcpy(out.terminal[0..def.len], def);
-        out.terminal_len = def.len;
-    }
-    if (parsed.launcher.len > 0) {
-        @memcpy(out.launcher_cmd[0..parsed.launcher.len], parsed.launcher.slice());
-        out.launcher_cmd_len = parsed.launcher.len;
-    } else {
-        const def = "allinwm-menu";
-        @memcpy(out.launcher_cmd[0..def.len], def);
-        out.launcher_cmd_len = def.len;
-    }
-    if (parsed.volume_up.len > 0) { @memcpy(out.volume_up_cmd[0..parsed.volume_up.len], parsed.volume_up.slice()); out.volume_up_cmd_len = parsed.volume_up.len; }
-    if (parsed.volume_down.len > 0) { @memcpy(out.volume_down_cmd[0..parsed.volume_down.len], parsed.volume_down.slice()); out.volume_down_cmd_len = parsed.volume_down.len; }
-    if (parsed.volume_mute.len > 0) { @memcpy(out.volume_mute_cmd[0..parsed.volume_mute.len], parsed.volume_mute.slice()); out.volume_mute_cmd_len = parsed.volume_mute.len; }
-    if (parsed.brightness_up.len > 0) { @memcpy(out.brightness_up_cmd[0..parsed.brightness_up.len], parsed.brightness_up.slice()); out.brightness_up_cmd_len = parsed.brightness_up.len; }
-    if (parsed.brightness_down.len > 0) { @memcpy(out.brightness_down_cmd[0..parsed.brightness_down.len], parsed.brightness_down.slice()); out.brightness_down_cmd_len = parsed.brightness_down.len; }
+    // commands (ParsedConfig.default() provides defaults)
+    @memcpy(out.terminal[0..parsed.terminal.len], parsed.terminal.slice());
+    out.terminal_len = parsed.terminal.len;
+    @memcpy(out.launcher_cmd[0..parsed.launcher.len], parsed.launcher.slice());
+    out.launcher_cmd_len = parsed.launcher.len;
+    @memcpy(out.volume_up_cmd[0..parsed.volume_up.len], parsed.volume_up.slice());
+    out.volume_up_cmd_len = parsed.volume_up.len;
+    @memcpy(out.volume_down_cmd[0..parsed.volume_down.len], parsed.volume_down.slice());
+    out.volume_down_cmd_len = parsed.volume_down.len;
+    @memcpy(out.volume_mute_cmd[0..parsed.volume_mute.len], parsed.volume_mute.slice());
+    out.volume_mute_cmd_len = parsed.volume_mute.len;
+    @memcpy(out.brightness_up_cmd[0..parsed.brightness_up.len], parsed.brightness_up.slice());
+    out.brightness_up_cmd_len = parsed.brightness_up.len;
+    @memcpy(out.brightness_down_cmd[0..parsed.brightness_down.len], parsed.brightness_down.slice());
+    out.brightness_down_cmd_len = parsed.brightness_down.len;
 
     out.desktops = parsed.desktops;
     out.focus_color = parsed.focus_color;
@@ -5420,25 +5411,21 @@ fn applyParsedToConfig(out: *Config, parsed: *const logic.config.ParsedConfig) b
     out.monocle_gaps = parsed.monocle_gaps;
     out.monocle_borders = parsed.monocle_borders;
 
-    // rules
     out.rules_len = 0;
     for (parsed.rules[0..parsed.rule_count]) |r| {
         out.rules[out.rules_len] = r;
         out.rules_len += 1;
     }
 
-    // bindings from default mode (or keep defaults if no explicit binds)
     const maybe_mode = parsed.findModeConst("default");
     const mode = maybe_mode orelse return true;
     if (mode.binding_count == 0) {
-        // No explicit [binds] section: keep built-in defaults.
+        // No explicit [binds]: keep built-in defaults (already loaded in out).
         return true;
     }
-    // start from empty and apply explicit binds
     out.bindings_len = 0;
     for (mode.bindings[0..mode.binding_count]) |bd| {
         const action_name = bd.actionSlice();
-        // mode:<target> actions not supported in runtime yet (Step 3)
         if (std.mem.startsWith(u8, action_name, "mode:")) {
             std.log.err("config: mode-switch bind not supported yet: {s}", .{action_name});
             return false;
@@ -5451,6 +5438,10 @@ fn applyParsedToConfig(out: *Config, parsed: *const logic.config.ParsedConfig) b
             std.log.err("config: invalid bind spec for '{s}': {s}", .{ action_name, bd.specSlice() });
             return false;
         };
+        if (out.bindings_len >= out.bindings.len) {
+            std.log.err("config: too many bindings", .{});
+            return false;
+        }
         out.bindings[out.bindings_len] = .{ .action = action, .spec = spec };
         out.bindings_len += 1;
     }
