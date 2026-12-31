@@ -832,9 +832,32 @@ fn drawSwitcher(
         break :blk @intCast(@divTrunc(avail, 18));
     };
 
+    var sel_fi: usize = 0;
+    var have_sel_fi = false;
+    {
+        var fi: usize = 0;
+        for (entries[0..entry_count], 0..) |*e, idx| {
+            if (!entryMatchesFilter(e, filter)) continue;
+            if (idx == selected) {
+                sel_fi = fi;
+                have_sel_fi = true;
+                break;
+            }
+            fi += 1;
+        }
+    }
+    const max_scroll = if (visible > max_rows) visible - max_rows else 0;
+    const scroll: usize = if (max_rows == 0 or !have_sel_fi) 0 else @min(sel_fi -| (max_rows / 2), max_scroll);
+
+    var fi2: usize = 0;
     for (entries[0..entry_count], 0..) |*e, idx| {
         if (!entryMatchesFilter(e, filter)) continue;
+        if (fi2 < scroll) {
+            fi2 += 1;
+            continue;
+        }
         if (shown >= max_rows) break;
+        fi2 += 1;
 
         const is_selected = idx == selected;
         const marker: u8 = if (is_selected) '>' else ' ';
