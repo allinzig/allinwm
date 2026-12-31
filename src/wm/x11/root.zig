@@ -970,7 +970,7 @@ fn eventLoop(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, screen_num: c_i
                 if (isTiledState(st)) applyTiledGeometry(conn, screen, &clients, monitors, win, st);
             }
             _ = c.xcb_flush(conn);
-            std.log.info("randr change: monitors={d} (was {d})", .{ monitors.len, old_len });
+            std.log.info("randr screen change: monitors={d} (was {d})", .{ monitors.len, old_len });
             continue;
         }
         switch (kind) {
