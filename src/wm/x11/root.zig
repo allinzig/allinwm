@@ -2557,7 +2557,11 @@ fn loadRestartSnapshot() void {
     // Minimal: only stable names above.
     for (0..n_cand) |i| {
         const path = candidates_buf[i][0..candidates_len[i]];
-        const path_z = std.fmt.bufPrintZ(&candidates_buf[i], "{s}", .{path}) catch continue;
+        var path_z_buf: [std.fs.max_path_bytes:0]u8 = undefined;
+        if (path.len >= path_z_buf.len) continue;
+        @memcpy(path_z_buf[0..path.len], path);
+        path_z_buf[path.len] = 0;
+        const path_z: [:0]const u8 = path_z_buf[0..path.len :0];
         const f = std.c.fopen(path_z.ptr, "rb") orelse continue;
         const bytes = std.heap.page_allocator.alloc(u8, logic.restart.max_payload_bytes) catch { _ = std.c.fclose(f); _ = std.c.unlink(path_z.ptr); continue; };
         const nread = std.c.fread(bytes.ptr, 1, bytes.len, f);
