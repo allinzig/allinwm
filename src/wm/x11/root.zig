@@ -301,45 +301,8 @@ fn becomeWm(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, screen_num: c_in
 }
 
 fn keysymFromName(name: []const u8) ?c.xcb_keysym_t {
-    if (name.len == 1) {
-        const ch = name[0];
-        if (ch >= 'a' and ch <= 'z') return @as(c.xcb_keysym_t, ch);
-        if (ch >= 'A' and ch <= 'Z') return @as(c.xcb_keysym_t, ch - 'A' + 'a');
-        if (ch >= '0' and ch <= '9') return @as(c.xcb_keysym_t, ch);
-        return switch (ch) {
-            '-' => @as(c.xcb_keysym_t, 0x002d),
-            '=' => @as(c.xcb_keysym_t, 0x003d),
-            ',' => @as(c.xcb_keysym_t, 0x002c),
-            '.' => @as(c.xcb_keysym_t, 0x002e),
-            '/' => @as(c.xcb_keysym_t, 0x002f),
-            ';' => @as(c.xcb_keysym_t, 0x003b),
-            '\'' => @as(c.xcb_keysym_t, 0x0027),
-            '[' => @as(c.xcb_keysym_t, 0x005b),
-            ']' => @as(c.xcb_keysym_t, 0x005d),
-            '\\' => @as(c.xcb_keysym_t, 0x005c),
-            '`' => @as(c.xcb_keysym_t, 0x0060),
-            else => null,
-        };
-    }
-    if (std.ascii.eqlIgnoreCase(name, "Return") or std.ascii.eqlIgnoreCase(name, "Enter")) return 0xff0d;
-    if (std.ascii.eqlIgnoreCase(name, "Tab")) return 0xff09;
-    if (std.ascii.eqlIgnoreCase(name, "Escape") or std.ascii.eqlIgnoreCase(name, "Esc")) return 0xff1b;
-    if (std.ascii.eqlIgnoreCase(name, "Space")) return 0x0020;
-    if (std.ascii.eqlIgnoreCase(name, "BackSpace")) return 0xff08;
-    if (std.ascii.eqlIgnoreCase(name, "Delete")) return 0xffff;
-    if (std.ascii.eqlIgnoreCase(name, "Left")) return 0xff51;
-    if (std.ascii.eqlIgnoreCase(name, "Up")) return 0xff52;
-    if (std.ascii.eqlIgnoreCase(name, "Right")) return 0xff53;
-    if (std.ascii.eqlIgnoreCase(name, "Down")) return 0xff54;
-    if (std.ascii.eqlIgnoreCase(name, "Home")) return 0xff50;
-    if (std.ascii.eqlIgnoreCase(name, "End")) return 0xff57;
-    if (std.ascii.eqlIgnoreCase(name, "Page_Up") or std.ascii.eqlIgnoreCase(name, "Prior")) return 0xff55;
-    if (std.ascii.eqlIgnoreCase(name, "Page_Down") or std.ascii.eqlIgnoreCase(name, "Next")) return 0xff56;
-    if (name.len >= 2 and (name[0] == 'F' or name[0] == 'f')) {
-        const n = std.fmt.parseInt(u8, name[1..], 10) catch return null;
-        if (n >= 1 and n <= 35) return @as(c.xcb_keysym_t, 0xffbe + @as(c.xcb_keysym_t, n - 1));
-    }
-    return null;
+    const ks = logic.config.keysymFromName(name) orelse return null;
+    return @intCast(ks);
 }
 
 fn bindingIsActiveForDesktop(action: logic.Action, desktop_count: u32) bool {
@@ -673,7 +636,7 @@ fn screenRect(screen: *c.xcb_screen_t) model.Rect {
 
 fn queryMonitors(conn: *c.xcb_connection_t, root: c.xcb_window_t, screen: *c.xcb_screen_t, randr: RandrInfo) model.MonitorList {
     var monitors: model.MonitorList = .{};
-    monitors.set(&.{screenRect(screen)});
+    if (!monitors.set(&.{screenRect(screen)})) return monitors;
     if (!randr.available) return monitors;
 
     if (randr.has_monitors) {
@@ -692,8 +655,7 @@ fn queryMonitors(conn: *c.xcb_connection_t, root: c.xcb_window_t, screen: *c.xcb
                 tmp[n] = .{ .x = m.x, .y = m.y, .w = m.width, .h = m.height };
                 n += 1;
             }
-            if (n > 0) {
-                monitors.set(tmp[0..n]);
+            if (n > 0 and monitors.set(tmp[0..n])) {
                 monitors.setPrimary(primary);
                 return monitors;
             }
@@ -717,7 +679,7 @@ fn queryMonitors(conn: *c.xcb_connection_t, root: c.xcb_window_t, screen: *c.xcb
         tmp[n] = .{ .x = info.*.x, .y = info.*.y, .w = info.*.width, .h = info.*.height };
         n += 1;
     }
-    if (n > 0) monitors.set(tmp[0..n]);
+    if (n > 0) _ = monitors.set(tmp[0..n]);
     return monitors;
 }
 
@@ -966,7 +928,7 @@ fn eventLoop(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, screen_num: c_i
             const new_monitors = queryMonitors(conn, root, screen, randr);
             monitors.deinit();
             monitors.* = new_monitors;
-            if (monitors.len == 0) monitors.set(&.{screenRect(screen)});
+            if (monitors.len == 0) _ = monitors.set(&.{screenRect(screen)});
             updateWorkArea(conn, screen, &clients, desktop_count);
             for (clients.items[0..clients.len], 0..) |win, i| {
                 const st = clients.states[i];
@@ -1634,15 +1596,17 @@ fn handleAllinwmCtl(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, clients:
             }
         },
         .switch_desktop => {
-            if (arg >= desktop_count.* or arg == current_desktop.*) return true;
+            if (arg == 0) return true;
+            const target = arg - 1;
+            if (target >= desktop_count.* or target == current_desktop.*) return true;
             if (focused.* != 0 and focused.* != screen.*.root) {
                 if (modalBlocker(clients, current_desktop.*, focused.*) != null) return true;
                 if (clients.state(focused.*)) |fst| {
                     if (fst.modal) return true;
                 }
             }
-            focused.* = switchDesktop(conn, screen, clients, focused.*, arg);
-            current_desktop.* = arg;
+            focused.* = switchDesktop(conn, screen, clients, focused.*, target);
+            current_desktop.* = target;
         },
         .ws_next, .ws_prev => {
             const count = desktop_count.*;
@@ -2641,9 +2605,9 @@ fn manageWindow(conn: *c.xcb_connection_t, clients: *model.ClientList, win: c.xc
     var rule_opacity: ?u32 = null;
     var rule_sticky: ?bool = null;
     {
-        var class_buf: [64]u8 = undefined;
-        var inst_buf: [64]u8 = undefined;
-        var name_buf: [128]u8 = undefined;
+        var class_buf: [logic.config.max_rule_match_len]u8 = undefined;
+        var inst_buf: [logic.config.max_rule_match_len]u8 = undefined;
+        var name_buf: [logic.config.max_rule_match_len]u8 = undefined;
         const cls = readWindowClass(conn, win, &inst_buf, &class_buf);
         const name_len = readWindowTitle(conn, win, &name_buf);
         const type_name: []const u8 = switch (kind) {
@@ -3393,7 +3357,7 @@ const WindowClass = struct { inst_len: usize = 0, class_len: usize = 0 };
 
 fn readWindowClass(conn: *c.xcb_connection_t, win: c.xcb_window_t, inst_out: []u8, class_out: []u8) WindowClass {
     var result: WindowClass = .{};
-    const cookie = c.xcb_get_property(conn, 0, win, c.XCB_ATOM_WM_CLASS, c.XCB_ATOM_STRING, 0, 128);
+    const cookie = c.xcb_get_property(conn, 0, win, c.XCB_ATOM_WM_CLASS, c.XCB_ATOM_STRING, 0, 256);
     const reply = c.xcb_get_property_reply(conn, cookie, null);
     if (reply == null) return result;
     defer std.c.free(reply);
@@ -4574,7 +4538,7 @@ fn loadConfigFile(path: []const u8) bool {
                     recordConfigError("config {s}:{d}: terminal is empty, keeping previous value", .{ path, line_no });
                     continue;
                 },
-                .truncate => {
+                .too_long => {
                     recordConfigError("config {s}:{d}: terminal command too long (max {d})", .{ path, line_no, g_config.terminal.len });
                     continue;
                 },
