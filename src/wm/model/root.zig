@@ -655,6 +655,25 @@ test "ClientList preserves transient and strut across remove and mruBump" {
     try std.testing.expectEqual(strut, c.strutOf(2).?);
 }
 
+test "ClientList remove clears all dangling transient parents" {
+    var c: ClientList = .{};
+    _ = c.add(1, 10, 0);
+    _ = c.add(2, 20, 1);
+    _ = c.add(3, 30, 2);
+    _ = c.add(4, 40, 2);
+    c.setTransientFor(2, 1);
+    c.setTransientFor(3, 1);
+    c.setTransientFor(4, 2);
+    c.remove(1);
+    try std.testing.expectEqual(@as(?u32, null), c.transientFor(2));
+    try std.testing.expectEqual(@as(?u32, null), c.transientFor(3));
+    try std.testing.expectEqual(@as(?u32, 2), c.transientFor(4));
+    try std.testing.expectEqual(@as(usize, 3), c.len);
+    try std.testing.expectEqual(@as(u32, 2), c.items[0]);
+    try std.testing.expectEqual(@as(u32, 3), c.items[1]);
+    try std.testing.expectEqual(@as(u32, 4), c.items[2]);
+}
+
 test "StateFlags exposes extended EWMH states independently" {
     var st: StateFlags = .{};
     st.below = true;
