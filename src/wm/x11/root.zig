@@ -2230,6 +2230,7 @@ fn getSizeHints(conn: *c.xcb_connection_t, win: c.xcb_window_t) logic.SizeHints 
     if (flags & 0x10 != 0) { // PMinSize
         h.min_w = u32ToI32(p[5]);
         h.min_h = u32ToI32(p[6]);
+        h.has_min = true;
     }
     if (flags & 0x20 != 0) { // PMaxSize
         h.max_w = u32ToI32(p[7]);
@@ -2266,8 +2267,13 @@ fn getSizeHints(conn: *c.xcb_connection_t, win: c.xcb_window_t) logic.SizeHints 
         }
     }
     if (!h.has_base) {
-        h.base_w = h.min_w;
-        h.base_h = h.min_h;
+        if (h.has_min) {
+            h.base_w = h.min_w;
+            h.base_h = h.min_h;
+        } else {
+            h.base_w = 0;
+            h.base_h = 0;
+        }
     }
     return h;
 }

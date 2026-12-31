@@ -160,6 +160,7 @@ pub const SizeHints = struct {
     base_h: i32 = 0,
     inc_w: i32 = 1,
     inc_h: i32 = 1,
+    has_min: bool = false,
     has_max: bool = false,
     has_base: bool = false,
     has_aspect: bool = false,
@@ -196,43 +197,150 @@ fn alignIncrement(value: i32, base: i32, inc: i32, min: i32, max: i32, has_max: 
     return @intCast(clamped);
 }
 
+fn alignIncrementCeil(value: i32, base: i32, inc: i32, min: i32, max: i32, has_max: bool) i32 {
+    var v = value;
+    if (v < min) v = min;
+    if (inc <= 1) {
+        if (has_max and max > 0 and v > max) v = @max(min, max);
+        return v;
+    }
+    if (v < base) v = base;
+    const diff = @max(@as(i64, v) - @as(i64, base), 0);
+    const k = @divFloor(diff + @as(i64, inc) - 1, @as(i64, inc));
+    var r: i64 = @as(i64, base) + k * @as(i64, inc);
+    if (r < min) {
+        const mindiff = @max(@as(i64, min) - @as(i64, base), 0);
+        const k2 = @divFloor(mindiff + @as(i64, inc) - 1, @as(i64, inc));
+        r = @as(i64, base) + k2 * @as(i64, inc);
+    }
+    if (has_max and max > 0 and r > max) {
+        // Prefer the largest increment-aligned value that fits.
+        const k_max = @divFloor(@as(i64, max) - @as(i64, base), @as(i64, inc));
+        const r_down = @as(i64, base) + k_max * @as(i64, inc);
+        if (r_down >= min and r_down >= 1) return @intCast(@min(@max(r_down, std.math.minInt(i32)), std.math.maxInt(i32)));
+        return @max(min, @min(max, std.math.maxInt(i32)));
+    }
+    return @intCast(@min(@max(r, std.math.minInt(i32)), std.math.maxInt(i32)));
+}
+
+fn effectiveBase(has_base: bool, has_min: bool, base: i32, min: i32) i32 {
+    if (has_base) return base;
+    if (has_min) return min;
+    return 0;
+}
+
 pub fn applySizeHints(h: SizeHints, w: i32, ht: i32) struct { w: u16, h: u16 } {
+    const bw = effectiveBase(h.has_base, h.has_min, h.base_w, h.min_w);
+    const bh = effectiveBase(h.has_base, h.has_min, h.base_h, h.min_h);
+    const min_w = if (h.min_w > 0) h.min_w else 1;
+    const min_h = if (h.min_h > 0) h.min_h else 1;
+
     var nw = w;
     var nh = ht;
     if (h.has_max) {
         if (h.max_w > 0 and nw > h.max_w) nw = h.max_w;
         if (h.max_h > 0 and nh > h.max_h) nh = h.max_h;
     }
-    nw = alignIncrement(nw, h.base_w, h.inc_w, h.min_w, h.max_w, h.has_max);
-    nh = alignIncrement(nh, h.base_h, h.inc_h, h.min_h, h.max_h, h.has_max);
+    nw = alignIncrement(nw, bw, h.inc_w, min_w, h.max_w, h.has_max);
+    nh = alignIncrement(nh, bh, h.inc_h, min_h, h.max_h, h.has_max);
     if (nw < 1) nw = 1;
     if (nh < 1) nh = 1;
+
     if (h.has_aspect and nw > 0 and nh > 0) {
-        if (h.aspect_min_x > 0 and h.aspect_min_y > 0) {
-            const num: i64 = @as(i64, nw) * h.aspect_min_y;
-            const den: i64 = @as(i64, nh) * h.aspect_min_x;
-            if (num < den) {
-                const min_w = @divTrunc(den + h.aspect_min_y - 1, h.aspect_min_y);
-                if (min_w <= std.math.maxInt(i32)) nw = @intCast(min_w);
+        const rel_w: i64 = @as(i64, nw) - @as(i64, bw);
+        const rel_h: i64 = @as(i64, nh) - @as(i64, bh);
+        if (rel_w > 0 and rel_h > 0) {
+            if (h.aspect_min_x > 0 and h.aspect_min_y > 0) {
+                const num = rel_w * h.aspect_min_y;
+                const den = rel_h * h.aspect_min_x;
+                if (num < den) {
+                    // Too narrow: widen width (ceil) first.
+                    const min_rel_w = @divTrunc(den + h.aspect_min_y - 1, h.aspect_min_y);
+                    var target_w: i32 = @intCast(@min(min_rel_w + @as(i64, bw), std.math.maxInt(i32)));
+                    target_w = alignIncrementCeil(target_w, bw, h.inc_w, min_w, h.max_w, h.has_max);
+                    const can_widen = !h.has_max or h.max_w <= 0 or target_w <= h.max_w;
+                    const target_rel_w: i64 = @as(i64, target_w) - @as(i64, bw);
+                    if (can_widen and target_rel_w * h.aspect_min_y >= rel_h * h.aspect_min_x) {
+                        nw = target_w;
+                    } else {
+                        // Can't widen width: reduce height to satisfy min aspect.
+                        const max_rel_h = @divTrunc(target_rel_w * h.aspect_min_y, h.aspect_min_x);
+                        const target_h: i32 = @intCast(@max(@as(i64, min_h), max_rel_h + @as(i64, bh)));
+                        nh = alignIncrement(target_h, bh, h.inc_h, min_h, h.max_h, h.has_max);
+                    }
+                }
             }
-        }
-        if (h.aspect_max_x > 0 and h.aspect_max_y > 0) {
-            const num: i64 = @as(i64, nw) * h.aspect_max_y;
-            const den: i64 = @as(i64, nh) * h.aspect_max_x;
-            if (num > den) {
-                const max_w = @divTrunc(den, h.aspect_max_y);
-                if (max_w >= 1) nw = @intCast(@min(max_w, std.math.maxInt(i32)));
+            const rel_w2: i64 = @as(i64, nw) - @as(i64, bw);
+            const rel_h2: i64 = @as(i64, nh) - @as(i64, bh);
+            if (rel_w2 > 0 and rel_h2 > 0 and h.aspect_max_x > 0 and h.aspect_max_y > 0) {
+                const num2 = rel_w2 * h.aspect_max_y;
+                const den2 = rel_h2 * h.aspect_max_x;
+                if (num2 > den2) {
+                    // Too wide: shrink width.
+                    const max_rel_w = @divTrunc(den2, h.aspect_max_y);
+                    var target_w: i32 = @intCast(@max(@as(i64, min_w), max_rel_w + @as(i64, bw)));
+                    target_w = alignIncrement(target_w, bw, h.inc_w, min_w, h.max_w, h.has_max);
+                    const target_rel_w2: i64 = @as(i64, target_w) - @as(i64, bw);
+                    if (target_rel_w2 > 0 and target_rel_w2 * h.aspect_max_y <= rel_h2 * h.aspect_max_x) {
+                        nw = target_w;
+                    } else {
+                        // Can't shrink width enough: grow height.
+                        const min_rel_h = @divTrunc(target_rel_w2 * h.aspect_max_y + h.aspect_max_x - 1, h.aspect_max_x);
+                        var target_h: i32 = @intCast(@min(min_rel_h + @as(i64, bh), std.math.maxInt(i32)));
+                        target_h = alignIncrementCeil(target_h, bh, h.inc_h, min_h, h.max_h, h.has_max);
+                        nh = target_h;
+                    }
+                }
             }
         }
     }
-    nw = alignIncrement(nw, h.base_w, h.inc_w, h.min_w, h.max_w, h.has_max);
-    nh = alignIncrement(nh, h.base_h, h.inc_h, h.min_h, h.max_h, h.has_max);
+
+    nw = alignIncrement(nw, bw, h.inc_w, min_w, h.max_w, h.has_max);
+    nh = alignIncrement(nh, bh, h.inc_h, min_h, h.max_h, h.has_max);
     if (nw < 1) nw = 1;
     if (nh < 1) nh = 1;
+
+    // Final aspect safety pass (increment rounding may have nudged us off).
+    if (h.has_aspect) {
+        const rel_w: i64 = @as(i64, nw) - @as(i64, bw);
+        const rel_h: i64 = @as(i64, nh) - @as(i64, bh);
+        if (rel_w > 0 and rel_h > 0 and h.aspect_min_x > 0 and h.aspect_min_y > 0) {
+            if (rel_w * h.aspect_min_y < rel_h * h.aspect_min_x) {
+                // Prefer shrinking height when possible; else widen width.
+                const max_rel_h = @divTrunc(rel_w * h.aspect_min_y, h.aspect_min_x);
+                const target_h: i32 = @intCast(@max(@as(i64, min_h), max_rel_h + @as(i64, bh)));
+                const adj_h = alignIncrement(target_h, bh, h.inc_h, min_h, h.max_h, h.has_max);
+                const adj_rel_h: i64 = @as(i64, adj_h) - @as(i64, bh);
+                if (adj_rel_h > 0 and rel_w * h.aspect_min_y >= adj_rel_h * h.aspect_min_x) {
+                    nh = adj_h;
+                } else {
+                    const min_rel_w = @divTrunc(rel_h * h.aspect_min_x + h.aspect_min_y - 1, h.aspect_min_y);
+                    nw = alignIncrementCeil(@intCast(@min(min_rel_w + @as(i64, bw), std.math.maxInt(i32))), bw, h.inc_w, min_w, h.max_w, h.has_max);
+                }
+            }
+        }
+        const rel_w2: i64 = @as(i64, nw) - @as(i64, bw);
+        const rel_h2: i64 = @as(i64, nh) - @as(i64, bh);
+        if (rel_w2 > 0 and rel_h2 > 0 and h.aspect_max_x > 0 and h.aspect_max_y > 0) {
+            if (rel_w2 * h.aspect_max_y > rel_h2 * h.aspect_max_x) {
+                const max_rel_w = @divTrunc(rel_h2 * h.aspect_max_x, h.aspect_max_y);
+                const target_w: i32 = @intCast(@max(@as(i64, min_w), max_rel_w + @as(i64, bw)));
+                const adj_w = alignIncrement(target_w, bw, h.inc_w, min_w, h.max_w, h.has_max);
+                const adj_rel_w: i64 = @as(i64, adj_w) - @as(i64, bw);
+                if (adj_rel_w > 0 and adj_rel_w * h.aspect_max_y <= rel_h2 * h.aspect_max_x) {
+                    nw = adj_w;
+                } else {
+                    const min_rel_h = @divTrunc(rel_w2 * h.aspect_max_y + h.aspect_max_x - 1, h.aspect_max_x);
+                    nh = alignIncrementCeil(@intCast(@min(min_rel_h + @as(i64, bh), std.math.maxInt(i32))), bh, h.inc_h, min_h, h.max_h, h.has_max);
+                }
+            }
+        }
+    }
+
     const max_u16: i32 = @intCast(std.math.maxInt(u16));
     return .{
-        .w = @intCast(@min(nw, max_u16)),
-        .h = @intCast(@min(nh, max_u16)),
+        .w = @intCast(@min(@max(nw, 1), max_u16)),
+        .h = @intCast(@min(@max(nh, 1), max_u16)),
     };
 }
 
@@ -384,7 +492,7 @@ test "applySizeHints respects resize increments" {
 }
 
 test "applySizeHints enforces max after rounding and per axis" {
-    const h: SizeHints = .{ .base_w = 4, .base_h = 8, .inc_w = 7, .inc_h = 14, .max_w = 100, .max_h = 0, .has_max = true };
+    const h: SizeHints = .{ .base_w = 4, .base_h = 8, .inc_w = 7, .inc_h = 14, .max_w = 100, .max_h = 0, .has_max = true, .has_base = true };
     const r = applySizeHints(h, 500, 500);
     try std.testing.expectEqual(@as(u16, 95), r.w);
     try std.testing.expectEqual(@as(u16, 498), r.h);
@@ -1176,14 +1284,52 @@ test "ellipsizeTitle preserves UTF-8 boundaries" {
 }
 
 test "applySizeHints aligns min onto increment grid" {
-    const h: SizeHints = .{ .base_w = 0, .base_h = 0, .inc_w = 10, .inc_h = 10, .min_w = 15, .min_h = 15 };
+    const h: SizeHints = .{ .base_w = 0, .base_h = 0, .inc_w = 10, .inc_h = 10, .min_w = 15, .min_h = 15, .has_base = true, .has_min = true };
     const r = applySizeHints(h, 17, 17);
     try std.testing.expectEqual(@as(u16, 20), r.w);
     try std.testing.expectEqual(@as(u16, 20), r.h);
-    const below: SizeHints = .{ .base_w = 5, .base_h = 5, .inc_w = 10, .inc_h = 10, .min_w = 0, .min_h = 0 };
+    const below: SizeHints = .{ .base_w = 5, .base_h = 5, .inc_w = 10, .inc_h = 10, .min_w = 0, .min_h = 0, .has_base = true };
     const r2 = applySizeHints(below, 2, 2);
     try std.testing.expectEqual(@as(u16, 5), r2.w);
     try std.testing.expectEqual(@as(u16, 5), r2.h);
+}
+
+test "applySizeHints aspect ratio uses base size (ICCCM)" {
+    const h: SizeHints = .{
+        .base_w = 100,
+        .base_h = 100,
+        .has_base = true,
+        .has_aspect = true,
+        .aspect_min_x = 1,
+        .aspect_min_y = 1,
+        .aspect_max_x = 1,
+        .aspect_max_y = 1,
+    };
+    const r = applySizeHints(h, 300, 200);
+    try std.testing.expectEqual(@as(u16, 200), r.w);
+    try std.testing.expectEqual(@as(u16, 200), r.h);
+}
+
+test "applySizeHints keeps aspect min after increment rounding" {
+    const h: SizeHints = .{
+        .inc_w = 10,
+        .inc_h = 10,
+        .has_aspect = true,
+        .aspect_min_x = 2,
+        .aspect_min_y = 1,
+        .aspect_max_x = 100,
+        .aspect_max_y = 1,
+    };
+    const r = applySizeHints(h, 15, 10);
+    try std.testing.expect(@as(i32, r.w) * 1 >= @as(i32, r.h) * 2);
+    try std.testing.expectEqual(@as(i32, 0), @mod(@as(i32, r.w), 10));
+}
+
+test "applySizeHints ignores base when has_base is false" {
+    const h: SizeHints = .{ .base_w = 7, .base_h = 9, .inc_w = 10, .inc_h = 10, .min_w = 1, .min_h = 1, .has_base = false, .has_min = false };
+    const r = applySizeHints(h, 23, 23);
+    try std.testing.expectEqual(@as(u16, 20), r.w);
+    try std.testing.expectEqual(@as(u16, 20), r.h);
 }
 
 test {
