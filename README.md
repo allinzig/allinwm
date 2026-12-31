@@ -448,7 +448,7 @@ Startup continues with defaults for invalid/missing values.
 ### Animations / blur (compositor)
 - The compositor (`allinwm comp`) includes animations, blur, shadows, and rounded corners.
 - Disable effects with `--no-animations`, `--no-blur`, `--no-shadow`, `--no-round-corners`, or `--no-unredirect`, or use `--reduced-effects` for the non-unredirect visual effects (blur/shadows/animations/rounded corners).
-- Live reload: edit `~/.config/allinwm/compositor.conf` (or `$XDG_CONFIG_HOME/allinwm/compositor.conf`) and send `SIGHUP` to `allinwm comp` (or update `_ALLINWM_CONFIG_STATUS` on the root window). Runtime flags keep precedence over config values.
+- Live reload: edit `~/.config/allinwm/compositor.conf` (or `$XDG_CONFIG_HOME/allinwm/compositor.conf`) and send `SIGHUP` to `allinwm comp`. Runtime flags keep precedence over config values.
 - `_ALLINWM_*` X11 properties exist as optional hints (advanced/integration use).
 
 ## Implemented X11 behavior notes
@@ -593,7 +593,7 @@ Or remove `~/.config/allinwm/config` manually. Then reload (`Mod4+Shift+C`) or r
 
 ### Compositor
 - Effect toggles are CLI flags (`--no-blur`, `--no-shadow`, `--no-animations`, `--no-round-corners`, `--no-unredirect`, `--reduced-effects`). `--reduced-effects` is equivalent to `--no-blur --no-shadow --no-animations --no-round-corners` and does not disable unredirect; explicit `--no-*` flags also work independently.
-- Optional compositor config file: `XDG_CONFIG_HOME/allinwm/compositor.conf` or `~/.config/allinwm/compositor.conf` (`blur=`, `shadow=`, `animations=`, `round_corners=`, `unredirect=`, `corner_radius=`). CLI flags override config values. Reload with `SIGHUP` or by updating root `_ALLINWM_CONFIG_STATUS`; invalid values warn and keep previous values.
+- Optional compositor config file: `XDG_CONFIG_HOME/allinwm/compositor.conf` or `~/.config/allinwm/compositor.conf` (`blur=`, `shadow=`, `animations=`, `round_corners=`, `unredirect=`, `corner_radius=`). CLI flags override config values. Reload with `SIGHUP`; invalid values warn and keep previous values.
 - `SIGUSR1` logs an immediate compositor metrics snapshot (frame/paint/latency/CPU/GPU-availability counters); periodic summaries also log during runtime.
 - DRI3 texture import path is preferred; without DRI3 falls back to `xcb_get_image` upload (slower).
 - Blur is a simple whole-scene blur path (not per-region masked).

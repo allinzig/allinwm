@@ -126,7 +126,7 @@ if grep -q "compositor config loaded" "$BASE/comp-config.log" 2>/dev/null; then
 else
   fail "compositor config load log missing"
 fi
-if grep -q "blur=0 shadow=0 animations=0 round_corners=0 unredirect=1 corner_radius=0.00" "$BASE/comp-config.log" 2>/dev/null; then
+if grep -q "blur=0 shadow=0 animations=0 round_corners=0 unredirect=1 corner_radius=12.00" "$BASE/comp-config.log" 2>/dev/null; then
   pass "compositor config file values applied"
 else
   fail "compositor config file values not applied"
@@ -287,11 +287,12 @@ else
 fi
 kill -USR1 "$COMP4_PID" 2>/dev/null || true
 for i in $(seq 1 60); do
-  if grep -c "comp metrics (SIGUSR1 snapshot):" "$BASE/comp-config.log" 2>/dev/null | grep -q '[2-9]'; then break; fi
+  SNAP_NOW=$(grep -c "comp metrics (SIGUSR1 snapshot):" "$BASE/comp-config.log" 2>/dev/null || true)
+  if [ "${SNAP_NOW:-0}" -ge 2 ]; then break; fi
   sleep 0.05
 done
-SNAP_COUNT=$(grep -c "comp metrics (SIGUSR1 snapshot):" "$BASE/comp-config.log" 2>/dev/null || echo 0)
-if [ "$SNAP_COUNT" -ge 2 ]; then
+SNAP_COUNT=$(grep -c "comp metrics (SIGUSR1 snapshot):" "$BASE/comp-config.log" 2>/dev/null || true)
+if [ "${SNAP_COUNT:-0}" -ge 2 ]; then
   pass "compositor metrics snapshot available after rapid-damage updates"
 else
   fail "compositor metrics snapshot missing after rapid-damage updates (count=$SNAP_COUNT)"

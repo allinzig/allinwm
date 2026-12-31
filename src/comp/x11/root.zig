@@ -115,7 +115,6 @@ fn applyCompConfig(cfg: logic.CompConfig, conn: ?*c.xcb_connection_t, stack: ?*m
     g_no_round_corners = !cfg.round_corners or g_cli_no_round_corners;
     g_no_unredirect = !cfg.unredirect or g_cli_no_unredirect;
     g_corner_radius = if (g_cli_corner_radius != 8.0) g_cli_corner_radius else cfg.corner_radius;
-    if (g_no_round_corners) g_corner_radius = 0.0;
 
     if (g_no_blur) {
         // allow clean re-init path later if blur is re-enabled
