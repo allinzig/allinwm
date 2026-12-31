@@ -6,30 +6,59 @@ if [ -n "$self_dir" ] && [ -x "$self_dir/allinwm" ]; then
     allinwm_bin="$self_dir/allinwm"
 fi
 # SDDM often sets XAUTHORITY to a temp file; some apps expect ~/.Xauthority.
-if [ -n "${DISPLAY:-}" ] && [ -n "${XAUTHORITY:-}" ] && [ "${XAUTHORITY}" != "${HOME:-}/.Xauthority" ]; then
-    synced=0
-    tmp=""
-    if command -v xauth >/dev/null 2>&1; then
-        tmp=$(mktemp "${TMPDIR:-/tmp}/allinwm-xauth.XXXXXX" 2>/dev/null) || tmp=""
-        if [ -n "$tmp" ] && xauth -f "$XAUTHORITY" nextract - "$DISPLAY" >"$tmp" 2>/dev/null && [ -s "$tmp" ] && xauth -f "$HOME/.Xauthority" nmerge - <"$tmp" 2>/dev/null; then
-            synced=1
+# Merge only this display cookie into ~/.Xauthority atomically so other sessions'
+# cookies are preserved.
+if [ -n "${DISPLAY:-}" ] && [ -n "${XAUTHORITY:-}" ] && [ "${XAUTHORITY}" != "${HOME:-}/.Xauthority" ] && command -v xauth >/dev/null 2>&1; then
+    tmp=$(mktemp "${TMPDIR:-/tmp}/allinwm-xauth.XXXXXX" 2>/dev/null) || tmp=""
+    merged=$(mktemp "${HOME}/.Xauthority.allinwm.XXXXXX" 2>/dev/null) || merged=""
+    if [ -n "$tmp" ] && [ -n "$merged" ] && xauth -f "$XAUTHORITY" nextract - "$DISPLAY" >"$tmp" 2>/dev/null && [ -s "$tmp" ]; then
+        if [ -f "$HOME/.Xauthority" ]; then
+            cp "$HOME/.Xauthority" "$merged" 2>/dev/null || :
+        else
+            : >"$merged"
         fi
-        [ -z "$tmp" ] || rm -f "$tmp" 2>/dev/null || true
-    fi
-    if [ "$synced" -ne 1 ]; then
-        if cp "$XAUTHORITY" "$HOME/.Xauthority" 2>/dev/null; then
-            synced=1
+        chmod 600 "$merged" 2>/dev/null || true
+        if xauth -f "$merged" nmerge - <"$tmp" 2>/dev/null; then
+            chmod 600 "$merged" 2>/dev/null || true
+            if mv -f "$merged" "$HOME/.Xauthority" 2>/dev/null; then
+                export XAUTHORITY="$HOME/.Xauthority"
+                merged=""
+            fi
         fi
     fi
-    if [ "$synced" -eq 1 ]; then
-        chmod 600 "$HOME/.Xauthority" 2>/dev/null || true
-        export XAUTHORITY="$HOME/.Xauthority"
-    fi
+    [ -z "$tmp" ] || rm -f "$tmp" 2>/dev/null || true
+    [ -z "$merged" ] || rm -f "$merged" 2>/dev/null || true
 fi
 export XDG_SESSION_TYPE="${XDG_SESSION_TYPE:-x11}"
 
-# Start compositor (optional) before WM takes over as session leader.
-if [ "${ALLINWM_START_COMP:-1}" = "1" ]; then
+start_comp=0
+case "${ALLINWM_START_COMP:-1}" in
+    0|false|no)
+        start_comp=0
+        ;;
+    *)
+        start_comp=1
+        if [ "$#" -gt 0 ]; then
+            case "$1" in
+                comp|ctl|shell|help|version|--help|-h|--version|-V)
+                    start_comp=0
+                    ;;
+            esac
+        fi
+        ;;
+esac
+
+comp_pid=""
+cleanup() {
+    if [ -n "$comp_pid" ]; then
+        kill "$comp_pid" 2>/dev/null || true
+        wait "$comp_pid" 2>/dev/null || true
+        comp_pid=""
+    fi
+}
+trap cleanup EXIT INT TERM HUP
+
+if [ "$start_comp" -eq 1 ]; then
     log_dir="${XDG_STATE_HOME:-$HOME/.local/state}/allinwm"
     if mkdir -p "$log_dir" 2>/dev/null; then
         chmod 700 "$log_dir" 2>/dev/null || true
@@ -38,6 +67,9 @@ if [ "${ALLINWM_START_COMP:-1}" = "1" ]; then
         comp_log="/dev/null"
     fi
     "$allinwm_bin" comp >"$comp_log" 2>&1 &
+    comp_pid=$!
 fi
 
-exec "$allinwm_bin" "$@"
+"$allinwm_bin" "$@"
+status=$?
+exit "$status"
