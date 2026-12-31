@@ -704,6 +704,9 @@ fn setupEwmh(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t) void {
     const net_active_window = internAtom(conn, shared.atoms.net_active_window) orelse return;
     const net_close_window = internAtom(conn, shared.atoms.net_close_window) orelse return;
     const net_wm_moveresize = internAtom(conn, shared.atoms.net_wm_moveresize) orelse return;
+    const net_moveresize_window = internAtom(conn, shared.atoms.net_moveresize_window) orelse return;
+    const net_request_frame_extents = internAtom(conn, shared.atoms.net_request_frame_extents) orelse return;
+    const net_frame_extents = internAtom(conn, shared.atoms.net_frame_extents) orelse return;
     const net_wm_sync_request = internAtom(conn, shared.atoms.net_wm_sync_request) orelse return;
     const net_wm_state_below = internAtom(conn, shared.atoms.net_wm_state_below) orelse return;
     const net_wm_state_modal = internAtom(conn, shared.atoms.net_wm_state_modal) orelse return;
@@ -732,17 +735,18 @@ fn setupEwmh(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t) void {
 
     // _NET_SUPPORTED on root.
     const supported = [_]c.xcb_atom_t{
-        net_supported,            net_supporting,      net_name,
-        net_wm_window_type,       net_workarea,        net_wm_state,
-        net_wm_state_max_v,       net_wm_state_max_h,  net_wm_state_fullscreen,
-        net_wm_state_hidden,      net_wm_state_above,  net_num_desktops,
-        net_cur_desktop,          net_wm_desktop,      net_client_list,
-        net_client_list_stacking, net_active_window,   net_close_window,
-        net_wm_moveresize,        net_wm_sync_request, net_wm_state_below,
-        net_wm_state_modal,       net_wm_state_sticky, net_wm_state_skip_taskbar,
-        net_wm_state_skip_pager,  net_wm_state_shaded, net_wm_state_attention,
-        type_toolbar,             type_menu,           type_utility,
-        type_dropdown,            type_tooltip,
+        net_supported,                net_supporting,           net_name,
+        net_wm_window_type,           net_workarea,             net_wm_state,
+        net_wm_state_max_v,           net_wm_state_max_h,       net_wm_state_fullscreen,
+        net_wm_state_hidden,          net_wm_state_above,       net_num_desktops,
+        net_cur_desktop,              net_wm_desktop,           net_client_list,
+        net_client_list_stacking,     net_active_window,        net_close_window,
+        net_wm_moveresize,            net_moveresize_window,    net_request_frame_extents,
+        net_frame_extents,            net_wm_sync_request,      net_wm_state_below,
+        net_wm_state_modal,           net_wm_state_sticky,      net_wm_state_skip_taskbar,
+        net_wm_state_skip_pager,      net_wm_state_shaded,      net_wm_state_attention,
+        type_toolbar,                 type_menu,                type_utility,
+        type_dropdown,                type_tooltip,
     };
     _ = c.xcb_change_property(conn, c.XCB_PROP_MODE_REPLACE, screen.root, net_supported, c.XCB_ATOM_ATOM, 32, supported.len, &supported);
 
@@ -787,13 +791,15 @@ fn getWmHints(conn: *c.xcb_connection_t, win: c.xcb_window_t) WmHints {
     const reply = c.xcb_get_property_reply(conn, cookie, null);
     if (reply == null) return h;
     defer std.c.free(reply);
+    if (reply.*.format != 32) return h;
     const raw_len = c.xcb_get_property_value_length(reply);
     if (raw_len < @as(c_int, 2 * @sizeOf(u32))) return h;
+    const n: usize = @intCast(@divTrunc(raw_len, @as(c_int, @sizeOf(u32))));
     const p: [*]align(1) const u32 = @ptrCast(c.xcb_get_property_value(reply));
     const flags = p[0];
     if ((flags & 0x100) != 0) h.urgency = true;
-    if ((flags & 0x1) != 0 and raw_len >= @as(c_int, 2 * @sizeOf(u32))) h.input = p[1] != 0;
-    if ((flags & 0x2) != 0 and raw_len >= @as(c_int, 3 * @sizeOf(u32))) h.iconic = p[2] == 3;
+    if ((flags & 0x1) != 0 and n >= 2) h.input = p[1] != 0;
+    if ((flags & 0x2) != 0 and n >= 3) h.iconic = p[2] == 3;
     return h;
 }
 
@@ -1387,24 +1393,14 @@ fn readStrut(conn: *c.xcb_connection_t, win: c.xcb_window_t) model.PartialStrut 
         const reply = c.xcb_get_property_reply(conn, cookie, null);
         if (reply != null) {
             defer std.c.free(reply);
-            const len = c.xcb_get_property_value_length(reply);
-            if (len >= @as(c_int, 12 * @sizeOf(u32))) {
-                const ptr: [*]align(1) const u32 = @ptrCast(c.xcb_get_property_value(reply));
-                return .{
-                    .left = ptr[0],
-                    .right = ptr[1],
-                    .top = ptr[2],
-                    .bottom = ptr[3],
-                    .left_start_y = ptr[4],
-                    .left_end_y = ptr[5],
-                    .right_start_y = ptr[6],
-                    .right_end_y = ptr[7],
-                    .top_start_x = ptr[8],
-                    .top_end_x = ptr[9],
-                    .bottom_start_x = ptr[10],
-                    .bottom_end_x = ptr[11],
-                    .partial = true,
-                };
+            if (reply.*.format == 32) {
+                const len_bytes = c.xcb_get_property_value_length(reply);
+                if (len_bytes > 0) {
+                    const n: usize = @min(@as(usize, @intCast(len_bytes)) / @sizeOf(u32), 12);
+                    const ptr: [*]align(1) const u32 = @ptrCast(c.xcb_get_property_value(reply));
+                    const s = logic.partialStrutFromValues(ptr[0..n]);
+                    if (n >= 4) return s;
+                }
             }
         }
     }
@@ -1413,10 +1409,14 @@ fn readStrut(conn: *c.xcb_connection_t, win: c.xcb_window_t) model.PartialStrut 
         const reply = c.xcb_get_property_reply(conn, cookie, null);
         if (reply != null) {
             defer std.c.free(reply);
-            const len = c.xcb_get_property_value_length(reply);
-            if (len >= @as(c_int, 4 * @sizeOf(u32))) {
-                const ptr: [*]align(1) const u32 = @ptrCast(c.xcb_get_property_value(reply));
-                return .{ .left = ptr[0], .right = ptr[1], .top = ptr[2], .bottom = ptr[3], .partial = false };
+            if (reply.*.format == 32) {
+                const len_bytes = c.xcb_get_property_value_length(reply);
+                if (len_bytes > 0) {
+                    const n: usize = @min(@as(usize, @intCast(len_bytes)) / @sizeOf(u32), 4);
+                    const ptr: [*]align(1) const u32 = @ptrCast(c.xcb_get_property_value(reply));
+                    const s = logic.partialStrutFromValues(ptr[0..n]);
+                    if (n >= 4) return s;
+                }
             }
         }
     }
@@ -1758,6 +1758,51 @@ fn handleClientMessage(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, clien
             defer std.c.free(ptr);
             _ = startFrameDrag(conn, screen, clients, win, ptr.*.root_x, ptr.*.root_y, m, drag_win, drag_frame, drag_mode, drag_start_rx, drag_start_ry, drag_start_x, drag_start_y, drag_start_w, drag_start_h);
         }
+        return current_desktop;
+    }
+
+    const net_moveresize_window = internAtom(conn, shared.atoms.net_moveresize_window) orelse c.XCB_ATOM_NONE;
+    if (e.type == net_moveresize_window) {
+        const win = e.window;
+        if (!clients.contains(win)) return current_desktop;
+        const st = clients.state(win) orelse return current_desktop;
+        if (st.fullscreen or st.hidden) return current_desktop;
+        const gravity_and_flags: u32 = e.data.data32[0];
+        const flags = gravity_and_flags & 0x0fff;
+        const gravity = (gravity_and_flags >> 8) & 0xff;
+        const hint_x = @as(i16, @bitCast(@as(u16, @truncate(e.data.data32[1] & 0xffff))));
+        const hint_y = @as(i16, @bitCast(@as(u16, @truncate(e.data.data32[2] & 0xffff))));
+        const hint_w: u32 = e.data.data32[3];
+        const hint_h: u32 = e.data.data32[4];
+        const cur = windowRect(conn, clients, win);
+        var next = cur;
+        if ((flags & 0x1) != 0) next.x = hint_x;
+        if ((flags & 0x2) != 0) next.y = hint_y;
+        if ((flags & 0x4) != 0) next.w = @intCast(@max(@as(u32, 1), @min(hint_w, std.math.maxInt(u16))));
+        if ((flags & 0x8) != 0) next.h = @intCast(@max(@as(u32, 1), @min(hint_h, std.math.maxInt(u16))));
+        if (flags == 0) return current_desktop;
+        const hinted = logic.applySizeHints(getSizeHints(conn, win), @intCast(next.w), @intCast(next.h));
+        next.w = hinted.w;
+        next.h = hinted.h;
+        if (gravity != 0) next = logic.applyGravity(cur, next.w, next.h, gravity);
+        applyRectToClient(conn, clients, win, next, isTiledState(st));
+        publishWindowState(conn, win, st);
+        _ = c.xcb_flush(conn);
+        return current_desktop;
+    }
+
+    const net_request_frame_extents = internAtom(conn, shared.atoms.net_request_frame_extents) orelse c.XCB_ATOM_NONE;
+    if (e.type == net_request_frame_extents) {
+        if (e.window == 0) return current_desktop;
+        if (clients.contains(e.window)) {
+            publishFrameExtents(conn, clients, e.window);
+        } else {
+            // Safe estimate for an unmanaged window (no frame by default).
+            const atom = internAtom(conn, shared.atoms.net_frame_extents) orelse return current_desktop;
+            const vals = [_]u32{ 0, 0, 0, 0 };
+            _ = c.xcb_change_property(conn, c.XCB_PROP_MODE_REPLACE, e.window, atom, c.XCB_ATOM_CARDINAL, 32, 4, &vals);
+        }
+        _ = c.xcb_flush(conn);
         return current_desktop;
     }
 
@@ -2191,56 +2236,17 @@ fn hasPositionHint(conn: *c.xcb_connection_t, win: c.xcb_window_t) bool {
 }
 
 fn getSizeHints(conn: *c.xcb_connection_t, win: c.xcb_window_t) logic.SizeHints {
-    var h: logic.SizeHints = .{};
     const cookie = c.xcb_get_property(conn, 0, win, c.XCB_ATOM_WM_NORMAL_HINTS, c.XCB_ATOM_WM_SIZE_HINTS, 0, 18);
     const reply = c.xcb_get_property_reply(conn, cookie, null);
-    if (reply == null) return h;
+    if (reply == null) return .{};
     defer std.c.free(reply);
+    if (reply.*.format != 32) return .{};
     const raw_len = c.xcb_get_property_value_length(reply);
-    if (raw_len < 0) return h;
-    const len_bytes: usize = @intCast(raw_len);
-    if (len_bytes < 18 * @sizeOf(u32)) return h;
+    if (raw_len < 0) return .{};
+    const n: usize = @min(@as(usize, @intCast(raw_len)) / @sizeOf(u32), 18);
+    if (n < 18) return .{};
     const p: [*]align(1) const u32 = @ptrCast(c.xcb_get_property_value(reply));
-    const flags = p[0];
-    if (flags & 0x10 != 0) { // PMinSize
-        h.min_w = u32ToI32(p[5]);
-        h.min_h = u32ToI32(p[6]);
-        h.has_min = true;
-    }
-    if (flags & 0x20 != 0) { // PMaxSize
-        h.max_w = u32ToI32(p[7]);
-        h.max_h = u32ToI32(p[8]);
-        h.has_max = h.max_w > 0 or h.max_h > 0;
-    }
-    if (flags & 0x100 != 0) { // PBaseSize
-        h.base_w = u32ToI32(p[15]);
-        h.base_h = u32ToI32(p[16]);
-        h.has_base = true;
-    }
-    if (flags & 0x200 != 0) { // PWinGravity
-        h.win_gravity = p[17];
-    }
-    if (flags & 0x40 != 0) { // PResizeInc
-        h.inc_w = u32ToI32(p[9]);
-        h.inc_h = u32ToI32(p[10]);
-        if (h.inc_w <= 0) h.inc_w = 1;
-        if (h.inc_h <= 0) h.inc_h = 1;
-    }
-    if (flags & 0x80 != 0) { // PAspect: min_x/min_y, max_x/max_y
-        const min_x = u32ToI32(p[11]);
-        const min_y = u32ToI32(p[12]);
-        const max_x = u32ToI32(p[13]);
-        const max_y = u32ToI32(p[14]);
-        if (min_x > 0 and min_y > 0) {
-            h.has_aspect = true;
-            h.aspect_min_x = min_x;
-            h.aspect_min_y = min_y;
-            if (max_x > 0 and max_y > 0) {
-                h.aspect_max_x = max_x;
-                h.aspect_max_y = max_y;
-            }
-        }
-    }
+    var h = logic.sizeHintsFromValues(p[0..n]);
     if (!h.has_base) {
         if (h.has_min) {
             h.base_w = h.min_w;

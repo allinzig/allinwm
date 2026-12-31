@@ -64,6 +64,30 @@ pub fn strutFromValues(vals: []align(1) const u32) Strut {
     };
 }
 
+/// Parse `_NET_WM_STRUT_PARTIAL` (12 cardinals) or legacy `_NET_WM_STRUT` (4).
+/// Short/malformed values return an empty strut instead of reading out of bounds.
+pub fn partialStrutFromValues(vals: []align(1) const u32) model.PartialStrut {
+    if (vals.len < 4) return .{};
+    if (vals.len < 12) {
+        return .{ .left = vals[0], .right = vals[1], .top = vals[2], .bottom = vals[3], .partial = false };
+    }
+    return .{
+        .left = vals[0],
+        .right = vals[1],
+        .top = vals[2],
+        .bottom = vals[3],
+        .left_start_y = vals[4],
+        .left_end_y = vals[5],
+        .right_start_y = vals[6],
+        .right_end_y = vals[7],
+        .top_start_x = vals[8],
+        .top_end_x = vals[9],
+        .bottom_start_x = vals[10],
+        .bottom_end_x = vals[11],
+        .partial = true,
+    };
+}
+
 fn axisIntersects(a_start: u32, a_end: u32, b_start: i64, b_end: i64) bool {
     if (a_end < a_start) return false;
     const s: i64 = @intCast(a_start);
@@ -170,6 +194,61 @@ pub const SizeHints = struct {
     aspect_max_y: i32 = 0,
     win_gravity: u32 = 1, // X11 NorthWest
 };
+
+fn u32ToI32(v: u32) i32 {
+    const max_u31: u32 = @bitCast(@as(i32, std.math.maxInt(i32)));
+    const clamped: u32 = @min(v, max_u31);
+    return @bitCast(clamped);
+}
+
+/// Decode raw `WM_NORMAL_HINTS` (ICCCM size hints) values.
+/// Short/malformed payloads return defaults instead of reading out of bounds.
+pub fn sizeHintsFromValues(vals: []align(1) const u32) SizeHints {
+    var h: SizeHints = .{};
+    if (vals.len < 1) return h;
+    const flags = vals[0];
+    if (flags & 0x10 != 0 and vals.len > 6) { // PMinSize
+        h.min_w = u32ToI32(vals[5]);
+        h.min_h = u32ToI32(vals[6]);
+        h.has_min = true;
+    }
+    if (flags & 0x20 != 0 and vals.len > 8) { // PMaxSize
+        h.max_w = u32ToI32(vals[7]);
+        h.max_h = u32ToI32(vals[8]);
+        h.has_max = h.max_w > 0 or h.max_h > 0;
+    }
+    if (flags & 0x100 != 0 and vals.len > 16) { // PBaseSize
+        h.base_w = u32ToI32(vals[15]);
+        h.base_h = u32ToI32(vals[16]);
+        h.has_base = true;
+    }
+    if (flags & 0x200 != 0 and vals.len > 17) { // PWinGravity
+        h.win_gravity = vals[17];
+    }
+    if (flags & 0x40 != 0 and vals.len > 10) { // PResizeInc
+        h.inc_w = u32ToI32(vals[9]);
+        h.inc_h = u32ToI32(vals[10]);
+        if (h.inc_w <= 0) h.inc_w = 1;
+        if (h.inc_h <= 0) h.inc_h = 1;
+    }
+    if (flags & 0x80 != 0 and vals.len > 14) { // PAspect
+        const min_x = u32ToI32(vals[11]);
+        const min_y = u32ToI32(vals[12]);
+        const max_x = u32ToI32(vals[13]);
+        const max_y = u32ToI32(vals[14]);
+        if (min_x > 0 and min_y > 0) {
+            h.has_aspect = true;
+            h.aspect_min_x = min_x;
+            h.aspect_min_y = min_y;
+        }
+        if (max_x > 0 and max_y > 0) {
+            h.has_aspect = true;
+            h.aspect_max_x = max_x;
+            h.aspect_max_y = max_y;
+        }
+    }
+    return h;
+}
 
 fn alignIncrement(value: i32, base: i32, inc: i32, min: i32, max: i32, has_max: bool) i32 {
     var v = value;
@@ -472,6 +551,63 @@ test "strutFromValues handles partial and short" {
     try std.testing.expectEqual(@as(u32, 24), s.top);
     try std.testing.expectEqual(@as(u32, 48), s.bottom);
     try std.testing.expectEqual(Strut{}, strutFromValues(&[_]u32{ 1, 2 }));
+}
+
+test "partialStrutFromValues handles partial, legacy, and malformed short" {
+    const partial = [_]u32{ 0, 0, 24, 48, 0, 1919, 0, 0, 0, 0, 0, 1919 };
+    const p = partialStrutFromValues(std.mem.bytesAsSlice(u32, std.mem.sliceAsBytes(&partial)));
+    try std.testing.expect(p.partial);
+    try std.testing.expectEqual(@as(u32, 24), p.top);
+    try std.testing.expectEqual(@as(u32, 1919), p.bottom_end_x);
+    const legacy = [_]u32{ 10, 20, 30, 40 };
+    const l = partialStrutFromValues(std.mem.bytesAsSlice(u32, std.mem.sliceAsBytes(&legacy)));
+    try std.testing.expect(!l.partial);
+    try std.testing.expectEqual(@as(u32, 10), l.left);
+    try std.testing.expectEqual(@as(u32, 40), l.bottom);
+    const short = [_]u32{ 1, 2, 3 };
+    try std.testing.expectEqual(model.PartialStrut{}, partialStrutFromValues(std.mem.bytesAsSlice(u32, std.mem.sliceAsBytes(&short))));
+    const empty: [0]u32 = .{};
+    try std.testing.expectEqual(model.PartialStrut{}, partialStrutFromValues(std.mem.bytesAsSlice(u32, std.mem.sliceAsBytes(&empty))));
+}
+
+test "sizeHintsFromValues clamps min/max/base/inc/aspect and ignores short payloads" {
+    var vals = [_]u32{0} ** 18;
+    // flags: PMinSize|PMaxSize|PResizeInc|PAspect|PBaseSize|PWinGravity
+    vals[0] = 0x10 | 0x20 | 0x40 | 0x80 | 0x100 | 0x200;
+    vals[5] = 100; // min_w
+    vals[6] = 80;  // min_h
+    vals[7] = 400; // max_w
+    vals[8] = 300; // max_h
+    vals[9] = 10;  // inc_w
+    vals[10] = 20; // inc_h
+    vals[11] = 4;  // min_aspect_x
+    vals[12] = 3;  // min_aspect_y
+    vals[13] = 16; // max_aspect_x
+    vals[14] = 9;  // max_aspect_y
+    vals[15] = 12; // base_w
+    vals[16] = 8;  // base_h
+    vals[17] = 5;  // gravity
+    const h = sizeHintsFromValues(std.mem.bytesAsSlice(u32, std.mem.sliceAsBytes(&vals)));
+    try std.testing.expect(h.has_min);
+    try std.testing.expect(h.has_max);
+    try std.testing.expect(h.has_base);
+    try std.testing.expect(h.has_aspect);
+    try std.testing.expectEqual(@as(i32, 100), h.min_w);
+    try std.testing.expectEqual(@as(i32, 300), h.max_h);
+    try std.testing.expectEqual(@as(i32, 12), h.base_w);
+    try std.testing.expectEqual(@as(i32, 10), h.inc_w);
+    try std.testing.expectEqual(@as(i32, 4), h.aspect_min_x);
+    try std.testing.expectEqual(@as(i32, 9), h.aspect_max_y);
+    try std.testing.expectEqual(@as(u32, 5), h.win_gravity);
+
+    const clamped = applySizeHints(h, 333, 222);
+    try std.testing.expectEqual(@as(u16, 332), clamped.w); // base 12 + 32*inc 10
+    try std.testing.expectEqual(@as(u16, 208), clamped.h); // base 8 + 10*inc 20
+
+    const empty: [0]u32 = .{};
+    try std.testing.expectEqual(SizeHints{}, sizeHintsFromValues(std.mem.bytesAsSlice(u32, std.mem.sliceAsBytes(&empty))));
+    const short = [_]u32{ 0x10, 0, 0, 0, 0 };
+    try std.testing.expectEqual(SizeHints{}, sizeHintsFromValues(std.mem.bytesAsSlice(u32, std.mem.sliceAsBytes(&short))));
 }
 
 test "workArea clamps oversized struts" {

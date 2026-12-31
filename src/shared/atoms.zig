@@ -56,6 +56,8 @@ pub const net_client_list_stacking = "_NET_CLIENT_LIST_STACKING";
 pub const net_active_window = "_NET_ACTIVE_WINDOW";
 pub const net_close_window = "_NET_CLOSE_WINDOW";
 pub const net_wm_moveresize = "_NET_WM_MOVERESIZE";
+pub const net_moveresize_window = "_NET_MOVERESIZE_WINDOW";
+pub const net_request_frame_extents = "_NET_REQUEST_FRAME_EXTENTS";
 pub const net_wm_window_opacity = "_NET_WM_WINDOW_OPACITY";
 pub const utf8_string = "UTF8_STRING";
 
