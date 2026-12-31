@@ -6,9 +6,10 @@ set -u
 SUITE=scenarios
 source "$(dirname "$0")/common.sh"
 
-cat >"$XDG_CONFIG_HOME/allinwm/config" <<'CFG'
+cat >"$XDG_CONFIG_HOME/allinwm/allinwm.toml" <<'CFG'
 # explicit scenario config: keep legacy manual/floating placement assumptions stable
-default_layout=floating
+[general]
+default_layout = "floating"
 CFG
 
 # --- Scenario: startup ---
@@ -78,13 +79,14 @@ check_eq "workspace change: switched to moved window desktop" "$(current_desktop
 check_eq "workspace change: moved window visible/active on target desktop" "$(active_window)" "$WB"
 
 # --- Scenario: reload (Super+Shift+c applies config) ---
-cat >"$XDG_CONFIG_HOME/allinwm/config" <<'CFG'
+cat >"$XDG_CONFIG_HOME/allinwm/allinwm.toml" <<'CFG'
 # explicit scenario reload config
-desktops=5
-border_width=2
-focus_color=abcdef
-normal_color=123456
-terminal=true
+[general]
+desktops = 5
+border_width = 2
+focus_color = "0xabcdef"
+normal_color = "0x123456"
+terminal = "true"
 CFG
 reload
 check_eq "reload: desktop count updated" "$(num_desktops)" "5"

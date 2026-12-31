@@ -51,7 +51,7 @@ Mod4+Ctrl+Shift+Left/Right Move window to workspace (prev/next)
 Mod4+Shift+C          Reload config
 Mod4+Shift+Q          Quit window manager
 
-Bindings are configurable with bind_<action>=Mod+Key in ~/.config/allinwm/config.
+Bindings are configurable in ~/.config/allinwm/allinwm.toml (see [general]/[binds]).
 
 Mouse: drag titlebar = move
        titlebar buttons = minimize / maximize / close

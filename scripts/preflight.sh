@@ -90,9 +90,12 @@ fi
 
 echo "-- config/init --"
 CONFIG_HOME="${XDG_CONFIG_HOME:-$HOME/.config}"
-CFG="$CONFIG_HOME/allinwm/config"
+CFG="$CONFIG_HOME/allinwm/allinwm.toml"
+LEGACY="$CONFIG_HOME/allinwm/config"
 if [ -f "$CFG" ]; then
   pass "config exists: $CFG"
+elif [ -f "$LEGACY" ]; then
+  warnf "legacy flat config found at $LEGACY (migrate to $CFG)"
 else
   warnf "no config yet ($CFG). Run: ./scripts/config-init.sh"
 fi
@@ -106,7 +109,7 @@ fi
 if command -v xterm >/dev/null 2>&1; then
   pass "xterm found (default Mod4+Return terminal)"
 else
-  warnf "xterm not found (set terminal= in config)"
+  warnf "xterm not found (set general.terminal in allinwm.toml)"
 fi
 
 echo ""

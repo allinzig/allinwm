@@ -4,14 +4,15 @@ set -u
 SUITE=config
 source "$(dirname "$0")/common.sh"
 
-CONFIG="$XDG_CONFIG_HOME/allinwm/config"
+CONFIG="$XDG_CONFIG_HOME/allinwm/allinwm.toml"
 
 cat >"$CONFIG" <<'CFG'
-desktops=4
-focus_color=112233
-normal_color=445566
-border_width=3
-focus_follows_mouse=false
+[general]
+desktops = 4
+focus_color = "0x112233"
+normal_color = "0x445566"
+border_width = 3
+focus_follows_mouse = false
 CFG
 
 start_wm "$BASE/allinwm.log"
@@ -38,11 +39,12 @@ check_eq "moved window mapped" "$(map_of "$W")" "2"
 
 # Valid reload: shrink desktops and update colors/borders.
 cat >"$CONFIG" <<'CFG'
-desktops=2
-focus_color=abcdef
-normal_color=123456
-border_width=2
-focus_follows_mouse=false
+[general]
+desktops = 2
+focus_color = "0xabcdef"
+normal_color = "0x123456"
+border_width = 2
+focus_follows_mouse = false
 CFG
 reload
 check_eq "valid reload desktop count" "$(num_desktops)" "2"
@@ -58,92 +60,92 @@ FX=$(win_geom_part "$FRAME" 3)
 FY=$(win_geom_part "$FRAME" 4)
 check_eq "valid reload focus frame color" "$(pixel_at $((FX + 5)) $((FY + 5)))" "abcdef"
 
-# Duplicate invalid values keep earlier valid values and report status issues.
+# Invalid reload: bad TOML value must keep previous config (atomic).
 cat >"$CONFIG" <<'CFG'
-terminal=foo
-terminal=
-focus_color=ff0000
-focus_color=bad
-normal_color=00ff00
-normal_color=zzzzzz
-desktops=6
-desktops=99
-border_width=5
-border_width=99
-focus_follows_mouse=true
-focus_follows_mouse=maybe
-CFG
-reload
-check_eq "malformed reload desktop count" "$(num_desktops)" "6"
-check_eq "malformed reload frame border width" "$(border_bw "$FRAME")" "5"
-check_eq "malformed reload client border width" "$(border_bw "$W")" "0"
-check_eq "malformed reload window desktop" "$(win_desktop "$W")" "1"
-check_eq "malformed reload current desktop" "$(current_desktop)" "1"
-LOG=$(cat "$BASE/allinwm.log")
-check_contains "malformed reload summary" "$LOG" \
-  "config reloaded (terminal=foo, desktops=6, gap=0, status=warn: 6 issue(s))"
-check_contains "malformed terminal warning" "$LOG" "terminal is empty, keeping previous value"
-check_contains "malformed focus_color warning" "$LOG" "focus_color must be hex"
-check_contains "malformed normal_color warning" "$LOG" "normal_color must be hex"
-check_contains "malformed desktops warning" "$LOG" "desktops must be 1-9"
-check_contains "malformed border_width warning" "$LOG" "border_width must be 0-32"
-check_contains "malformed focus_follows warning" "$LOG" "focus_follows_mouse must be 0/1/true/false"
-FX=$(win_geom_part "$FRAME" 3)
-FY=$(win_geom_part "$FRAME" 4)
-check_eq "malformed reload focus frame color" "$(pixel_at $((FX + 5)) $((FY + 5)))" "ff0000"
-
-# Oversized config (>1024 bytes) is read fully (no truncation).
-{
-  printf 'desktops=3\n'
-  printf 'focus_color=112233\n'
-  printf 'normal_color=445566\n'
-  printf 'border_width=1\n'
-  printf 'focus_follows_mouse=false\n'
-  printf '#'
-  printf '%1200s' '' | tr ' ' x
-  printf '\n'
-} >"$CONFIG"
-reload
-LOG=$(cat "$BASE/allinwm.log")
-check_not_contains "oversized config not truncated" "$LOG" "truncating"
-check_eq "oversized config desktop count" "$(num_desktops)" "3"
-check_eq "oversized config current desktop" "$(current_desktop)" "1"
-check_eq "oversized config window desktop" "$(win_desktop "$W")" "1"
-check_eq "oversized config frame border width" "$(border_bw "$FRAME")" "1"
-check_eq "oversized config client border width" "$(border_bw "$W")" "0"
-check_contains "oversized config summary" "$LOG" \
-  "config reloaded (terminal=xterm -fa Monospace -fs 10, desktops=3, gap=0, status=ok: config loaded)"
-FX=$(win_geom_part "$FRAME" 3)
-FY=$(win_geom_part "$FRAME" 4)
-check_eq "oversized config focus frame color" "$(pixel_at $((FX + 5)) $((FY + 5)))" "112233"
-
-
-# Bindings: invalid/unknown/conflicting bind warnings do not break reload/apply.
-cat >"$CONFIG" <<'CFG'
-desktops=2
-focus_color=abcdef
-normal_color=123456
-border_width=2
-focus_follows_mouse=false
-bind_minimize=Mod4+Shift+n
-bind_bogus=Mod4+z
-bind_close=not-a-binding
-bind_terminal=Mod4+NoSuchKey
-bind_quit=Mod4+Shift+n
+[general]
+desktops = 99
+focus_color = "not-a-color"
 CFG
 reload
 LOG=$(cat "$BASE/allinwm.log")
-check_contains "bind unknown action warning" "$LOG" "unknown bind action 'bogus'"
-check_contains "bind invalid spec warning" "$LOG" "invalid binding spec for 'close'"
-check_contains "bind unknown key warning" "$LOG" "unknown key name 'NoSuchKey' in binding for 'terminal'"
-check_contains "bind conflict warning" "$LOG" "duplicate binding 'Mod4+Shift+n' conflicts with action 'minimize'; keeping previous binding for 'quit'"
-check_contains "rebind reload summary" "$LOG" "config reloaded (terminal=xterm -fa Monospace -fs 10, desktops=2, gap=0, status=warn: 4 issue(s))"
-check_eq "rebind reload desktop count" "$(num_desktops)" "2"
-check_eq "rebind reload current desktop" "$(current_desktop)" "1"
-check_eq "rebind reload window desktop" "$(win_desktop "$W")" "1"
-check_eq "rebind reload active window" "$(active_window)" "$W"
+check_contains "invalid reload rejected" "$LOG" "config reload failed; keeping previous config"
+check_eq "invalid reload desktop count unchanged" "$(num_desktops)" "2"
+check_eq "invalid reload current desktop unchanged" "$(current_desktop)" "1"
+check_eq "invalid reload window desktop unchanged" "$(win_desktop "$W")" "1"
+check_eq "invalid reload frame border width unchanged" "$(border_bw "$FRAME")" "2"
+FX=$(win_geom_part "$FRAME" 3)
+FY=$(win_geom_part "$FRAME" 4)
+check_eq "invalid reload focus frame color unchanged" "$(pixel_at $((FX + 5)) $((FY + 5)))" "abcdef"
 
-# Rebound key works after reload; old key does not.
+# Invalid bind reload: duplicate/conflicting bind must keep previous bindings.
+cat >"$CONFIG" <<'CFG'
+[general]
+desktops = 2
+focus_color = "0xabcdef"
+normal_color = "0x123456"
+border_width = 2
+focus_follows_mouse = false
+
+[binds]
+minimize = "Mod4+Shift+n"
+quit = "Mod4+Shift+n"
+CFG
+reload
+LOG=$(cat "$BASE/allinwm.log")
+check_contains "invalid bind reload rejected" "$LOG" "config reload failed; keeping previous config"
+check_eq "invalid bind reload desktop count unchanged" "$(num_desktops)" "2"
+check_eq "invalid bind reload active window unchanged" "$(active_window)" "$W"
+
+# Rebound key works after valid reload.
+cat >"$CONFIG" <<'CFG'
+[general]
+desktops = 2
+focus_color = "0xabcdef"
+normal_color = "0x123456"
+border_width = 2
+focus_follows_mouse = false
+
+[binds]
+terminal = "Mod4+Return"
+close = "Mod4+q"
+quit = "Mod4+Shift+q"
+minimize = "Mod4+Shift+n"
+toggle_maximize = "Mod4+Shift+m"
+fullscreen = "Mod4+f"
+cycle_next = "Mod4+Tab"
+cycle_prev = "Mod4+Shift+Tab"
+show_shortcuts = "Mod4+F1"
+open_actions = "Mod4+a"
+open_switcher = "Mod4+p"
+launcher = "Mod4+d"
+reload_config = "Mod4+Shift+c"
+ws_next = "Mod4+Control+Right"
+ws_prev = "Mod4+Control+Left"
+move_to_ws_next = "Mod4+Control+Shift+Right"
+move_to_ws_prev = "Mod4+Control+Shift+Left"
+ws_1 = "Mod4+1"
+ws_2 = "Mod4+2"
+ws_3 = "Mod4+3"
+ws_4 = "Mod4+4"
+ws_5 = "Mod4+5"
+ws_6 = "Mod4+6"
+ws_7 = "Mod4+7"
+ws_8 = "Mod4+8"
+ws_9 = "Mod4+9"
+move_to_ws_1 = "Mod4+Shift+1"
+move_to_ws_2 = "Mod4+Shift+2"
+move_to_ws_3 = "Mod4+Shift+3"
+move_to_ws_4 = "Mod4+Shift+4"
+move_to_ws_5 = "Mod4+Shift+5"
+move_to_ws_6 = "Mod4+Shift+6"
+move_to_ws_7 = "Mod4+Shift+7"
+move_to_ws_8 = "Mod4+Shift+8"
+move_to_ws_9 = "Mod4+Shift+9"
+CFG
+reload
+check_contains "rebind reload summary" "$(cat "$BASE/allinwm.log")" \
+  "config reloaded (terminal=xterm -fa Monospace -fs 10, desktops=2, gap=0, status=ok: config loaded)"
+
 keys m
 sleep 0.45
 state_has "$W" _NET_WM_STATE_HIDDEN && fail "old minimize binding still active after rebind" || pass "old minimize binding inactive after rebind"
@@ -162,13 +164,14 @@ sleep 0.5
 check_eq "rebound minimize binding restored frame" "$(map_of "$FRAME")" "2"
 state_has "$W" _NET_WM_STATE_HIDDEN && fail "rebound minimize restore left hidden state" || pass "rebound minimize restore cleared hidden state"
 
-# A subsequent reload with defaults restores the original minimize binding.
+# A subsequent reload with defaults (no binds section) restores the original minimize binding.
 cat >"$CONFIG" <<'CFG'
-desktops=2
-focus_color=abcdef
-normal_color=123456
-border_width=2
-focus_follows_mouse=false
+[general]
+desktops = 2
+focus_color = "0xabcdef"
+normal_color = "0x123456"
+border_width = 2
+focus_follows_mouse = false
 CFG
 reload
 check_contains "default-restore reload summary" "$(cat "$BASE/allinwm.log")" \

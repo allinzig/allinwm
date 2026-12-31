@@ -36,14 +36,14 @@ sudo rm -f /usr/share/xsessions/allinwm.desktop
 rm -f "$ALLINWM_INSTALL_DIR/allinwm"
 ```
 
-Remove optional local config/state if you want a clean slate: `rm -f ~/.config/allinwm/config ~/.config/allinwm/compositor.conf` and `rm -rf ~/.local/state/allinwm`.
+Remove optional local config/state if you want a clean slate: `rm -f ~/.config/allinwm/allinwm.toml ~/.config/allinwm/compositor.conf` and `rm -rf ~/.local/state/allinwm`.
 
 ## Start here
 
 1. Install deps for your distro (below) and run `./scripts/preflight.sh`.
 2. Try safely in Xephyr: `./scripts/try-xephyr.sh` (or `zig build run -- --replace` on a test display).
 3. Use `Mod4+Return` terminal, `Mod4+Tab` cycle, `Mod4+1..N` workspaces, `Mod4+F1` shortcuts, `Mod4+Shift+Q` quit.
-4. Optional config: `./scripts/config-init.sh` then edit `~/.config/allinwm/config`.
+4. Optional config: `./scripts/config-init.sh` then edit `~/.config/allinwm/allinwm.toml`.
 5. For real session: log out and pick **AllinWM** (`session/allinwm.desktop`), or run `allinwm --replace` in an existing X11 session.
 
 ## Who it’s for
@@ -234,7 +234,7 @@ Mod4 = Super/Windows key.
 | `Mod4+Ctrl+Shift+Left` | Move focused window to previous workspace | Wrap-around |
 | `Mod4+Shift+Q` | Quit window manager | Exits `allinwm` (wm role) |
 | `Mod4+F1` | Show shortcuts in log | Prints shortcut list to wm log output |
-| `Mod4+Shift+C` | Reload config | Reloads `$XDG_CONFIG_HOME/allinwm/config` (or `~/.config/allinwm/config`) |
+| `Mod4+Shift+C` | Reload config | Reloads `$XDG_CONFIG_HOME/allinwm/allinwm.toml` (or `~/.config/allinwm/allinwm.toml`) |
 
 ### Mouse
 
@@ -288,131 +288,142 @@ Press `Mod4+F1` while AllinWM is running. The shortcut list is printed to the wm
 
 AllinWM reads config on startup:
 
-1. `$XDG_CONFIG_HOME/allinwm/config` (if `XDG_CONFIG_HOME` is set)
-2. otherwise `~/.config/allinwm/config`
+1. `$XDG_CONFIG_HOME/allinwm/allinwm.toml` (if `XDG_CONFIG_HOME` is set)
+2. otherwise `~/.config/allinwm/allinwm.toml`
 
 Missing file is OK — built-in defaults are used.
 
+If a legacy flat `~/.config/allinwm/config` exists but `allinwm.toml` is missing, allinwm logs a clear migration error and keeps built-in defaults (it does not parse the legacy format).
+
 ### Format
 
-- One setting per line: `key=value`
-- Lines starting with `#` are comments
-- Empty lines ignored
-- Unknown keys are ignored but logged with file + line number
-- Invalid/empty values fall back to defaults (logged)
+TOML. The config is validated strictly:
+- unknown keys are errors
+- invalid types/values are errors
+- duplicate keys are errors
+- invalid reload keeps the previous active config unchanged
 
-### Supported options
+Top-level keys: `includes` (string array), `[general]`, `[layout]`, `[[rule]]`, `[binds]`, `[modes.<name>]`.
 
-| Key | Default | Description | Example |
-|---|---|---|---|
-| `terminal` | `xterm -fa Monospace -fs 10` | Command launched by `Mod4+Return`. Runs via shell as `<terminal> &`. | `terminal=alacritty` |
-| `desktops` | `4` | Number of workspaces (1-9). Applied immediately on reload. | `desktops=6` |
-| `focus_color` | `4a90d9` | Focused frame color (hex RGB). | `focus_color=#4a90d9` |
-| `normal_color` | `2d2d2d` | Unfocused frame color (hex RGB). | `normal_color=#2d2d2d` |
-| `focus_follows_mouse` | `false` | Focus window on mouse enter (`true/false`). | `focus_follows_mouse=true` |
-| `border_width` | `0` | Window/frame border width in pixels (0-32). | `border_width=2` |
-| `gap` | `0` | Outer work-area gap in pixels (0-64). Insets usable work area; does not affect docks/struts. | `gap=8` |
-| `snap_gap` | `0` | Extra gap applied to snap/max layout actions (0-64). | `snap_gap=8` |
-| `bind_<action>` | (built-in defaults) | Keybinding as `Modifier+...+Key` (e.g. `Mod4+Return`, `Mod4+Shift+q`). Supported modifiers: `Mod4`/`Super`/`Win`, `Shift`, `Control`/`Ctrl`, `Mod1`/`Alt`, `Mod5`. Actions: `terminal`, `close`, `quit`, `minimize`, `toggle_maximize`, `fullscreen`, `cycle_next`, `cycle_prev`, `show_shortcuts`, `reload_config`, `ws_1`..`ws_9`, `move_to_ws_1`..`move_to_ws_9`, `ws_next`, `ws_prev`, `move_to_ws_next`, `move_to_ws_prev` `snap_left`, `snap_right`, `snap_top`, `snap_bottom`, `snap_max`, `snap_cycle`. Invalid/conflicting bindings are logged and the previous binding is kept. | `bind_terminal=Mod4+Return` |
-| `rule=` | (none) | Per-window rule (`class`/`instance`/`name`/`type` match; `desktop`/`fullscreen`/`borderless`/`skip_focus`/`opacity`/`sticky` actions). First match wins per field. `type` is one of `normal,dock,desktop,notification,splash,dialog`. | `rule=class=Firefox desktop=2` |
+`includes` resolves paths relative to the including file, detects cycles, and has safety limits.
 
-### Defaults (when omitted)
+### `[general]` keys
 
-If a key is missing or config file is absent, AllinWM uses built-in defaults. You only need to set values you want to change.
+| Key | Default | Description |
+|---|---|---|
+| `terminal` | `"xterm -fa Monospace -fs 10"` | Command launched by terminal bind. Runs via shell as `<terminal> &`. |
+| `launcher_cmd` | `"allinwm-menu"` | Command launched by launcher bind. |
+| `desktops` | `4` | Number of workspaces (1-9). |
+| `focus_color` | `"0x4a90d9"` | Focused frame color (hex RGB string). |
+| `normal_color` | `"0x2d2d2d"` | Unfocused frame color (hex RGB string). |
+| `focus_follows_mouse` | `false` | Focus window on mouse enter. |
+| `mouse_wheel_desktop_switch` | `false` | Mouse wheel on root switches desktop. |
+| `border_width` | `0` | Border width in pixels (0-32). |
+| `gap` / `inner_gap` / `outer_gap` | `0` | Layout/work-area gaps in pixels (0-64). |
+| `snap_gap` | `0` | Extra gap for snap/max actions (0-64). |
+| `default_layout` | `"dwindle"` | `dwindle`, `monocle`, or `floating`. |
+| `volume_up_cmd` / `volume_down_cmd` / `volume_mute_cmd` | `pamixer ...` | Media command strings. |
+| `brightness_up_cmd` / `brightness_down_cmd` | `brightnessctl ...` | Brightness command strings. |
+
+### `[layout.dwindle]`
+
+| Key | Default | Description |
+|---|---|---|
+| `ratio` | `0.5` | Split ratio (0.15-0.85). |
+| `smart_split` | `true` | Split by pointer/cursor position. |
+
+### `[layout.monocle]`
+
+| Key | Default | Description |
+|---|---|---|
+| `gaps` | `true` | Keep outer gaps in monocle. |
+| `borders` | `true` | Keep borders in monocle. |
+
+### `[[rule]]`
+
+Rules match windows and apply actions. Match fields: `class`, `instance`, `name`, `type` (EWMH type name). Action fields: `desktop` (1-9), `floating`, `fullscreen`, `borderless`, `skip_focus`, `sticky`, `opacity` (0-100).
+
+```toml
+[[rule]]
+class = "Firefox"
+desktop = 2
+
+[[rule]]
+type = "dialog"
+floating = true
+```
+
+### `[binds]`
+
+Explicit keybinds as `action = "Mod+Key"`. Supported modifiers: `Mod4`/`Super`/`Win`, `Shift`, `Control`/`Ctrl`, `Mod1`/`Alt`, `Mod5`.
+
+```toml
+[binds]
+terminal = "Mod4+Return"
+close = "Mod4+q"
+reload_config = "Mod4+Shift+c"
+ws_1 = "Mod4+1"
+move_to_ws_1 = "Mod4+Shift+1"
+```
+
+When `[binds]` is present, it replaces the built-in default binding set.
+
+### Modes
+
+`[modes.<name>]` is parsed/validated by the config schema, but mode-switch runtime is not wired in this slice. Keep normal binds in `[binds]` for now.
 
 ### Example config
 
-Full sample:
+```toml
+# AllinWM config (TOML)
+# Location: $XDG_CONFIG_HOME/allinwm/allinwm.toml  (or ~/.config/allinwm/allinwm.toml)
 
-```ini
-# AllinWM config
-# Location: $XDG_CONFIG_HOME/allinwm/config  (or ~/.config/allinwm/config)
-#
-# Format: key=value
-# - Lines starting with # are comments
-# - Empty lines ignored
-# - Unknown keys are ignored (logged with file:line on startup)
-# - Missing file = built-in defaults
+[general]
+terminal = "xterm -fa Monospace -fs 10"
+desktops = 4
+focus_color = "0x4a90d9"
+normal_color = "0x2d2d2d"
+focus_follows_mouse = false
+border_width = 0
+gap = 0
+default_layout = "dwindle"
 
-# Terminal command used by Mod4+Return (or bind_terminal).
-# Runs via shell as: <terminal> &
-# Default: xterm -fa Monospace -fs 10
-terminal=xterm -fa Monospace -fs 10
+[layout.dwindle]
+ratio = 0.5
+smart_split = true
 
-# Workspaces (1-9). Affects which ws_* bindings are active.
-desktops=4
+[layout.monocle]
+gaps = true
+borders = true
 
-# Optional keybindings (defaults shown). Mod4 = Super/Windows key.
-# bind_terminal=Mod4+Return
-# bind_close=Mod4+q
-# bind_minimize=Mod4+m
-# bind_toggle_maximize=Mod4+Shift+m
-# bind_fullscreen=Mod4+f
-# bind_cycle_next=Mod4+Tab
-# bind_cycle_prev=Mod4+Shift+Tab
-# bind_show_shortcuts=Mod4+F1
-# bind_reload_config=Mod4+Shift+c
-# bind_ws_next=Mod4+Control+Right
-# bind_ws_prev=Mod4+Control+Left
-# bind_move_to_ws_next=Mod4+Control+Shift+Right
-# bind_move_to_ws_prev=Mod4+Control+Shift+Left
-# bind_quit=Mod4+Shift+q
-# bind_ws_1=Mod4+1
-# bind_move_to_ws_1=Mod4+Shift+1
-```
-
-More examples:
-
-```ini
-# Alacritty
-terminal=alacritty
-```
-
-```ini
-# Kitty
-terminal=kitty
-```
-
-```ini
-# GNOME Terminal
-terminal=gnome-terminal
+# [[rule]]
+# class = "Firefox"
+# desktop = 2
 ```
 
 ### Template / guided setup
-
-Create the config:
-
-```sh
-mkdir -p ~/.config/allinwm
-cat > ~/.config/allinwm/config << 'CFG'
-# AllinWM config
-# Terminal command used by Mod4+Return (runs via: <terminal> &)
-terminal=xterm -fa Monospace -fs 10
-CFG
-```
-
-Or generate one interactively:
 
 ```sh
 ./scripts/config-init.sh
 ```
 
+Or manually:
+
+```sh
+mkdir -p ~/.config/allinwm
+cat > ~/.config/allinwm/allinwm.toml << 'CFG'
+[general]
+terminal = "xterm -fa Monospace -fs 10"
+desktops = 4
+CFG
+```
+
 ### Reload after editing
 
-- Press `Mod4+Shift+C` (or your configured `bind_reload_config`) to reload config while wm is running.
-- Reload re-reads the config file, reapplies keybindings (grabs/ungrabs as needed), and applies desktop/color/border changes.
-- Invalid bindings are logged with `config <path>:<line>: ...` and the previous/default binding is kept (no crash/partial apply).
-- Or restart the wm.
-- Check the wm log for `config reloaded (...)` or `config ...:LINE:` warnings.
-
-### Validation and errors
-
-On startup, config problems are reported in the wm log with location:
-
-- unknown key: `config /path/config:LINE: unknown key (supported: terminal=, desktops=, focus_color=, normal_color=, focus_follows_mouse=, border_width=): ...`
-- empty terminal value: `config /path/config:LINE: terminal is empty, using default`
-
-Startup continues with defaults for invalid/missing values.
+- Press `Mod4+Shift+C` (or your configured `reload_config` bind) to reload config while wm is running.
+- Reload is atomic: invalid TOML/validation errors are reported and the previous active config remains unchanged.
+- Missing `allinwm.toml` with a legacy `config` file present is reported as a migration error (defaults are used).
+- Check the wm log for `config reloaded (...)` or `config reload failed; keeping previous config`.
 
 ## Common tasks
 
@@ -482,7 +493,7 @@ Startup continues with defaults for invalid/missing values.
 3. In another terminal: `DISPLAY=:1 xterm`.
 4. Try `Mod4+Return` (terminal), `Mod4+Tab` (cycle), `Mod4+1..N` (workspaces), `Mod4+Shift+1..N` (move window), `Mod4+Q` (close).
 5. Press `Ctrl+C` in the script terminal to exit the test.
-6. When ready, create `~/.config/allinwm/config` (see Configuration) and set `terminal=`.
+6. When ready, create `~/.config/allinwm/allinwm.toml` (see Configuration) and set `[general].terminal`.
 
 ## Troubleshooting
 
@@ -533,7 +544,7 @@ Another WM/compositor owns the selection. Stop it or use `--replace`. If `--repl
 If the X server/session dies, `allinwm` exits nonzero with `X connection lost` / `check the X server and rerun allinwm`. Start a new X session and relaunch it.
 
 #### No terminal opens on Mod4+Return
-- Install `xterm`, or set `terminal=` in `~/.config/allinwm/config`.
+- Install `xterm`, or set `[general].terminal` in `~/.config/allinwm/allinwm.toml`.
 - Reload config with `Mod4+Shift+C` after editing.
 - Check log for config warnings.
 
@@ -556,7 +567,7 @@ Include:
    echo "$XDG_SESSION_TYPE $DESKTOP_SESSION"
    ```
 4. Relevant log lines (copy from terminal/session log).
-5. Config (if any): `~/.config/allinwm/config`
+5. Config (if any): `~/.config/allinwm/allinwm.toml`
 6. Build info: `git rev-parse --short HEAD` and whether `zig build test` passes.
 
 Report bugs with the info above in the project issue tracker (use the bug report template). See [`CONTRIBUTING.md`](CONTRIBUTING.md) for the contributor/test workflow.
@@ -567,7 +578,7 @@ Report bugs with the info above in the project issue tracker (use the bug report
 ./scripts/restore-default-config.sh
 ```
 
-Or remove `~/.config/allinwm/config` manually. Then reload (`Mod4+Shift+C`) or restart.
+Or remove `~/.config/allinwm/allinwm.toml` manually. Then reload (`Mod4+Shift+C`) or restart.
 
 ### Exit / restart
 
