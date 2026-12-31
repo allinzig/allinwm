@@ -281,15 +281,10 @@ fn internAtoms(conn: *c.xcb_connection_t) Atoms {
 }
 
 fn keysymOf(keysyms: ?*c.xcb_key_symbols_t, keycode: c.xcb_keycode_t, state: u16) c.xcb_keysym_t {
-    _ = state;
     const ks = keysyms orelse return 0;
-    // Use column 0 (unshifted) for control keys; for text we check shift below.
-    return c.xcb_key_symbols_get_keysym(ks, keycode, 0);
-}
-
-fn keysymOfShift(keysyms: ?*c.xcb_key_symbols_t, keycode: c.xcb_keycode_t, shifted: bool) c.xcb_keysym_t {
-    const ks = keysyms orelse return 0;
-    return c.xcb_key_symbols_get_keysym(ks, keycode, if (shifted) 1 else 0);
+    const shifted = (state & c.XCB_MOD_MASK_SHIFT) != 0;
+    const col: c_int = if (shifted) 1 else 0;
+    return c.xcb_key_symbols_get_keysym(ks, keycode, col);
 }
 
 fn isSwitcherRootProperty(atoms: *const Atoms, atom: c.xcb_atom_t) bool {
@@ -610,6 +605,7 @@ fn handleSwitcherKey(
     filter: *[max_filter]u8,
     filter_len: *usize,
 ) bool {
+    const ctrl_or_alt = (state & (c.XCB_MOD_MASK_CONTROL | c.XCB_MOD_MASK_1 | c.XCB_MOD_MASK_4)) != 0;
     switch (keysym) {
         0xff0d, 0xff8d => { // Return / KP_Enter
             if (nthFiltered(entries[0..entry_count.*], entry_count.*, filter[0..filter_len.*], 0) == null) return false;
@@ -630,12 +626,17 @@ fn handleSwitcherKey(
             }
             return false;
         },
-        0xff52 => { // Up
+        0xff52, 0xfe20 => { // Up / ISO_Left_Tab
             moveSelection(entries, entry_count.*, filter[0..filter_len.*], selected, -1);
             return false;
         },
-        0xff54, 0xff09 => { // Down / Tab
+        0xff54 => { // Down
             moveSelection(entries, entry_count.*, filter[0..filter_len.*], selected, 1);
+            return false;
+        },
+        0xff09 => { // Tab (Shift+Tab fallback)
+            const shifted = (state & c.XCB_MOD_MASK_SHIFT) != 0;
+            moveSelection(entries, entry_count.*, filter[0..filter_len.*], selected, if (shifted) @as(i32, -1) else @as(i32, 1));
             return false;
         },
         0xff08 => { // BackSpace
@@ -652,28 +653,11 @@ fn handleSwitcherKey(
         else => {},
     }
 
-    // Printable ASCII (basic latin). Respect shift for letters.
+    if (ctrl_or_alt) return false;
+
+    // Printable ASCII (basic latin). Keysym is already shift-resolved by keysymOf().
+    // Non-ASCII keysyms are ignored to avoid corrupting the byte buffer/rendering.
     if (keysym >= 0x20 and keysym <= 0x7e) {
-        var ch: u8 = @intCast(keysym);
-        const shift = (state & c.XCB_MOD_MASK_SHIFT) != 0;
-        if (shift and ch >= 'a' and ch <= 'z') {
-            ch = ch - ('a' - 'A');
-        } else if (shift) {
-            ch = shiftAscii(ch);
-        }
-        // Keep filter lowercase-insensitive by storing as typed but matching case-insensitively.
-        if (filter_len.* < max_filter) {
-            filter[filter_len.*] = ch;
-            filter_len.* += 1;
-            // Reset selection to top match when filter changes.
-            if (nthFiltered(entries[0..entry_count.*], entry_count.*, filter[0..filter_len.*], 0)) |idx| {
-                selected.* = idx;
-            }
-        }
-        return false;
-    }
-    // letters may come as uppercase keysym already
-    if (keysym >= 'A' and keysym <= 'Z') {
         const ch: u8 = @intCast(keysym);
         if (filter_len.* < max_filter) {
             filter[filter_len.*] = ch;
@@ -682,37 +666,10 @@ fn handleSwitcherKey(
                 selected.* = idx;
             }
         }
+        return false;
     }
     return false;
 }
-
-fn shiftAscii(ch: u8) u8 {
-    return switch (ch) {
-        '1' => '!',
-        '2' => '@',
-        '3' => '#',
-        '4' => '$',
-        '5' => '%',
-        '6' => '^',
-        '7' => '&',
-        '8' => '*',
-        '9' => '(',
-        '0' => ')',
-        '-' => '_',
-        '=' => '+',
-        '[' => '{',
-        ']' => '}',
-        '\\' => '|',
-        ';' => ':',
-        '\'' => '"',
-        ',' => '<',
-        '.' => '>',
-        '/' => '?',
-        '`' => '~',
-        else => ch,
-    };
-}
-
 
 fn draw(
     conn: *c.xcb_connection_t,
