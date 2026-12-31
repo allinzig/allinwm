@@ -4652,14 +4652,14 @@ fn loadConfigFile(path: []const u8) bool {
             g_config.normal_color = val;
         } else if (std.mem.startsWith(u8, l, "focus_follows_mouse=")) {
             const val = l["focus_follows_mouse=".len..];
-            const parsed = logic.config.parseBoolStrict(val) orelse {
+            const parsed = logic.config.parseBool(val) orelse {
                 recordConfigError("config {s}:{d}: focus_follows_mouse must be 0/1/true/false", .{ path, line_no });
                 continue;
             };
             g_config.focus_follows_mouse = parsed;
         } else if (std.mem.startsWith(u8, l, "mouse_wheel_desktop_switch=")) {
             const val = l["mouse_wheel_desktop_switch=".len..];
-            const parsed = logic.config.parseBoolStrict(val) orelse {
+            const parsed = logic.config.parseBool(val) orelse {
                 recordConfigError("config {s}:{d}: mouse_wheel_desktop_switch must be 0/1/true/false", .{ path, line_no });
                 continue;
             };

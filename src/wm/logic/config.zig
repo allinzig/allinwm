@@ -1,4 +1,5 @@
 const std = @import("std");
+const shared = @import("shared");
 
 pub const max_cmd_len: usize = 256;
 pub const min_desktops: u32 = 1;
@@ -14,11 +15,9 @@ pub fn parseHexColor(s: []const u8) ?u32 {
     return std.fmt.parseInt(u32, v, 16) catch null;
 }
 
-/// Strict bool parser matching WM config behavior (case-sensitive).
-pub fn parseBoolStrict(s: []const u8) ?bool {
-    if (std.mem.eql(u8, s, "1") or std.mem.eql(u8, s, "true") or std.mem.eql(u8, s, "yes")) return true;
-    if (std.mem.eql(u8, s, "0") or std.mem.eql(u8, s, "false") or std.mem.eql(u8, s, "no")) return false;
-    return null;
+/// Case-insensitive bool parser shared across WM/compositor config.
+pub fn parseBool(s: []const u8) ?bool {
+    return shared.config.parseBool(s);
 }
 
 pub fn parseDesktops(s: []const u8) ?u32 {
@@ -91,22 +90,23 @@ test "parseHexColor rejects invalid values" {
     try std.testing.expectEqual(@as(?u32, null), parseHexColor("0x"));
 }
 
-test "parseBoolStrict matches WM config accepted values" {
-    try std.testing.expectEqual(@as(?bool, true), parseBoolStrict("1"));
-    try std.testing.expectEqual(@as(?bool, true), parseBoolStrict("true"));
-    try std.testing.expectEqual(@as(?bool, true), parseBoolStrict("yes"));
-    try std.testing.expectEqual(@as(?bool, false), parseBoolStrict("0"));
-    try std.testing.expectEqual(@as(?bool, false), parseBoolStrict("false"));
-    try std.testing.expectEqual(@as(?bool, false), parseBoolStrict("no"));
+test "parseBool matches accepted values case-insensitively" {
+    try std.testing.expectEqual(@as(?bool, true), parseBool("1"));
+    try std.testing.expectEqual(@as(?bool, true), parseBool("true"));
+    try std.testing.expectEqual(@as(?bool, true), parseBool("TRUE"));
+    try std.testing.expectEqual(@as(?bool, true), parseBool("yes"));
+    try std.testing.expectEqual(@as(?bool, true), parseBool("on"));
+    try std.testing.expectEqual(@as(?bool, false), parseBool("0"));
+    try std.testing.expectEqual(@as(?bool, false), parseBool("false"));
+    try std.testing.expectEqual(@as(?bool, false), parseBool("FALSE"));
+    try std.testing.expectEqual(@as(?bool, false), parseBool("no"));
+    try std.testing.expectEqual(@as(?bool, false), parseBool("off"));
 }
 
-test "parseBoolStrict rejects non-contract forms" {
-    try std.testing.expectEqual(@as(?bool, null), parseBoolStrict(""));
-    try std.testing.expectEqual(@as(?bool, null), parseBoolStrict("TRUE"));
-    try std.testing.expectEqual(@as(?bool, null), parseBoolStrict("False"));
-    try std.testing.expectEqual(@as(?bool, null), parseBoolStrict("on"));
-    try std.testing.expectEqual(@as(?bool, null), parseBoolStrict("off"));
-    try std.testing.expectEqual(@as(?bool, null), parseBoolStrict("2"));
+test "parseBool rejects invalid values" {
+    try std.testing.expectEqual(@as(?bool, null), parseBool(""));
+    try std.testing.expectEqual(@as(?bool, null), parseBool("2"));
+    try std.testing.expectEqual(@as(?bool, null), parseBool("maybe"));
 }
 
 test "parseDesktops validates 1-9 range" {
@@ -251,15 +251,15 @@ pub fn parseRuleLine(line: []const u8) RuleParseError!Rule {
             if (n < min_desktops or n > max_desktops) return error.InvalidValue;
             rule.desktop = n;
         } else if (std.mem.eql(u8, key, "floating")) {
-            rule.floating = parseBoolStrict(val) orelse return error.InvalidValue;
+            rule.floating = parseBool(val) orelse return error.InvalidValue;
         } else if (std.mem.eql(u8, key, "fullscreen")) {
-            rule.fullscreen = parseBoolStrict(val) orelse return error.InvalidValue;
+            rule.fullscreen = parseBool(val) orelse return error.InvalidValue;
         } else if (std.mem.eql(u8, key, "borderless")) {
-            rule.borderless = parseBoolStrict(val) orelse return error.InvalidValue;
+            rule.borderless = parseBool(val) orelse return error.InvalidValue;
         } else if (std.mem.eql(u8, key, "skip_focus")) {
-            rule.skip_focus = parseBoolStrict(val) orelse return error.InvalidValue;
+            rule.skip_focus = parseBool(val) orelse return error.InvalidValue;
         } else if (std.mem.eql(u8, key, "sticky")) {
-            rule.sticky = parseBoolStrict(val) orelse return error.InvalidValue;
+            rule.sticky = parseBool(val) orelse return error.InvalidValue;
         } else if (std.mem.eql(u8, key, "opacity")) {
             const n = std.fmt.parseInt(u8, val, 10) catch return error.InvalidValue;
             if (n > 100) return error.InvalidValue;

@@ -1,4 +1,5 @@
 const std = @import("std");
+const shared = @import("shared");
 
 pub const Spring = struct {
     value: f32 = 0,
@@ -41,9 +42,7 @@ pub const CompConfig = struct {
 pub const ApplyResult = enum { applied, ignored, unknown_key, invalid_value };
 
 pub fn parseBool(s: []const u8) ?bool {
-    if (std.ascii.eqlIgnoreCase(s, "1") or std.ascii.eqlIgnoreCase(s, "true") or std.ascii.eqlIgnoreCase(s, "yes") or std.ascii.eqlIgnoreCase(s, "on")) return true;
-    if (std.ascii.eqlIgnoreCase(s, "0") or std.ascii.eqlIgnoreCase(s, "false") or std.ascii.eqlIgnoreCase(s, "no") or std.ascii.eqlIgnoreCase(s, "off")) return false;
-    return null;
+    return shared.config.parseBool(s);
 }
 
 pub fn parseCornerRadius(s: []const u8) ?f32 {
