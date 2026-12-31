@@ -2206,6 +2206,14 @@ fn getWindowRect(conn: *c.xcb_connection_t, win: c.xcb_window_t) model.Rect {
     return .{ .x = reply.*.x, .y = reply.*.y, .w = reply.*.width, .h = reply.*.height };
 }
 
+fn getWindowBorderWidth(conn: *c.xcb_connection_t, win: c.xcb_window_t) u16 {
+    const cookie = c.xcb_get_geometry(conn, win);
+    const reply = c.xcb_get_geometry_reply(conn, cookie, null);
+    if (reply == null) return 0;
+    defer std.c.free(reply);
+    return reply.*.border_width;
+}
+
 fn hasPositionHint(conn: *c.xcb_connection_t, win: c.xcb_window_t) bool {
     const cookie = c.xcb_get_property(conn, 0, win, c.XCB_ATOM_WM_NORMAL_HINTS, c.XCB_ATOM_WM_SIZE_HINTS, 0, 18);
     const reply = c.xcb_get_property_reply(conn, cookie, null);
@@ -2807,6 +2815,7 @@ fn manageWindow(conn: *c.xcb_connection_t, clients: *model.ClientList, win: c.xc
         const client_mask = [_]u32{c.XCB_EVENT_MASK_ENTER_WINDOW | c.XCB_EVENT_MASK_STRUCTURE_NOTIFY | c.XCB_EVENT_MASK_PROPERTY_CHANGE};
         _ = c.xcb_change_window_attributes(conn, win, c.XCB_CW_EVENT_MASK, &client_mask);
         clients.setButtons(win, btn_close, btn_min, btn_max);
+        clients.setBorderWidth(win, getWindowBorderWidth(conn, win));
         if (windowIsMapped(conn, win)) {
             var st = clients.state(win) orelse model.StateFlags{};
             st.ignore_unmap = st.ignore_unmap +| 1;
@@ -2814,6 +2823,8 @@ fn manageWindow(conn: *c.xcb_connection_t, clients: *model.ClientList, win: c.xc
         }
         setWindowDesktop(conn, win, desktop);
 
+        const zero_bw = [_]u32{0};
+        _ = c.xcb_configure_window(conn, win, c.XCB_CONFIG_WINDOW_BORDER_WIDTH, &zero_bw);
         _ = c.xcb_change_save_set(conn, c.XCB_SET_MODE_INSERT, win);
         _ = c.xcb_reparent_window(conn, win, frame, 0, TITLE_H);
         if (visible) {
@@ -3131,6 +3142,8 @@ fn unmanageWindow(conn: *c.xcb_connection_t, clients: *model.ClientList, win: c.
                 const fullscreen = if (clients.state(win)) |st| st.fullscreen else false;
                 const y_i32: i32 = @as(i32, r.y) + if (fullscreen) @as(i32, 0) else @as(i32, TITLE_H);
                 const y_i16: i16 = @intCast(std.math.clamp(y_i32, std.math.minInt(i16), std.math.maxInt(i16)));
+                const orig_bw = [_]u32{clients.borderWidthOf(win)};
+                _ = c.xcb_configure_window(conn, win, c.XCB_CONFIG_WINDOW_BORDER_WIDTH, &orig_bw);
                 _ = c.xcb_reparent_window(conn, win, root, r.x, y_i16);
                 _ = c.xcb_change_save_set(conn, c.XCB_SET_MODE_DELETE, win);
             }
@@ -4073,10 +4086,13 @@ fn reloadConfig(
     applyWorkAreaToClients(conn, screen, clients, monitors, current_desktop.*);
     publishConfigStatus(conn, screen.root, configStatus());
     const bw = [_]u32{g_config.border_width};
+    const zero_bw = [_]u32{0};
     for (clients.items[0..clients.len]) |win| {
-        _ = c.xcb_configure_window(conn, win, c.XCB_CONFIG_WINDOW_BORDER_WIDTH, &bw);
         if (clients.frameOf(win)) |frame| {
-            if (frame != 0) _ = c.xcb_configure_window(conn, frame, c.XCB_CONFIG_WINDOW_BORDER_WIDTH, &bw);
+            if (frame != 0) {
+                _ = c.xcb_configure_window(conn, frame, c.XCB_CONFIG_WINDOW_BORDER_WIDTH, &bw);
+                _ = c.xcb_configure_window(conn, win, c.XCB_CONFIG_WINDOW_BORDER_WIDTH, &zero_bw);
+            }
         }
         const st = clients.state(win) orelse model.StateFlags{};
         const color: u32 = if (win == focused.*) g_config.focus_color else if (st.urgent) 0xe0a000 else g_config.normal_color;

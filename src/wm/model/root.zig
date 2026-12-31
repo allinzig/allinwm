@@ -72,6 +72,7 @@ pub const ClientList = struct {
     struts: []PartialStrut = &.{},
     title_buf: [][max_title_len]u8 = &.{},
     title_len: []u16 = &.{},
+    border_widths: []u16 = &.{},
     len: usize = 0,
     allocator: std.mem.Allocator = std.heap.page_allocator,
 
@@ -90,6 +91,7 @@ pub const ClientList = struct {
             alloc.free(self.struts);
             alloc.free(self.title_buf);
             alloc.free(self.title_len);
+            alloc.free(self.border_widths);
         }
         self.* = .{};
     }
@@ -122,6 +124,8 @@ pub const ClientList = struct {
         errdefer alloc.free(title_buf);
         const title_len_arr = try alloc.alloc(u16, new_cap);
         errdefer alloc.free(title_len_arr);
+        const border_widths = try alloc.alloc(u16, new_cap);
+        errdefer alloc.free(border_widths);
 
         if (self.len > 0) {
             @memcpy(items[0..self.len], self.items[0..self.len]);
@@ -136,6 +140,7 @@ pub const ClientList = struct {
             @memcpy(struts[0..self.len], self.struts[0..self.len]);
             @memcpy(title_buf[0..self.len], self.title_buf[0..self.len]);
             @memcpy(title_len_arr[0..self.len], self.title_len[0..self.len]);
+            @memcpy(border_widths[0..self.len], self.border_widths[0..self.len]);
         }
 
         if (self.items.len > 0) {
@@ -151,6 +156,7 @@ pub const ClientList = struct {
             alloc.free(self.struts);
             alloc.free(self.title_buf);
             alloc.free(self.title_len);
+            alloc.free(self.border_widths);
         }
 
         self.items = items;
@@ -165,6 +171,7 @@ pub const ClientList = struct {
         self.struts = struts;
         self.title_buf = title_buf;
         self.title_len = title_len_arr;
+        self.border_widths = border_widths;
     }
 
     pub fn add(self: *ClientList, win: u32, frame: u32, desktop: u32) bool {
@@ -182,6 +189,7 @@ pub const ClientList = struct {
         self.struts[self.len] = .{};
         self.title_buf[self.len] = [_]u8{0} ** max_title_len;
         self.title_len[self.len] = 0;
+        self.border_widths[self.len] = 0;
         self.len += 1;
         return true;
     }
@@ -202,6 +210,7 @@ pub const ClientList = struct {
                 self.struts[i] = self.struts[self.len - 1];
                 self.title_buf[i] = self.title_buf[self.len - 1];
                 self.title_len[i] = self.title_len[self.len - 1];
+                self.border_widths[i] = self.border_widths[self.len - 1];
                 self.len -= 1;
                 return;
             }
@@ -284,6 +293,16 @@ pub const ClientList = struct {
         self.title_len[i] = @intCast(n);
     }
 
+    pub fn borderWidthOf(self: *const ClientList, win: u32) u16 {
+        const i = self.indexOf(win) orelse return 0;
+        return self.border_widths[i];
+    }
+
+    pub fn setBorderWidth(self: *ClientList, win: u32, bw: u16) void {
+        const i = self.indexOf(win) orelse return;
+        self.border_widths[i] = bw;
+    }
+
     pub fn frameOf(self: *const ClientList, win: u32) ?u32 {
         const i = self.indexOf(win) orelse return null;
         return self.frames[i];
@@ -330,6 +349,7 @@ pub const ClientList = struct {
         const tr = self.transients[i];
         const sr = self.struts[i];
         const tl = self.title_len[i];
+        const bw = self.border_widths[i];
         var tb: [max_title_len]u8 = undefined;
         @memcpy(&tb, &self.title_buf[i]);
         var j: usize = i;
@@ -346,6 +366,7 @@ pub const ClientList = struct {
             self.struts[j] = self.struts[j + 1];
             self.title_buf[j] = self.title_buf[j + 1];
             self.title_len[j] = self.title_len[j + 1];
+            self.border_widths[j] = self.border_widths[j + 1];
         }
         self.items[self.len - 1] = w;
         self.frames[self.len - 1] = f;
@@ -359,6 +380,7 @@ pub const ClientList = struct {
         self.struts[self.len - 1] = sr;
         self.title_buf[self.len - 1] = tb;
         self.title_len[self.len - 1] = tl;
+        self.border_widths[self.len - 1] = bw;
     }
 
     fn isFocusableCandidate(self: *const ClientList, idx: usize, current_desktop: u32) bool {

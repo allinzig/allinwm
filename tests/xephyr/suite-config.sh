@@ -23,7 +23,7 @@ sleep 0.5
 FRAME=$(frame_of "$W")
 if [ -n "$FRAME" ]; then pass "config window framed"; else fail "config window has no frame"; fi
 check_eq "initial frame border width" "$(border_bw "$FRAME")" "3"
-check_eq "initial client border width" "$(border_bw "$W")" "3"
+check_eq "initial client border width" "$(border_bw "$W")" "0"
 check_eq "initial active window" "$(active_window)" "$W"
 FX=$(win_geom_part "$FRAME" 3)
 FY=$(win_geom_part "$FRAME" 4)
@@ -51,7 +51,7 @@ check_eq "valid reload window desktop" "$(win_desktop "$W")" "1"
 check_eq "valid reload window mapped" "$(map_of "$W")" "2"
 check_eq "valid reload active window" "$(active_window)" "$W"
 check_eq "valid reload frame border width" "$(border_bw "$FRAME")" "2"
-check_eq "valid reload client border width" "$(border_bw "$W")" "2"
+check_eq "valid reload client border width" "$(border_bw "$W")" "0"
 check_contains "valid reload summary" "$(cat "$BASE/allinwm.log")" \
   "config reloaded (terminal=xterm -fa Monospace -fs 10, desktops=2, gap=0, status=ok: config loaded)"
 FX=$(win_geom_part "$FRAME" 3)
@@ -110,7 +110,7 @@ check_eq "oversized config desktop count" "$(num_desktops)" "3"
 check_eq "oversized config current desktop" "$(current_desktop)" "1"
 check_eq "oversized config window desktop" "$(win_desktop "$W")" "1"
 check_eq "oversized config frame border width" "$(border_bw "$FRAME")" "1"
-check_eq "oversized config client border width" "$(border_bw "$W")" "1"
+check_eq "oversized config client border width" "$(border_bw "$W")" "0"
 check_contains "oversized config summary" "$LOG" \
   "config reloaded (terminal=xterm -fa Monospace -fs 10, desktops=3, gap=0, status=ok: config loaded)"
 FX=$(win_geom_part "$FRAME" 3)
