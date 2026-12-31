@@ -278,9 +278,9 @@ fn becomeWm(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, screen_num: c_in
             setupEwmh(conn, screen);
             initXkb(conn);
             grabKeys(conn, screen.root);
-            // Root wheel buttons: optional desktop switching (handler checks config).
-            _ = c.xcb_grab_button(conn, 0, screen.root, c.XCB_EVENT_MASK_BUTTON_PRESS, c.XCB_GRAB_MODE_ASYNC, c.XCB_GRAB_MODE_ASYNC, c.XCB_NONE, c.XCB_NONE, 4, c.XCB_MOD_MASK_ANY);
-            _ = c.xcb_grab_button(conn, 0, screen.root, c.XCB_EVENT_MASK_BUTTON_PRESS, c.XCB_GRAB_MODE_ASYNC, c.XCB_GRAB_MODE_ASYNC, c.XCB_NONE, c.XCB_NONE, 5, c.XCB_MOD_MASK_ANY);
+            // Desktop-background scroll switches workspaces only when enabled; no global
+            // button 4-7 grabs (they would steal app scrolling). Root BUTTON_PRESS mask
+            // already delivers background-wheel events when the pointer is on root.
             return wm_s_atom;
         }
         std.c.free(err);
@@ -3838,8 +3838,12 @@ fn handleButtonPress(
             const mode: DragMode = if (e.detail == 1) .move else .resize;
             if (startFrameDrag(conn, screen, clients, target, e.root_x, e.root_y, mode, drag_win, drag_frame, drag_mode, drag_start_rx, drag_start_ry, drag_start_x, drag_start_y, drag_start_w, drag_start_h)) return;
         }
+        // Sync grab (buttons 1-3 on managed clients): replay so the app also receives the click.
+        _ = c.xcb_allow_events(conn, c.XCB_ALLOW_REPLAY_POINTER, e.time);
+        _ = c.xcb_flush(conn);
+        return;
     }
-    _ = c.xcb_allow_events(conn, c.XCB_ALLOW_REPLAY_POINTER, e.time);
+    // Non-sync-grab events (root background, etc.): do not replay.
     _ = c.xcb_flush(conn);
 }
 
