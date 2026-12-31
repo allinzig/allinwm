@@ -105,13 +105,23 @@ const shell_cmd = args.Command{
     .run = runShellCmd,
 };
 
+fn runCtlCmd(ctx: *args.Context) !u8 {
+    return runCtl(ctx.positionals);
+}
+
+const ctl_cmd = args.Command{
+    .name = "ctl",
+    .about = "Control/query a running allinwm instance",
+    .run = runCtlCmd,
+};
+
 const root = args.Command{
     .name = "allinwm",
     .about = "AllinWM - X11 window manager & compositor (default: wm)",
     .flags = &.{
         .{ .name = "replace", .kind = .bool, .about = "Replace existing WM on WM_S0" },
     },
-    .commands = &.{ &comp_cmd, &shell_cmd },
+    .commands = &.{ &comp_cmd, &shell_cmd, &ctl_cmd },
     .run = runWm,
 };
 
@@ -124,7 +134,7 @@ pub fn main(init: std.process.Init) !void {
     // workaround: climux/args treats -h/--help as bool flag but doesn't trigger help for commands with run().
     const buf = init.arena.allocator().alloc([]const u8, raw.len) catch {
         std.debug.print("allinwm: out of memory parsing arguments\n", .{});
-        return;
+        std.process.exit(1);
     };
     var n: usize = 0;
     var help = false;
@@ -144,6 +154,10 @@ pub fn main(init: std.process.Init) !void {
             help = true;
             continue;
         }
+        if (cmd != null and (std.mem.eql(u8, s, "comp") or std.mem.eql(u8, s, "ctl") or std.mem.eql(u8, s, "shell"))) {
+            std.debug.print("allinwm: multiple modes specified: {s}\n", .{s});
+            std.process.exit(1);
+        }
         if (cmd == null and std.mem.eql(u8, s, "comp")) cmd = s;
         if (cmd == null and std.mem.eql(u8, s, "ctl")) {
             cmd = s;
@@ -159,18 +173,28 @@ pub fn main(init: std.process.Init) !void {
             n += 1;
             continue;
         }
-        if (saw_ctl and ctl_n < ctl_args.len) {
+        if (saw_ctl) {
+            if (ctl_n >= ctl_args.len) {
+                std.debug.print("allinwm: too many ctl arguments\n", .{});
+                std.process.exit(1);
+            }
             ctl_args[ctl_n] = s;
             ctl_n += 1;
         }
-        if (saw_shell and shell_mode == null) {
-            if (std.mem.eql(u8, s, "--actions") or std.mem.eql(u8, s, "actions") or
+        if (saw_shell) {
+            const is_shell_mode = std.mem.eql(u8, s, "--actions") or std.mem.eql(u8, s, "actions") or
                 std.mem.eql(u8, s, "--help-overlay") or std.mem.eql(u8, s, "help") or
                 std.mem.eql(u8, s, "--switcher") or std.mem.eql(u8, s, "switcher") or
-                std.mem.eql(u8, s, "--overview") or std.mem.eql(u8, s, "overview"))
-            {
-                shell_mode = s;
+                std.mem.eql(u8, s, "--overview") or std.mem.eql(u8, s, "overview");
+            if (!is_shell_mode) {
+                std.debug.print("allinwm: unknown shell argument: {s}\n", .{s});
+                std.process.exit(1);
             }
+            if (shell_mode != null) {
+                std.debug.print("allinwm: multiple shell modes specified\n", .{});
+                std.process.exit(1);
+            }
+            shell_mode = s;
         }
         buf[n] = s;
         n += 1;
