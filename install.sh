@@ -273,24 +273,17 @@ fi
 
 session_tmp="$tmpdir/allinwm.desktop"
 exec_path="$INSTALL_DIR/allinwm-session"
-tryexec_path="$INSTALL_DIR/allinwm"
 # Desktop entry quoting rules: quote arguments and escape special characters.
 desktop_quote_exec() {
     q_escaped=$(printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' -e 's/`/\\`/g' -e 's/\$/\\$/g' -e 's/%/%%/g')
     printf '"%s"' "$q_escaped"
 }
-desktop_quote_path() {
-    q_escaped=$(printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' -e 's/`/\\`/g' -e 's/\$/\\$/g')
-    printf '"%s"' "$q_escaped"
-}
 exec_escaped=$(desktop_quote_exec "$exec_path")
-tryexec_escaped=$(desktop_quote_path "$tryexec_path")
 cat > "$session_tmp" <<EOF
 [Desktop Entry]
 Name=AllinWM
 Comment=Modular Zig X11 window manager
 Exec=$exec_escaped
-TryExec=$tryexec_escaped
 Type=Application
 DesktopNames=AllinWM
 X-GDM-SessionRegisters=true

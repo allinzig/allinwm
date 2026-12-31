@@ -2867,7 +2867,9 @@ fn manageWindow(conn: *c.xcb_connection_t, clients: *model.ClientList, win: c.xc
     }
     syncWindowTitle(conn, clients, win);
     if (!skip_focus) {
-        _ = c.xcb_grab_button(conn, 0, win, c.XCB_EVENT_MASK_BUTTON_PRESS, c.XCB_GRAB_MODE_SYNC, c.XCB_GRAB_MODE_ASYNC, c.XCB_NONE, c.XCB_NONE, c.XCB_BUTTON_INDEX_ANY, c.XCB_MOD_MASK_ANY);
+        for ([_]u8{ c.XCB_BUTTON_INDEX_1, c.XCB_BUTTON_INDEX_2, c.XCB_BUTTON_INDEX_3 }) |btn| {
+            _ = c.xcb_grab_button(conn, 0, win, c.XCB_EVENT_MASK_BUTTON_PRESS, c.XCB_GRAB_MODE_SYNC, c.XCB_GRAB_MODE_ASYNC, c.XCB_NONE, c.XCB_NONE, btn, c.XCB_MOD_MASK_ANY);
+        }
     }
     var result_focus: c.xcb_window_t = 0;
     if (!skip_focus and visible) {
@@ -3107,7 +3109,9 @@ fn unmanageWindow(conn: *c.xcb_connection_t, clients: *model.ClientList, win: c.
         if (clients.state(win)) |st| {
             if (st.hidden) return focused;
         }
-        _ = c.xcb_ungrab_button(conn, c.XCB_BUTTON_INDEX_ANY, win, c.XCB_MOD_MASK_ANY);
+        for ([_]u8{ c.XCB_BUTTON_INDEX_1, c.XCB_BUTTON_INDEX_2, c.XCB_BUTTON_INDEX_3 }) |btn| {
+            _ = c.xcb_ungrab_button(conn, btn, win, c.XCB_MOD_MASK_ANY);
+        }
     }
 
     if (clients.frameOf(win)) |frame| {
