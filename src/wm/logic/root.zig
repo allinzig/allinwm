@@ -2,7 +2,9 @@ const std = @import("std");
 const model = @import("model");
 
 pub const config = @import("config.zig");
-pub const restart = @import("restart.zig");pub const layout = @import("layout.zig");
+pub const toml = @import("toml.zig");
+pub const restart = @import("restart.zig");
+pub const layout = @import("layout.zig");
 
 
 pub fn clampSize(value: u16, min: u16) u16 {
@@ -1544,6 +1546,7 @@ test "applySizeHints ignores base when has_base is false" {
 
 test {
     std.testing.refAllDecls(config);
+    std.testing.refAllDecls(toml);
 }
 
 test "centeredPlacement centers window in workarea" {
