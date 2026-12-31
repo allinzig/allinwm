@@ -7,17 +7,24 @@ if [ -n "${DISPLAY:-}" ] && [ -n "${XAUTHORITY:-}" ] && [ "${XAUTHORITY}" != "${
     tmp=$(mktemp "${TMPDIR:-/tmp}/allinwm-xauth.XXXXXX" 2>/dev/null) || tmp=""
     merged=$(mktemp "${HOME}/.Xauthority.allinwm.XXXXXX" 2>/dev/null) || merged=""
     if [ -n "$tmp" ] && [ -n "$merged" ] && xauth -f "$XAUTHORITY" nextract - "$DISPLAY" >"$tmp" 2>/dev/null && [ -s "$tmp" ]; then
+        merge_ready=1
         if [ -f "$HOME/.Xauthority" ]; then
-            cp "$HOME/.Xauthority" "$merged" 2>/dev/null || :
+            if ! cp "$HOME/.Xauthority" "$merged" 2>/dev/null; then
+                merge_ready=0
+            fi
         else
-            : >"$merged"
+            if ! : >"$merged" 2>/dev/null; then
+                merge_ready=0
+            fi
         fi
-        chmod 600 "$merged" 2>/dev/null || true
-        if xauth -f "$merged" nmerge - <"$tmp" 2>/dev/null; then
+        if [ "$merge_ready" -eq 1 ]; then
             chmod 600 "$merged" 2>/dev/null || true
-            if mv -f "$merged" "$HOME/.Xauthority" 2>/dev/null; then
-                export XAUTHORITY="$HOME/.Xauthority"
-                merged=""
+            if xauth -f "$merged" nmerge - <"$tmp" 2>/dev/null; then
+                chmod 600 "$merged" 2>/dev/null || true
+                if mv -f "$merged" "$HOME/.Xauthority" 2>/dev/null; then
+                    export XAUTHORITY="$HOME/.Xauthority"
+                    merged=""
+                fi
             fi
         fi
     fi
@@ -25,18 +32,57 @@ if [ -n "${DISPLAY:-}" ] && [ -n "${XAUTHORITY:-}" ] && [ "${XAUTHORITY}" != "${
     [ -z "$merged" ] || rm -f "$merged" 2>/dev/null || true
 fi
 
+start_comp=1
+case "${ALLINWM_START_COMP:-1}" in
+    0|false|no|off)
+        start_comp=0
+        ;;
+esac
+comp_extra=""
+for arg in "$@"; do
+    if [ "$arg" = "--" ]; then
+        break
+    fi
+    case "$arg" in
+        comp|ctl|shell|help|version|--help|-h|--version|-V)
+            start_comp=0
+            ;;
+        --replace)
+            comp_extra="--replace"
+            ;;
+    esac
+done
+
 comp_pid=""
+wm_pid=""
 cleanup() {
+    if [ -n "$wm_pid" ]; then
+        kill "$wm_pid" 2>/dev/null || true
+    fi
     if [ -n "$comp_pid" ]; then
         kill "$comp_pid" 2>/dev/null || true
+    fi
+    if [ -n "$wm_pid" ]; then
+        wait "$wm_pid" 2>/dev/null || true
+        wm_pid=""
+    fi
+    if [ -n "$comp_pid" ]; then
         wait "$comp_pid" 2>/dev/null || true
         comp_pid=""
     fi
 }
-trap cleanup EXIT INT TERM HUP
+on_signal() {
+    trap - EXIT INT TERM HUP
+    cleanup
+    exit "$1"
+}
+trap cleanup EXIT
+trap 'on_signal 130' INT
+trap 'on_signal 143' TERM
+trap 'on_signal 129' HUP
 
 # Start compositor (optional) before WM takes over as session leader.
-if [ "${ALLINWM_START_COMP:-1}" = "1" ]; then
+if [ "$start_comp" -eq 1 ]; then
     log_dir="${XDG_STATE_HOME:-$HOME/.local/state}/allinwm"
     if mkdir -p "$log_dir" 2>/dev/null; then
         chmod 700 "$log_dir" 2>/dev/null || true
@@ -44,10 +90,19 @@ if [ "${ALLINWM_START_COMP:-1}" = "1" ]; then
     else
         comp_log="/dev/null"
     fi
-    allinwm comp >"$comp_log" 2>&1 &
+    if [ -n "$comp_extra" ]; then
+        allinwm comp "$comp_extra" >"$comp_log" 2>&1 &
+    else
+        allinwm comp >"$comp_log" 2>&1 &
+    fi
     comp_pid=$!
 fi
 
-allinwm
+allinwm &
+wm_pid=$!
+wait "$wm_pid"
 status=$?
+wm_pid=""
+cleanup
+trap - EXIT
 exit "$status"
