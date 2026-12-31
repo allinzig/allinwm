@@ -44,6 +44,24 @@ for i in $(seq 1 "$N"); do
   PIDS="$PIDS $!"
 done
 sleep 2
+verify_failed=0
+CLIENT_LOGS=$(grep -l '^window=0x' "$BASE"/c*.log 2>/dev/null | wc -l || true)
+if [ "${CLIENT_LOGS:-0}" -lt "$N" ]; then
+  echo "soak-smoke: FAIL (only ${CLIENT_LOGS:-0}/$N client logs have window ids)" >&2
+  verify_failed=1
+fi
+if command -v xprop >/dev/null 2>&1; then
+  MANAGED=$(DISPLAY="$D" xprop -root -notype _NET_CLIENT_LIST 2>/dev/null | grep -o '0x[0-9a-fA-F]*' | wc -l || true)
+  if [ "${MANAGED:-0}" -lt "$N" ]; then
+    echo "soak-smoke: FAIL (only ${MANAGED:-0}/$N clients in _NET_CLIENT_LIST)" >&2
+    verify_failed=1
+  fi
+fi
+if [ "$verify_failed" -ne 0 ]; then
+  KEEP_BASE=1
+  tail -20 "$BASE/wm.log" >&2 || true
+  exit 1
+fi
 for p in $PIDS; do kill "$p" 2>/dev/null || true; done
 sleep 2
 

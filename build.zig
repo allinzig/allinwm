@@ -15,6 +15,7 @@ pub fn build(b: *std.Build) void {
     const shared = b.addModule("shared", .{
         .root_source_file = b.path("src/shared/root.zig"),
         .target = target,
+        .optimize = optimize,
         .imports = &.{
             .{ .name = "build_options", .module = options.createModule() },
         },
@@ -24,10 +25,12 @@ pub fn build(b: *std.Build) void {
     const wm_model = b.addModule("wm_model", .{
         .root_source_file = b.path("src/wm/model/root.zig"),
         .target = target,
+        .optimize = optimize,
     });
     const wm_logic = b.addModule("wm_logic", .{
         .root_source_file = b.path("src/wm/logic/root.zig"),
         .target = target,
+        .optimize = optimize,
         .imports = &.{
             .{ .name = "shared", .module = shared },
             .{ .name = "model", .module = wm_model },
@@ -36,6 +39,7 @@ pub fn build(b: *std.Build) void {
     const wm_x11 = b.addModule("wm_x11", .{
         .root_source_file = b.path("src/wm/x11/root.zig"),
         .target = target,
+        .optimize = optimize,
         .link_libc = true,
         .imports = &.{
             .{ .name = "shared", .module = shared },
@@ -54,10 +58,12 @@ pub fn build(b: *std.Build) void {
     const comp_model = b.addModule("comp_model", .{
         .root_source_file = b.path("src/comp/model/root.zig"),
         .target = target,
+        .optimize = optimize,
     });
     const comp_logic = b.addModule("comp_logic", .{
         .root_source_file = b.path("src/comp/logic/root.zig"),
         .target = target,
+        .optimize = optimize,
         .imports = &.{
             .{ .name = "shared", .module = shared },
         },
@@ -65,6 +71,7 @@ pub fn build(b: *std.Build) void {
     const comp_x11 = b.addModule("comp_x11", .{
         .root_source_file = b.path("src/comp/x11/root.zig"),
         .target = target,
+        .optimize = optimize,
         .link_libc = true,
         .imports = &.{
             .{ .name = "shared", .module = shared },
@@ -89,6 +96,7 @@ pub fn build(b: *std.Build) void {
     const shell_x11 = b.addModule("shell_x11", .{
         .root_source_file = b.path("src/shell/x11/root.zig"),
         .target = target,
+        .optimize = optimize,
         .link_libc = true,
         .imports = &.{
             .{ .name = "shared", .module = shared },
@@ -137,7 +145,8 @@ pub fn build(b: *std.Build) void {
         .name = "allinwm",
         .root_module = main_mod,
     });
-    const link = b.addSystemCommand(&.{ "gcc", "-o" });
+    const cc = b.graph.environ_map.get("CC") orelse "gcc";
+    const link = b.addSystemCommand(&.{ cc, "-o" });
     const bin = link.addOutputFileArg("allinwm");
     link.addFileArg(obj.getEmittedBin());
     link.addArgs(&.{
@@ -156,10 +165,10 @@ pub fn build(b: *std.Build) void {
     b.getInstallStep().dependOn(&install_session.step);
 
     const run_step = b.step("run", "Run allinwm");
-    const run_cmd = b.addSystemCommand(&.{"./zig-out/bin/allinwm"});
-    run_cmd.step.dependOn(&install_bin.step);
-    run_step.dependOn(&run_cmd.step);
+    const run_cmd = std.Build.Step.Run.create(b, "run allinwm");
+    run_cmd.addFileArg(bin);
     if (b.args) |args| run_cmd.addArgs(args);
+    run_step.dependOn(&run_cmd.step);
 
     const test_step = b.step("test", "Run unit tests");
     const shared_tests = b.addTest(.{ .root_module = shared });
@@ -177,8 +186,7 @@ pub fn build(b: *std.Build) void {
 
 fn gitVersion(b: *std.Build) []const u8 {
     var code: u8 = undefined;
-    const cmd = b.fmt("git -C '{s}' describe --tags --always --dirty 2>/dev/null || true", .{b.pathFromRoot(".")});
-    const out = b.runAllowFail(&.{ "sh", "-c", cmd }, &code, .ignore) catch return "0.0.0-dev";
+    const out = b.runAllowFail(&.{ "git", "-C", b.pathFromRoot("."), "describe", "--tags", "--always", "--dirty" }, &code, .ignore) catch return "0.0.0-dev";
     const v = std.mem.trim(u8, out, " \n\r\t");
     if (v.len == 0) return "0.0.0-dev";
     const trimmed = if (v[0] == 'v') v[1..] else v;

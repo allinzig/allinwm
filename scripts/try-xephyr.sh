@@ -13,6 +13,10 @@ if ! command -v zig >/dev/null 2>&1; then
   echo "FAIL: zig not found. Run ./scripts/preflight.sh for full checks." >&2
   exit 1
 fi
+if ! command -v xdpyinfo >/dev/null 2>&1; then
+  echo "FAIL: xdpyinfo not found. Install x11-utils/xdpyinfo, then rerun." >&2
+  exit 1
+fi
 
 echo "== build =="
 zig build
@@ -28,11 +32,13 @@ cleanup() {
   done
 }
 on_signal() {
+  trap - EXIT INT TERM
   cleanup
-  exit 0
+  exit "$1"
 }
 trap cleanup EXIT
-trap on_signal INT TERM
+trap 'on_signal 130' INT
+trap 'on_signal 143' TERM
 
 ready=0
 for i in $(seq 1 100); do

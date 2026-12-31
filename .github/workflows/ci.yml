@@ -45,5 +45,8 @@ jobs:
       - name: Test
         run: zig build test
 
+      - name: CLI routing
+        run: bash tests/cli-routing.sh
+
       - name: Build (ReleaseSafe baseline)
         run: zig build -Doptimize=ReleaseSafe -Dcpu=baseline

@@ -34,6 +34,7 @@ echo "-- tools --"
 check_cmd zig "build toolchain (pinned by build.zig.zon)"
 check_cmd gcc "linker workaround used by build.zig"
 check_cmd pkg-config "library checks"
+check_cmd xdpyinfo "runtime X11 extension probe (also needed by scripts/try-xephyr.sh)"
 
 echo "-- x11/compositor dev libs --"
 for lib in xcb xcb-keysyms xcb-randr xcb-xinput xcb-composite xcb-damage xcb-xfixes xcb-render xcb-shape xcb-dri3 xcb-present xkbcommon xkbcommon-x11 egl glesv2 gbm libdrm; do
@@ -43,9 +44,13 @@ done
 echo "-- X11 extension/runtime readiness (compositor) --"
 # Required for compositor: XComposite, XDamage, XFixes, XRender. DRI3/EGL preferred (fallback exists).
 if [ -n "${DISPLAY:-}" ] && command -v xdpyinfo >/dev/null 2>&1; then
-  exts="$(xdpyinfo 2>/dev/null || true)"
+  exts="$(xdpyinfo 2>/dev/null | awk '
+    /^number of extensions:/ { in_ext = 1; next }
+    in_ext && /^[[:space:]]+[^[:space:]]/ { print $1; next }
+    in_ext { exit }
+  ' || true)"
   for ext in Composite DAMAGE XFIXES RENDER DRI3; do
-    if printf '%s\n' "$exts" | grep -q "$ext"; then
+    if printf '%s\n' "$exts" | grep -Fxq "$ext"; then
       pass "X11 extension $ext visible on ${DISPLAY}"
     else
       if [ "$ext" = "DRI3" ]; then

@@ -17,6 +17,9 @@ zig build
 echo "== zig build test =="
 zig build test
 
+echo "== cli routing =="
+bash tests/cli-routing.sh
+
 echo "== xephyr suites =="
 bash tests/xephyr/run.sh
 

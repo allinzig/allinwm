@@ -42,11 +42,14 @@ jobs:
       - name: Build
         run: zig build -Doptimize=ReleaseSafe -Dcpu=baseline
 
+      - name: Test
+        run: zig build test
+
       - name: Package
         run: |
           mkdir -p dist
-          cp zig-out/bin/allinwm README.md dist/
-          tar -C dist -czf "allinwm-${GITHUB_REF_NAME}-linux-x86_64.tar.gz" allinwm README.md
+          cp zig-out/bin/allinwm README.md session/allinwm-session session/allinwm.desktop dist/
+          tar -C dist -czf "allinwm-${GITHUB_REF_NAME}-linux-x86_64.tar.gz" allinwm README.md allinwm-session allinwm.desktop
           sha256sum "allinwm-${GITHUB_REF_NAME}-linux-x86_64.tar.gz" > "allinwm-${GITHUB_REF_NAME}-linux-x86_64.tar.gz.sha256"
 
       - name: Release

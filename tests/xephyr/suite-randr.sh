@@ -5,6 +5,7 @@ SUITE=randr
 source "$(dirname "$0")/common.sh"
 
 wa4() { workarea | cut -d, -f1-4 | tr -d ' '; }
+blocked() { echo "BLOCKED: $*"; exit 77; }
 
 wait_wa() {
   local want=$1 i
@@ -20,13 +21,11 @@ check_eq "initial workarea" "$(wa4)" "0,0,1024,600"
 
 OUT=$(xrandr --query 2>/dev/null | awk '/ connected/{print $1; exit}')
 if [ -z "$OUT" ]; then
-  echo "BLOCKED: no connected RandR output reported by xrandr; skipping mode change checks"
-  common_finish
+  blocked "no connected RandR output reported by xrandr; skipping mode change checks"
 fi
 
 if ! xrandr --query 2>/dev/null | grep -Fq "800x600"; then
-  echo "BLOCKED: RandR output $OUT has no 800x600 mode; skipping mode change checks"
-  common_finish
+  blocked "RandR output $OUT has no 800x600 mode; skipping mode change checks"
 fi
 
 # Normal client that will be pushed off-screen by the smaller mode.
@@ -66,14 +65,12 @@ check_eq "fullscreen frame before randr" "$(geom_of "$FULL_F")" "1024x600+0+0"
 check_eq "fullscreen client before randr" "$(geom_at "$FULL_W")" "0,0,1024,600"
 
 if ! xrandr --output "$OUT" --mode 800x600 2>/dev/null; then
-  echo "BLOCKED: failed to switch RandR output $OUT to 800x600"
-  common_finish
+  blocked "failed to switch RandR output $OUT to 800x600"
 fi
 
 if ! wait_wa "0,0,800,600"; then
   if ! xrandr --query 2>/dev/null | grep -Fq "800x600"; then
-    echo "BLOCKED: RandR mode 800x600 did not take effect"
-    common_finish
+    blocked "RandR mode 800x600 did not take effect"
   fi
   fail "workarea did not update after RandR mode change: got '$(wa4)' want '0,0,800,600'"
 fi

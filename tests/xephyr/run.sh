@@ -9,8 +9,12 @@ for suite in suite-lifecycle.sh suite-config.sh suite-dialogs.sh suite-shutdown.
     echo "=== $suite PASS ==="
   else
     code=$?
-    echo "=== $suite FAIL ($code) ==="
-    failed=1
+    if [ "$code" -eq 77 ]; then
+      echo "=== $suite BLOCKED (skip) ==="
+    else
+      echo "=== $suite FAIL ($code) ==="
+      failed=1
+    fi
   fi
 done
 exit "$failed"
