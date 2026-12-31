@@ -966,7 +966,26 @@ fn readRootStatus(conn: *c.xcb_connection_t, root: c.xcb_window_t, atoms: *const
 }
 
 fn drawText(conn: *c.xcb_connection_t, drawable: c.xcb_drawable_t, gc: c.xcb_gc_t, x: i16, y: i16, text: []const u8) void {
-    if (text.len == 0) return;
-    const max_len: usize = @min(text.len, 255);
-    _ = c.xcb_image_text_8(conn, @intCast(max_len), drawable, gc, x, y, text.ptr);
+    var buf: [255]u8 = undefined;
+    var out_len: usize = 0;
+    var i: usize = 0;
+    while (i < text.len and out_len < buf.len) {
+        const b = text[i];
+        if (b < 0x20 or b == 0x7f) {
+            i += 1;
+            continue;
+        }
+        if (b < 0x80) {
+            buf[out_len] = b;
+            out_len += 1;
+            i += 1;
+            continue;
+        }
+        const seq_len = std.unicode.utf8ByteSequenceLength(b) catch 1;
+        buf[out_len] = '?';
+        out_len += 1;
+        i += @min(seq_len, text.len - i);
+    }
+    if (out_len == 0) return;
+    _ = c.xcb_image_text_8(conn, @intCast(out_len), drawable, gc, x, y, &buf);
 }
