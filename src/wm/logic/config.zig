@@ -57,6 +57,32 @@ pub fn parseGap(s: []const u8) ?u32 {
     return n;
 }
 
+pub const min_dwindle_ratio: f32 = 0.15;
+pub const max_dwindle_ratio: f32 = 0.85;
+pub const default_dwindle_ratio: f32 = 0.5;
+
+pub fn parseDwindleRatio(s: []const u8) ?f32 {
+    if (s.len == 0) return null;
+    if (s[0] == '+' or s[0] == '-') return null;
+    for (s) |ch| {
+        if (ch == '_') return null;
+        if (!((ch >= '0' and ch <= '9') or ch == '.')) return null;
+    }
+    // reject multiple dots
+    var dots: usize = 0;
+    for (s) |ch| if (ch == '.') { dots += 1; };
+    if (dots > 1) return null;
+    const v = std.fmt.parseFloat(f32, s) catch return null;
+    if (!std.math.isFinite(v)) return null;
+    if (v < min_dwindle_ratio or v > max_dwindle_ratio) return null;
+    return v;
+}
+
+pub fn parseLayoutModeName(s: []const u8) ?@import("layout.zig").LayoutMode {
+    return @import("layout.zig").LayoutMode.fromName(s);
+}
+
+
 pub const TerminalCommandLenDecision = enum {
     /// Empty value: keep/reset to default terminal command.
     use_default,
@@ -495,4 +521,26 @@ test "keysymFromName maps common keys and aliases" {
     try std.testing.expectEqual(@as(?u32, 0xffbe), keysymFromName("F1"));
     try std.testing.expectEqual(@as(?u32, 0xffe0), keysymFromName("F35"));
     try std.testing.expectEqual(@as(?u32, null), keysymFromName("F36"));
+}
+
+test "parseDwindleRatio validates range and format" {
+    try std.testing.expect(parseDwindleRatio("0.5") != null);
+    try std.testing.expect(parseDwindleRatio("0.15") != null);
+    try std.testing.expect(parseDwindleRatio("0.85") != null);
+    try std.testing.expect(parseDwindleRatio("+0.5") == null);
+    try std.testing.expect(parseDwindleRatio("-0.5") == null);
+    try std.testing.expect(parseDwindleRatio("0_5") == null);
+    try std.testing.expect(parseDwindleRatio("0.14") == null);
+    try std.testing.expect(parseDwindleRatio("0.86") == null);
+    try std.testing.expect(parseDwindleRatio("abc") == null);
+    try std.testing.expect(parseDwindleRatio("") == null);
+    try std.testing.expect(parseDwindleRatio("1") == null);
+}
+
+test "parseLayoutModeName accepts known modes" {
+    try std.testing.expect(parseLayoutModeName("dwindle") != null);
+    try std.testing.expect(parseLayoutModeName("monocle") != null);
+    try std.testing.expect(parseLayoutModeName("floating") != null);
+    try std.testing.expect(parseLayoutModeName("next") == null);
+    try std.testing.expect(parseLayoutModeName("Dwindle") == null);
 }

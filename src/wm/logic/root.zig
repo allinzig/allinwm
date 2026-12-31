@@ -963,6 +963,20 @@ pub const ActionKind = enum {
     snap_bottom,
     snap_max,
     snap_cycle,
+    layout_dwindle,
+    layout_monocle,
+    layout_floating,
+    layout_next,
+    toggle_floating,
+    toggle_split,
+    swap_left,
+    swap_right,
+    swap_up,
+    swap_down,
+    resize_split_left,
+    resize_split_right,
+    resize_split_up,
+    resize_split_down,
 };
 
 pub const Action = struct {
@@ -1047,6 +1061,20 @@ pub fn actionName(kind: ActionKind) []const u8 {
         .snap_bottom => "snap_bottom",
         .snap_max => "snap_max",
         .snap_cycle => "snap_cycle",
+        .layout_dwindle => "layout_dwindle",
+        .layout_monocle => "layout_monocle",
+        .layout_floating => "layout_floating",
+        .layout_next => "layout_next",
+        .toggle_floating => "toggle_floating",
+        .toggle_split => "toggle_split",
+        .swap_left => "swap_left",
+        .swap_right => "swap_right",
+        .swap_up => "swap_up",
+        .swap_down => "swap_down",
+        .resize_split_left => "resize_split_left",
+        .resize_split_right => "resize_split_right",
+        .resize_split_up => "resize_split_up",
+        .resize_split_down => "resize_split_down",
     };
 }
 
@@ -1086,6 +1114,20 @@ pub fn actionFromName(name: []const u8) ?Action {
     if (std.mem.eql(u8, name, "snap_bottom")) return .{ .kind = .snap_bottom };
     if (std.mem.eql(u8, name, "snap_max")) return .{ .kind = .snap_max };
     if (std.mem.eql(u8, name, "snap_cycle")) return .{ .kind = .snap_cycle };
+    if (std.mem.eql(u8, name, "layout_dwindle")) return .{ .kind = .layout_dwindle };
+    if (std.mem.eql(u8, name, "layout_monocle")) return .{ .kind = .layout_monocle };
+    if (std.mem.eql(u8, name, "layout_floating")) return .{ .kind = .layout_floating };
+    if (std.mem.eql(u8, name, "layout_next")) return .{ .kind = .layout_next };
+    if (std.mem.eql(u8, name, "toggle_floating")) return .{ .kind = .toggle_floating };
+    if (std.mem.eql(u8, name, "toggle_split")) return .{ .kind = .toggle_split };
+    if (std.mem.eql(u8, name, "swap_left")) return .{ .kind = .swap_left };
+    if (std.mem.eql(u8, name, "swap_right")) return .{ .kind = .swap_right };
+    if (std.mem.eql(u8, name, "swap_up")) return .{ .kind = .swap_up };
+    if (std.mem.eql(u8, name, "swap_down")) return .{ .kind = .swap_down };
+    if (std.mem.eql(u8, name, "resize_split_left")) return .{ .kind = .resize_split_left };
+    if (std.mem.eql(u8, name, "resize_split_right")) return .{ .kind = .resize_split_right };
+    if (std.mem.eql(u8, name, "resize_split_up")) return .{ .kind = .resize_split_up };
+    if (std.mem.eql(u8, name, "resize_split_down")) return .{ .kind = .resize_split_down };
     if (std.mem.eql(u8, name, "scratchpad")) return .{ .kind = .scratchpad_toggle };
     if (std.mem.eql(u8, name, "ws_next")) return .{ .kind = .ws_next };
     if (std.mem.eql(u8, name, "ws_prev")) return .{ .kind = .ws_prev };

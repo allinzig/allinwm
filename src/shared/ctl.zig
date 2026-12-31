@@ -9,6 +9,11 @@ pub const Cmd = enum(u32) {
     ws_next = 6,
     ws_prev = 7,
     restart = 8,
+    layout = 9,
+    toggle_floating = 10,
+    toggle_split = 11,
+    swap = 12,
+    resize_split = 13,
     _,
 };
 
@@ -28,6 +33,14 @@ pub const Action = union(enum) {
     focus_window: u32,
     ws_next,
     ws_prev,
+    /// 0=dwindle 1=monocle 2=floating 3=next
+    layout: u32,
+    toggle_floating,
+    toggle_split,
+    /// 0=left 1=right 2=up 3=down
+    swap: u32,
+    /// 0=left 1=right 2=up 3=down
+    resize_split: u32,
 };
 
 fn allAsciiDigits(s: []const u8) bool {
@@ -44,6 +57,22 @@ fn allHexDigits(s: []const u8) bool {
         if (!((ch >= '0' and ch <= '9') or (ch >= 'a' and ch <= 'f') or (ch >= 'A' and ch <= 'F'))) return false;
     }
     return true;
+}
+
+fn parseDirection(s: []const u8) ?u32 {
+    if (std.mem.eql(u8, s, "left")) return 0;
+    if (std.mem.eql(u8, s, "right")) return 1;
+    if (std.mem.eql(u8, s, "up")) return 2;
+    if (std.mem.eql(u8, s, "down")) return 3;
+    return null;
+}
+
+fn parseLayoutArg(s: []const u8) ?u32 {
+    if (std.mem.eql(u8, s, "dwindle")) return 0;
+    if (std.mem.eql(u8, s, "monocle")) return 1;
+    if (std.mem.eql(u8, s, "floating")) return 2;
+    if (std.mem.eql(u8, s, "next")) return 3;
+    return null;
 }
 
 pub fn parse(args: []const []const u8) ParseError!Action {
@@ -76,6 +105,32 @@ pub fn parse(args: []const []const u8) ParseError!Action {
     if (std.mem.eql(u8, cmd, "ws-prev")) {
         if (args.len != 1) return error.InvalidArg;
         return .ws_prev;
+    }
+    if (std.mem.eql(u8, cmd, "toggle-floating")) {
+        if (args.len != 1) return error.InvalidArg;
+        return .toggle_floating;
+    }
+    if (std.mem.eql(u8, cmd, "toggle-split")) {
+        if (args.len != 1) return error.InvalidArg;
+        return .toggle_split;
+    }
+    if (std.mem.eql(u8, cmd, "layout")) {
+        if (args.len < 2) return error.MissingArg;
+        if (args.len != 2) return error.InvalidArg;
+        const n = parseLayoutArg(args[1]) orelse return error.InvalidArg;
+        return .{ .layout = n };
+    }
+    if (std.mem.eql(u8, cmd, "swap")) {
+        if (args.len < 2) return error.MissingArg;
+        if (args.len != 2) return error.InvalidArg;
+        const n = parseDirection(args[1]) orelse return error.InvalidArg;
+        return .{ .swap = n };
+    }
+    if (std.mem.eql(u8, cmd, "resize-split")) {
+        if (args.len < 2) return error.MissingArg;
+        if (args.len != 2) return error.InvalidArg;
+        const n = parseDirection(args[1]) orelse return error.InvalidArg;
+        return .{ .resize_split = n };
     }
     if (std.mem.eql(u8, cmd, "switch-desktop")) {
         if (args.len < 2) return error.MissingArg;
@@ -117,6 +172,11 @@ pub fn toWire(action: Action) ?struct { cmd: Cmd, arg: u32 } {
         .focus_window => |w| .{ .cmd = .focus_window, .arg = w },
         .ws_next => .{ .cmd = .ws_next, .arg = 0 },
         .ws_prev => .{ .cmd = .ws_prev, .arg = 0 },
+        .layout => |n| .{ .cmd = .layout, .arg = n },
+        .toggle_floating => .{ .cmd = .toggle_floating, .arg = 0 },
+        .toggle_split => .{ .cmd = .toggle_split, .arg = 0 },
+        .swap => |n| .{ .cmd = .swap, .arg = n },
+        .resize_split => |n| .{ .cmd = .resize_split, .arg = n },
     };
 }
 
@@ -167,4 +227,41 @@ test "toWire maps actions" {
     try std.testing.expectEqual(Cmd.ws_next, n.cmd);
     const p = toWire(.ws_prev).?;
     try std.testing.expectEqual(Cmd.ws_prev, p.cmd);
+}
+
+test "parse layout and tiling actions" {
+    try std.testing.expectEqual(Action{ .layout = 0 }, try parse(&.{ "layout", "dwindle" }));
+    try std.testing.expectEqual(Action{ .layout = 1 }, try parse(&.{ "layout", "monocle" }));
+    try std.testing.expectEqual(Action{ .layout = 2 }, try parse(&.{ "layout", "floating" }));
+    try std.testing.expectEqual(Action{ .layout = 3 }, try parse(&.{ "layout", "next" }));
+    try std.testing.expectEqual(Action.toggle_floating, try parse(&.{"toggle-floating"}));
+    try std.testing.expectEqual(Action.toggle_split, try parse(&.{"toggle-split"}));
+    try std.testing.expectEqual(Action{ .swap = 0 }, try parse(&.{ "swap", "left" }));
+    try std.testing.expectEqual(Action{ .swap = 1 }, try parse(&.{ "swap", "right" }));
+    try std.testing.expectEqual(Action{ .swap = 2 }, try parse(&.{ "swap", "up" }));
+    try std.testing.expectEqual(Action{ .swap = 3 }, try parse(&.{ "swap", "down" }));
+    try std.testing.expectEqual(Action{ .resize_split = 1 }, try parse(&.{ "resize-split", "right" }));
+    try std.testing.expectError(error.MissingArg, parse(&.{"layout"}));
+    try std.testing.expectError(error.MissingArg, parse(&.{"swap"}));
+    try std.testing.expectError(error.MissingArg, parse(&.{"resize-split"}));
+    try std.testing.expectError(error.InvalidArg, parse(&.{ "layout", "bogus" }));
+    try std.testing.expectError(error.InvalidArg, parse(&.{ "swap", "sideways" }));
+    try std.testing.expectError(error.InvalidArg, parse(&.{ "resize-split", "1" }));
+    try std.testing.expectError(error.InvalidArg, parse(&.{ "layout", "dwindle", "extra" }));
+    try std.testing.expectError(error.InvalidArg, parse(&.{ "toggle-floating", "now" }));
+}
+
+test "toWire maps layout and tiling actions" {
+    const l = toWire(.{ .layout = 3 }).?;
+    try std.testing.expectEqual(Cmd.layout, l.cmd);
+    try std.testing.expectEqual(@as(u32, 3), l.arg);
+    const tf = toWire(.toggle_floating).?;
+    try std.testing.expectEqual(Cmd.toggle_floating, tf.cmd);
+    const ts = toWire(.toggle_split).?;
+    try std.testing.expectEqual(Cmd.toggle_split, ts.cmd);
+    const sw = toWire(.{ .swap = 2 }).?;
+    try std.testing.expectEqual(Cmd.swap, sw.cmd);
+    try std.testing.expectEqual(@as(u32, 2), sw.arg);
+    const rs = toWire(.{ .resize_split = 1 }).?;
+    try std.testing.expectEqual(Cmd.resize_split, rs.cmd);
 }
