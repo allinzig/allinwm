@@ -140,12 +140,12 @@ pub fn run(mode_arg: ?[]const u8) !void {
 
     _ = c.xcb_map_window(conn, window);
     var restore_focus: c.xcb_window_t = 0;
-    var have_restore_focus = false;
+    var restore_revert_to: u8 = c.XCB_INPUT_FOCUS_POINTER_ROOT;
     {
         const focus_cookie = c.xcb_get_input_focus(conn);
         if (c.xcb_get_input_focus_reply(conn, focus_cookie, null)) |focus_reply| {
             restore_focus = focus_reply.*.focus;
-            have_restore_focus = true;
+            restore_revert_to = focus_reply.*.revert_to;
             c.free(focus_reply);
         }
     }
@@ -175,6 +175,7 @@ pub fn run(mode_arg: ?[]const u8) !void {
     }
 
     var dirty = true;
+    var activated = false;
     while (true) {
         if (dirty) {
             draw(conn, window, gc, win_w, win_h, mode, &atoms, screen.*.root, &entries, entry_count, selected, filter[0..filter_len]);
@@ -192,7 +193,10 @@ pub fn run(mode_arg: ?[]const u8) !void {
                 const ks = keysymOf(keysyms, kp.detail, kp.state);
                 if (ks == 0xff1b) break; // Escape
                 if (mode == .switcher) {
-                    if (handleSwitcherKey(conn, screen.*.root, &atoms, ks, kp.state, &entries, &entry_count, &selected, &filter, &filter_len)) break;
+                    if (handleSwitcherKey(conn, screen.*.root, &atoms, ks, kp.state, &entries, &entry_count, &selected, &filter, &filter_len)) {
+                        activated = true;
+                        break;
+                    }
                     dirty = true;
                 } else {
                     if (ks == 'q' or ks == 'Q' or ks == 0xff0d or ks == 0x20) break; // q / Enter / Space
@@ -237,8 +241,8 @@ pub fn run(mode_arg: ?[]const u8) !void {
     }
 
     _ = c.xcb_ungrab_keyboard(conn, c.XCB_CURRENT_TIME);
-    if (have_restore_focus) {
-        _ = c.xcb_set_input_focus(conn, c.XCB_INPUT_FOCUS_POINTER_ROOT, restore_focus, c.XCB_CURRENT_TIME);
+    if (!activated and restore_focus != 0 and restore_focus != window) {
+        _ = c.xcb_set_input_focus(conn, restore_revert_to, restore_focus, c.XCB_CURRENT_TIME);
     }
     _ = c.xcb_free_gc(conn, gc);
     _ = c.xcb_close_font(conn, font);
