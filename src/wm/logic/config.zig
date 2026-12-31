@@ -231,6 +231,7 @@ pub fn parseRuleLine(line: []const u8) RuleParseError!Rule {
             rule.sticky = parseBoolStrict(val) orelse return error.InvalidValue;
         } else if (std.mem.eql(u8, key, "opacity")) {
             const n = std.fmt.parseInt(u8, val, 10) catch return error.InvalidValue;
+            if (n > 100) return error.InvalidValue;
             rule.opacity = n;
         } else {
             return error.InvalidToken;
@@ -261,7 +262,15 @@ test "parseRuleLine parses match and actions" {
 test "parseRuleLine rejects missing match or bad values" {
     try std.testing.expectError(error.MissingMatch, parseRuleLine("desktop=2"));
     try std.testing.expectError(error.InvalidValue, parseRuleLine("class=X desktop=99"));
+    try std.testing.expectError(error.InvalidValue, parseRuleLine("class=X opacity=101"));
     try std.testing.expectError(error.InvalidToken, parseRuleLine("class=X nope=1"));
+}
+
+test "parseRuleLine accepts opacity 0-100" {
+    const r = try parseRuleLine("class=Firefox opacity=100");
+    try std.testing.expectEqual(@as(?u8, 100), r.opacity);
+    const z = try parseRuleLine("class=Firefox opacity=0");
+    try std.testing.expectEqual(@as(?u8, 0), z.opacity);
 }
 
 test "ruleMatches requires all specified fields" {

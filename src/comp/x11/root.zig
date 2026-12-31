@@ -58,6 +58,7 @@ const Atoms = struct {
     allinwm_blur: c.xcb_atom_t = 0,
     allinwm_anim_target: c.xcb_atom_t = 0,
     allinwm_config_status: c.xcb_atom_t = 0,
+    allinwm_frame_client: c.xcb_atom_t = 0,
 };
 
 const WinAnim = struct {
@@ -271,6 +272,7 @@ fn initAtoms(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t) Atoms {
     atoms.allinwm_blur = internAtomAny(conn, "_ALLINWM_BLUR");
     atoms.allinwm_anim_target = internAtomAny(conn, "_ALLINWM_ANIM_TARGET");
     atoms.allinwm_config_status = internAtomAny(conn, "_ALLINWM_CONFIG_STATUS");
+    atoms.allinwm_frame_client = internAtomAny(conn, "_ALLINWM_FRAME_CLIENT");
     return atoms;
 }
 
@@ -1223,6 +1225,26 @@ fn readCornerRadius(conn: *c.xcb_connection_t, win: c.xcb_window_t, atom: c.xcb_
     return @floatFromInt(p[0]);
 }
 
+fn hasWindowProperty(conn: *c.xcb_connection_t, win: c.xcb_window_t, prop: c.xcb_atom_t) bool {
+    if (prop == 0) return false;
+    const cookie = c.xcb_get_property(conn, 0, win, prop, 0, 0, 1);
+    const reply = c.xcb_get_property_reply(conn, cookie, null);
+    if (reply == null) return false;
+    defer c.free(reply);
+    return reply.*.type != c.XCB_ATOM_NONE;
+}
+
+fn getWindowProp(conn: *c.xcb_connection_t, win: c.xcb_window_t, prop: c.xcb_atom_t) c.xcb_window_t {
+    if (prop == 0) return 0;
+    const cookie = c.xcb_get_property(conn, 0, win, prop, c.XCB_ATOM_WINDOW, 0, 1);
+    const reply = c.xcb_get_property_reply(conn, cookie, null);
+    if (reply == null) return 0;
+    defer c.free(reply);
+    if (c.xcb_get_property_value_length(reply) < @as(c_int, @sizeOf(u32))) return 0;
+    const p: [*]align(1) const u32 = @ptrCast(c.xcb_get_property_value(reply));
+    return p[0];
+}
+
 fn readBoolHint(conn: *c.xcb_connection_t, win: c.xcb_window_t, atom: c.xcb_atom_t, def: bool) bool {
     if (atom == 0) return def;
     const cookie = c.xcb_get_property(conn, 0, win, atom, c.XCB_ATOM_CARDINAL, 0, 1);
@@ -1235,6 +1257,8 @@ fn readBoolHint(conn: *c.xcb_connection_t, win: c.xcb_window_t, atom: c.xcb_atom
 }
 
 fn hintSourceWindow(conn: *c.xcb_connection_t, win: c.xcb_window_t, atoms: Atoms) c.xcb_window_t {
+    const framed_client = getWindowProp(conn, win, atoms.allinwm_frame_client);
+    if (framed_client != 0) return framed_client;
     const cookie = c.xcb_query_tree(conn, win);
     const tree = c.xcb_query_tree_reply(conn, cookie, null) orelse return win;
     defer c.free(tree);
@@ -1245,6 +1269,8 @@ fn hintSourceWindow(conn: *c.xcb_connection_t, win: c.xcb_window_t, atoms: Atoms
         const child = children[j];
         if (getAtomProp(conn, child, atoms.net_wm_window_type) != 0) return child;
         if (getWindowOpacity(conn, child, atoms.net_wm_window_opacity) != 0xFFFFFFFF) return child;
+        if (hasWindowProperty(conn, child, atoms.allinwm_blur)) return child;
+        if (hasWindowProperty(conn, child, atoms.allinwm_corner_radius)) return child;
         // Frame buttons created by AllinWM have no EWMH type; skip them.
         // A managed client child usually has _NET_WM_STATE or _NET_WM_WINDOW_TYPE.
         if (hasAtom(conn, child, atoms.net_wm_state, atoms.net_wm_state_fullscreen)) return child;
@@ -1285,6 +1311,42 @@ fn detachDamage(conn: *c.xcb_connection_t, w: *model.Win) void {
     if (w.damage != 0) {
         _ = c.xcb_damage_destroy(conn, w.damage);
         w.damage = 0;
+    }
+}
+
+fn detachChildDamages(conn: *c.xcb_connection_t, w: *model.Win) void {
+    for (w.child_dmg[0..@as(usize, w.child_dmg_len)]) |d| {
+        if (d != 0) _ = c.xcb_damage_destroy(conn, d);
+    }
+    w.child_dmg = [_]u32{0} ** w.child_dmg.len;
+    w.child_dmg_len = 0;
+}
+
+fn attachChildDamages(conn: *c.xcb_connection_t, w: *model.Win) void {
+    detachChildDamages(conn, w);
+    const child_cookie = c.xcb_query_tree(conn, w.id);
+    const tr2 = c.xcb_query_tree_reply(conn, child_cookie, null) orelse return;
+    defer c.free(tr2);
+    const ch = c.xcb_query_tree_children(tr2);
+    const raw_n = c.xcb_query_tree_children_length(tr2);
+    const nn: usize = if (raw_n > 0) @intCast(raw_n) else 0;
+    for (0..nn) |j| {
+        const child = ch[j];
+        const mask2: u32 = c.XCB_EVENT_MASK_PROPERTY_CHANGE | c.XCB_EVENT_MASK_STRUCTURE_NOTIFY;
+        _ = c.xcb_change_window_attributes(conn, child, c.XCB_CW_EVENT_MASK, &mask2);
+        const child_dmg = c.xcb_generate_id(conn);
+        const ck = c.xcb_damage_create_checked(conn, child_dmg, child, c.XCB_DAMAGE_REPORT_LEVEL_NON_EMPTY);
+        const err = c.xcb_request_check(conn, ck);
+        if (err != null) {
+            c.free(err);
+            continue;
+        }
+        if (w.child_dmg_len < w.child_dmg.len) {
+            w.child_dmg[w.child_dmg_len] = child_dmg;
+            w.child_dmg_len += 1;
+        } else {
+            _ = c.xcb_damage_destroy(conn, child_dmg);
+        }
     }
 }
 
@@ -1339,23 +1401,7 @@ fn addWindow(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, stack: *model.S
     }
     // For reparented WM frames, subscribe to client child property changes so
     // opacity/type/fullscreen hints on the client trigger updates.
-    const child_cookie = c.xcb_query_tree(conn, win);
-    if (c.xcb_query_tree_reply(conn, child_cookie, null)) |tr2| {
-        defer c.free(tr2);
-        const ch = c.xcb_query_tree_children(tr2);
-        const raw_n = c.xcb_query_tree_children_length(tr2);
-        const nn: usize = if (raw_n > 0) @intCast(raw_n) else 0;
-        for (0..nn) |j| {
-            const child = ch[j];
-            const mask2: u32 = c.XCB_EVENT_MASK_PROPERTY_CHANGE | c.XCB_EVENT_MASK_STRUCTURE_NOTIFY;
-            _ = c.xcb_change_window_attributes(conn, child, c.XCB_CW_EVENT_MASK, &mask2);
-            // Best-effort: subscribe damage on reparented client child so updates repaint the frame.
-            const child_dmg = c.xcb_generate_id(conn);
-            const ck = c.xcb_damage_create_checked(conn, child_dmg, child, c.XCB_DAMAGE_REPORT_LEVEL_NON_EMPTY);
-            const err = c.xcb_request_check(conn, ck);
-            if (err != null) c.free(err);
-        }
-    }
+    if (stack.getMut(win)) |sw| attachChildDamages(conn, sw);
 }
 
 fn queryTree(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, stack: *model.Stack, atoms: Atoms) void {
@@ -1382,6 +1428,15 @@ fn getActiveWindow(conn: *c.xcb_connection_t, root: c.xcb_window_t, atom: c.xcb_
     return p[0];
 }
 
+fn resolveActiveFrame(conn: *c.xcb_connection_t, stack: *const model.Stack, atoms: Atoms, active: c.xcb_window_t) c.xcb_window_t {
+    if (active == 0) return 0;
+    if (stack.indexOf(active) != null) return active;
+    for (stack.items[0..stack.len]) |w| {
+        if (getWindowProp(conn, w.id, atoms.allinwm_frame_client) == active) return w.id;
+    }
+    return active;
+}
+
 fn stepAnims(conn: *c.xcb_connection_t, stack: *model.Stack, dt: f32) bool {
     var any = false;
     var i: usize = 0;
@@ -1404,6 +1459,7 @@ fn stepAnims(conn: *c.xcb_connection_t, stack: *model.Stack, dt: f32) bool {
         w.anim_scale_vel = s.velocity;
         if (w.anim_closing and a.done()) {
             detachDamage(conn, w);
+            detachChildDamages(conn, w);
             freePixmap(conn, w);
             glDestroyTexture(&w.tex);
             _ = stack.remove(w.id);
@@ -1495,7 +1551,7 @@ fn paintScene(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, stack: *model.
         drawFullscreenTex(gl, gl.root_tex, sw, sh);
     }
 
-    const active = getActiveWindow(conn, root, atoms.net_active_window);
+    const active = resolveActiveFrame(conn, stack, atoms, getActiveWindow(conn, root, atoms.net_active_window));
 
     if (draw_shadows_effective) {
         for (stack.items[0..stack.len]) |*w| {
@@ -1602,7 +1658,7 @@ fn paintAll(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, stack: *model.St
             // draw windows on top (translucent/blur windows blend over blurred bg)
             // redraw scene windows (no clear) so windows appear sharp on top
             // shadows
-            const active = getActiveWindow(conn, root, atoms.net_active_window);
+            const active = resolveActiveFrame(conn, stack, atoms, getActiveWindow(conn, root, atoms.net_active_window));
             if (!g_no_shadow) {
                 for (stack.items[0..stack.len]) |*w| {
                     if (!w.mapped and !w.anim_closing) continue;
@@ -1652,7 +1708,7 @@ fn paintAll(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, stack: *model.St
 
 fn unredirectEligible(w: *const model.Win, screen: *const c.xcb_screen_t) bool {
     if (!w.mapped or !w.is_fullscreen or w.is_dock or w.is_desktop) return false;
-    if (w.argb or w.opacity != 0xFFFFFFFF or !(w.corner_radius <= 0.0) or w.blur or w.anim_closing) return false;
+    if (w.argb or w.opacity != 0xFFFFFFFF or !(w.corner_radius <= 0.0) or (w.blur and !g_no_blur) or w.anim_closing) return false;
     if (w.x > 0 or w.y > 0) return false;
     if (@as(i32, w.x) + @as(i32, w.w) < @as(i32, screen.width_in_pixels)) return false;
     if (@as(i32, w.y) + @as(i32, w.h) < @as(i32, screen.height_in_pixels)) return false;
@@ -1663,16 +1719,17 @@ fn unredirectEligible(w: *const model.Win, screen: *const c.xcb_screen_t) bool {
 
 fn updateFullscreenUnredirect(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, stack: *model.Stack) bool {
     // COMP-12: unredirect one fullscreen opaque window covering screen, if any.
-    if (g_no_unredirect) return false;
     var found: ?*model.Win = null;
-    var i: usize = stack.len;
-    while (i > 0) {
-        i -= 1;
-        const w = &stack.items[i];
-        if (!w.mapped) continue;
-        // Topmost mapped window decides: only unredirect if it is eligible.
-        if (unredirectEligible(w, screen)) found = w;
-        break;
+    if (!g_no_unredirect) {
+        var i: usize = stack.len;
+        while (i > 0) {
+            i -= 1;
+            const w = &stack.items[i];
+            if (!w.mapped) continue;
+            // Topmost mapped window decides: only unredirect if it is eligible.
+            if (unredirectEligible(w, screen)) found = w;
+            break;
+        }
     }
     var changed = false;
     for (stack.items[0..stack.len]) |*w| {
@@ -1680,6 +1737,8 @@ fn updateFullscreenUnredirect(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t
         if (should and !w.unredirected) {
             _ = c.xcb_composite_unredirect_window(conn, w.id, c.XCB_COMPOSITE_REDIRECT_MANUAL);
             w.unredirected = true;
+            detachDamage(conn, w);
+            detachChildDamages(conn, w);
             changed = true;
         } else if (!should and w.unredirected) {
             _ = c.xcb_composite_redirect_window(conn, w.id, c.XCB_COMPOSITE_REDIRECT_MANUAL);
@@ -1687,6 +1746,10 @@ fn updateFullscreenUnredirect(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t
             w.damaged = true;
             freePixmap(conn, w);
             glDestroyTexture(&w.tex);
+            if (w.mapped) {
+                attachDamage(conn, w);
+                attachChildDamages(conn, w);
+            }
             changed = true;
         }
     }
@@ -1825,6 +1888,7 @@ fn eventLoop(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, stack: *model.S
                     const e: *c.xcb_destroy_notify_event_t = @ptrCast(@alignCast(ev));
                     if (stack.getMut(e.window)) |w| {
                         detachDamage(conn, w);
+                        detachChildDamages(conn, w);
                         freePixmap(conn, w);
                         glDestroyTexture(&w.tex);
                         _ = stack.remove(e.window);
@@ -1865,6 +1929,9 @@ fn eventLoop(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, stack: *model.S
                             w.anim_alpha_vel = 0.0;
                             w.anim_scale = 0.92;
                             w.anim_scale_vel = 0.0;
+                            freePixmap(conn, w);
+                            glDestroyTexture(&w.tex);
+                            attachChildDamages(conn, w);
                         }
                         attachDamage(conn, w);
                         updateWindowHints(conn, w, atoms);
@@ -1889,6 +1956,7 @@ fn eventLoop(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, stack: *model.S
                             _ = c.xcb_composite_redirect_window(conn, w.id, c.XCB_COMPOSITE_REDIRECT_MANUAL);
                             w.unredirected = false;
                             detachDamage(conn, w);
+                            detachChildDamages(conn, w);
                             freePixmap(conn, w);
                             glDestroyTexture(&w.tex);
                             _ = stack.remove(e.window);
@@ -1898,6 +1966,7 @@ fn eventLoop(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, stack: *model.S
                             w.anim_closing = true;
                             w.mapped = false;
                             detachDamage(conn, w);
+                            detachChildDamages(conn, w);
                             need_paint = true;
                         }
                     } else {
@@ -1983,6 +2052,7 @@ fn eventLoop(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, stack: *model.S
                         need_paint = true;
                     } else if (stack.getMut(e.window)) |w| {
                         detachDamage(conn, w);
+                        detachChildDamages(conn, w);
                         freePixmap(conn, w);
                         glDestroyTexture(&w.tex);
                         _ = stack.remove(e.window);
@@ -2011,7 +2081,8 @@ fn eventLoop(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, stack: *model.S
                     if (e.window == root) {
                         const root_pix = (e.atom == atoms.xrootpmap_id);
                         const config_status = (e.atom == atoms.allinwm_config_status and e.state == c.XCB_PROPERTY_NEW_VALUE);
-                        if (!root_pix and !config_status) continue;
+                        const active_changed = (e.atom == atoms.net_active_window);
+                        if (!root_pix and !config_status and !active_changed) continue;
                         if (root_pix) updateRootPixmap(conn, screen, gl, atoms);
                         if (config_status) reloadCompConfig(conn, stack, atoms, "root _ALLINWM_CONFIG_STATUS");
                         need_paint = true;
@@ -2061,6 +2132,7 @@ fn eventLoop(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, stack: *model.S
                             }
                         }
                         if (stack.getMut(target)) |w| {
+                            if (w.unredirected) continue;
                             w.damaged = true;
                             need_paint = true;
                             if (damage_pending_ns == null) damage_pending_ns = nowNs();

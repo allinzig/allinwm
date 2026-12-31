@@ -132,6 +132,32 @@ pub const SizeHints = struct {
     win_gravity: u32 = 1, // X11 NorthWest
 };
 
+fn alignIncrement(value: i32, base: i32, inc: i32, min: i32, max: i32, has_max: bool) i32 {
+    var v = value;
+    if (v < min) v = min;
+    if (has_max and max > 0 and v > max) v = @max(min, max);
+    if (inc <= 1) return v;
+    if (v < base) v = base;
+    const k: i64 = @divFloor(@as(i64, v) - @as(i64, base), @as(i64, inc));
+    var r: i64 = @as(i64, base) + k * @as(i64, inc);
+    if (r < min) {
+        const diff = @max(@as(i64, min) - @as(i64, base), 0);
+        const k_ceil = @divFloor(diff + @as(i64, inc) - 1, @as(i64, inc));
+        r = @as(i64, base) + k_ceil * @as(i64, inc);
+    }
+    if (has_max and max > 0 and r > max) {
+        const k_max = @divFloor(@as(i64, max) - @as(i64, base), @as(i64, inc));
+        const r_down = @as(i64, base) + k_max * @as(i64, inc);
+        if (r_down >= min and r_down <= max and r_down >= 1) {
+            r = r_down;
+        } else {
+            r = @max(min, max);
+        }
+    }
+    const clamped: i64 = @min(@max(r, std.math.minInt(i32)), std.math.maxInt(i32));
+    return @intCast(clamped);
+}
+
 pub fn applySizeHints(h: SizeHints, w: i32, ht: i32) struct { w: u16, h: u16 } {
     var nw = w;
     var nh = ht;
@@ -139,16 +165,8 @@ pub fn applySizeHints(h: SizeHints, w: i32, ht: i32) struct { w: u16, h: u16 } {
         if (h.max_w > 0 and nw > h.max_w) nw = h.max_w;
         if (h.max_h > 0 and nh > h.max_h) nh = h.max_h;
     }
-    if (nw < h.min_w) nw = h.min_w;
-    if (nh < h.min_h) nh = h.min_h;
-    if (h.inc_w > 1) nw = h.base_w + @divTrunc(nw - h.base_w, h.inc_w) * h.inc_w;
-    if (h.inc_h > 1) nh = h.base_h + @divTrunc(nh - h.base_h, h.inc_h) * h.inc_h;
-    if (nw < h.min_w) nw = h.min_w;
-    if (nh < h.min_h) nh = h.min_h;
-    if (h.has_max) {
-        if (h.max_w > 0 and nw > h.max_w) nw = @max(h.min_w, h.max_w);
-        if (h.max_h > 0 and nh > h.max_h) nh = @max(h.min_h, h.max_h);
-    }
+    nw = alignIncrement(nw, h.base_w, h.inc_w, h.min_w, h.max_w, h.has_max);
+    nh = alignIncrement(nh, h.base_h, h.inc_h, h.min_h, h.max_h, h.has_max);
     if (nw < 1) nw = 1;
     if (nh < 1) nh = 1;
     if (h.has_aspect and nw > 0 and nh > 0) {
@@ -169,10 +187,10 @@ pub fn applySizeHints(h: SizeHints, w: i32, ht: i32) struct { w: u16, h: u16 } {
             }
         }
     }
-    if (h.has_max) {
-        if (h.max_w > 0 and nw > h.max_w) nw = @max(h.min_w, h.max_w);
-        if (h.max_h > 0 and nh > h.max_h) nh = @max(h.min_h, h.max_h);
-    }
+    nw = alignIncrement(nw, h.base_w, h.inc_w, h.min_w, h.max_w, h.has_max);
+    nh = alignIncrement(nh, h.base_h, h.inc_h, h.min_h, h.max_h, h.has_max);
+    if (nw < 1) nw = 1;
+    if (nh < 1) nh = 1;
     const max_u16: i32 = @intCast(std.math.maxInt(u16));
     return .{
         .w = @intCast(@min(nw, max_u16)),
@@ -1029,6 +1047,13 @@ pub fn formatWindowTitle(out: []u8, title: []const u8, st: model.StateFlags) []c
     return out[0..n];
 }
 
+fn utf8PrefixLen(text: []const u8, max: usize) usize {
+    if (max >= text.len) return text.len;
+    var cut = max;
+    while (cut > 0 and (text[cut] & 0xC0) == 0x80) : (cut -= 1) {}
+    return cut;
+}
+
 pub fn ellipsizeTitle(out: []u8, text: []const u8, max_bytes: usize) []const u8 {
     const limit = @min(max_bytes, out.len);
     if (text.len <= limit) {
@@ -1037,14 +1062,15 @@ pub fn ellipsizeTitle(out: []u8, text: []const u8, max_bytes: usize) []const u8 
         return out[0..n];
     }
     if (limit <= 3) {
-        const n = @min(text.len, limit);
-        if (n > 0) @memcpy(out[0..n], text[0..n]);
-        return out[0..n];
+        const cut = utf8PrefixLen(text, limit);
+        if (cut > 0) @memcpy(out[0..cut], text[0..cut]);
+        return out[0..cut];
     }
-    var cut = limit - 3;
-    // avoid cutting inside a UTF-8 continuation byte
-    while (cut > 0 and (text[cut] & 0xC0) == 0x80) : (cut -= 1) {}
-    if (cut == 0) cut = limit - 3;
+    const cut = utf8PrefixLen(text, limit - 3);
+    if (cut == 0) {
+        @memcpy(out[0..3], "...");
+        return out[0..3];
+    }
     @memcpy(out[0..cut], text[0..cut]);
     @memcpy(out[cut .. cut + 3], "...");
     return out[0 .. cut + 3];
@@ -1079,6 +1105,27 @@ test "ellipsizeTitle truncates long text with ellipsis" {
     const got = ellipsizeTitle(&buf, "very long window title", 10);
     try std.testing.expectEqualStrings("very lo...", got);
     try std.testing.expect(got.len <= 10);
+}
+
+test "ellipsizeTitle preserves UTF-8 boundaries" {
+    var buf: [32]u8 = undefined;
+    const got = ellipsizeTitle(&buf, "éééééé", 7);
+    try std.testing.expectEqualStrings("éé...", got);
+    const emoji = ellipsizeTitle(&buf, "😀abc", 4);
+    try std.testing.expectEqualStrings("...", emoji);
+    const tiny = ellipsizeTitle(&buf, "😀", 3);
+    try std.testing.expectEqualStrings("", tiny);
+}
+
+test "applySizeHints aligns min onto increment grid" {
+    const h: SizeHints = .{ .base_w = 0, .base_h = 0, .inc_w = 10, .inc_h = 10, .min_w = 15, .min_h = 15 };
+    const r = applySizeHints(h, 17, 17);
+    try std.testing.expectEqual(@as(u16, 20), r.w);
+    try std.testing.expectEqual(@as(u16, 20), r.h);
+    const below: SizeHints = .{ .base_w = 5, .base_h = 5, .inc_w = 10, .inc_h = 10, .min_w = 0, .min_h = 0 };
+    const r2 = applySizeHints(below, 2, 2);
+    try std.testing.expectEqual(@as(u16, 5), r2.w);
+    try std.testing.expectEqual(@as(u16, 5), r2.h);
 }
 
 test {

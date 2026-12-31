@@ -124,11 +124,15 @@ checksum_asset="${asset}.sha256"
 checksum_url="${url}.sha256"
 tmpdir="$(mktemp -d "${TMPDIR:-/tmp}/allinwm-install.XXXXXX")"
 install_tmp=""
+session_wrapper_tmp=""
 
 cleanup() {
     rm -rf "$tmpdir"
     if [ -n "$install_tmp" ]; then
         rm -f "$install_tmp"
+    fi
+    if [ -n "$session_wrapper_tmp" ]; then
+        rm -f "$session_wrapper_tmp"
     fi
 }
 trap cleanup 0
@@ -146,7 +150,7 @@ curl -fsSL --retry 3 --connect-timeout 15 -o "$tmpdir/$checksum_asset" "$checksu
     exit 1
 }
 
-expected_checksum="$(awk 'NF >= 1 { print $1; exit }' "$tmpdir/$checksum_asset")"
+expected_checksum="$(awk 'NF >= 1 { print $1; exit }' "$tmpdir/$checksum_asset" | tr 'A-F' 'a-f')"
 case "$expected_checksum" in
     [0-9a-fA-F]*)
         ;;
@@ -161,9 +165,9 @@ if [ "${#expected_checksum}" -ne 64 ]; then
 fi
 
 if [ "$SHA256_CMD" = "sha256sum" ]; then
-    actual_checksum="$(sha256sum "$tmpdir/$asset" | awk '{print $1}')"
+    actual_checksum="$(sha256sum "$tmpdir/$asset" | awk '{print $1}' | tr 'A-F' 'a-f')"
 else
-    actual_checksum="$(shasum -a 256 "$tmpdir/$asset" | awk '{print $1}')"
+    actual_checksum="$(shasum -a 256 "$tmpdir/$asset" | awk '{print $1}' | tr 'A-F' 'a-f')"
 fi
 
 if [ "$actual_checksum" != "$expected_checksum" ]; then
@@ -188,6 +192,7 @@ if ! "$tmpdir/allinwm" --version >/dev/null 2>&1; then
 fi
 
 mkdir -p "$INSTALL_DIR"
+INSTALL_DIR="$(CDPATH= cd -P -- "$INSTALL_DIR" && pwd)"
 if [ ! -w "$INSTALL_DIR" ]; then
     echo "error: install directory is not writable: $INSTALL_DIR" >&2
     echo "Set ALLINWM_INSTALL_DIR to a writable directory or rerun with sufficient permissions." >&2
@@ -202,29 +207,55 @@ install_tmp=""
 
 # Session wrapper: SDDM often uses a temp XAUTHORITY; some apps expect ~/.Xauthority.
 session_wrapper_tmp="$(mktemp "$INSTALL_DIR/.allinwm-session.XXXXXX")"
-cat > "$session_wrapper_tmp" <<WRAP
+cat > "$session_wrapper_tmp" <<'WRAP'
 #!/bin/sh
 # Session wrapper for AllinWM under SDDM/Xinit.
-if [ -n "\${DISPLAY:-}" ] && [ -n "\${XAUTHORITY:-}" ] && [ "\${XAUTHORITY}" != "\${HOME:-}/.Xauthority" ]; then
-    if command -v xauth >/dev/null 2>&1; then
-        xauth -f "\$XAUTHORITY" nextract - "\$DISPLAY" 2>/dev/null | xauth -f "\$HOME/.Xauthority" nmerge - 2>/dev/null || true
-    else
-        cp "\$XAUTHORITY" "\$HOME/.Xauthority" 2>/dev/null || true
-    fi
-    chmod 600 "\$HOME/.Xauthority" 2>/dev/null || true
-    export XAUTHORITY="\$HOME/.Xauthority"
+self_dir=$(CDPATH= cd "$(dirname "$0")" 2>/dev/null && pwd) || self_dir=""
+allinwm_bin="allinwm"
+if [ -n "$self_dir" ] && [ -x "$self_dir/allinwm" ]; then
+    allinwm_bin="$self_dir/allinwm"
 fi
-export XDG_SESSION_TYPE="\${XDG_SESSION_TYPE:-x11}"
+# SDDM often sets XAUTHORITY to a temp file; some apps expect ~/.Xauthority.
+if [ -n "${DISPLAY:-}" ] && [ -n "${XAUTHORITY:-}" ] && [ "${XAUTHORITY}" != "${HOME:-}/.Xauthority" ]; then
+    synced=0
+    tmp=""
+    if command -v xauth >/dev/null 2>&1; then
+        tmp=$(mktemp "${TMPDIR:-/tmp}/allinwm-xauth.XXXXXX" 2>/dev/null) || tmp=""
+        if [ -n "$tmp" ] && xauth -f "$XAUTHORITY" nextract - "$DISPLAY" >"$tmp" 2>/dev/null && [ -s "$tmp" ] && xauth -f "$HOME/.Xauthority" nmerge - <"$tmp" 2>/dev/null; then
+            synced=1
+        fi
+        [ -z "$tmp" ] || rm -f "$tmp" 2>/dev/null || true
+    fi
+    if [ "$synced" -ne 1 ]; then
+        if cp "$XAUTHORITY" "$HOME/.Xauthority" 2>/dev/null; then
+            synced=1
+        fi
+    fi
+    if [ "$synced" -eq 1 ]; then
+        chmod 600 "$HOME/.Xauthority" 2>/dev/null || true
+        export XAUTHORITY="$HOME/.Xauthority"
+    fi
+fi
+export XDG_SESSION_TYPE="${XDG_SESSION_TYPE:-x11}"
 
 # Start compositor (optional) before WM takes over as session leader.
-if [ "\${ALLINWM_START_COMP:-1}" = "1" ]; then
-    "$INSTALL_DIR/allinwm" comp >/tmp/allinwm-comp.\${USER:-user}.log 2>&1 &
+if [ "${ALLINWM_START_COMP:-1}" = "1" ]; then
+    log_dir="${XDG_STATE_HOME:-$HOME/.local/state}/allinwm"
+    if mkdir -p "$log_dir" 2>/dev/null; then
+        chmod 700 "$log_dir" 2>/dev/null || true
+        comp_log="$log_dir/comp.log"
+    else
+        comp_log="/dev/null"
+    fi
+    "$allinwm_bin" comp >"$comp_log" 2>&1 &
 fi
 
-exec "$INSTALL_DIR/allinwm" "\$@"
+exec "$allinwm_bin" "$@"
 WRAP
 chmod 0755 "$session_wrapper_tmp"
-mv -f "$session_wrapper_tmp" "$INSTALL_DIR/allinwm-session"
+if mv -f "$session_wrapper_tmp" "$INSTALL_DIR/allinwm-session"; then
+    session_wrapper_tmp=""
+fi
 
 echo "Installed allinwm to $INSTALL_DIR/allinwm"
 echo "Installed session wrapper to $INSTALL_DIR/allinwm-session"
@@ -243,9 +274,17 @@ fi
 session_tmp="$tmpdir/allinwm.desktop"
 exec_path="$INSTALL_DIR/allinwm-session"
 tryexec_path="$INSTALL_DIR/allinwm"
-# Desktop entry Exec/TryExec: escape spaces for paths with spaces.
-exec_escaped=$(printf '%s' "$exec_path" | sed 's/ /\\s/g; s/	/\\t/g')
-tryexec_escaped=$(printf '%s' "$tryexec_path" | sed 's/ /\\s/g; s/	/\\t/g')
+# Desktop entry quoting rules: quote arguments and escape special characters.
+desktop_quote_exec() {
+    q_escaped=$(printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' -e 's/`/\\`/g' -e 's/\$/\\$/g' -e 's/%/%%/g')
+    printf '"%s"' "$q_escaped"
+}
+desktop_quote_path() {
+    q_escaped=$(printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' -e 's/`/\\`/g' -e 's/\$/\\$/g')
+    printf '"%s"' "$q_escaped"
+}
+exec_escaped=$(desktop_quote_exec "$exec_path")
+tryexec_escaped=$(desktop_quote_path "$tryexec_path")
 cat > "$session_tmp" <<EOF
 [Desktop Entry]
 Name=AllinWM

@@ -17,15 +17,21 @@ BIN="${ALLINWM_TEST_BIN:-$ROOT/zig-out/bin/allinwm}"
 D="${1:-:22}"
 N="${N:-30}"
 BASE="${TMPDIR:-/tmp}/allinwm-soak-$$"
-mkdir -p "$BASE/config/allinwm" "$BASE/bin"
-cc -O2 -o "$BASE/bin/xcb_click_client" "$ROOT/tests/xephyr/helpers/xcb_click_client.c" -lxcb >/dev/null
+KEEP_BASE="${KEEP_BASE:-0}"
 
 cleanup() {
   for p in ${PIDS:-} ${WPID:-} ${XPID:-}; do kill "$p" 2>/dev/null || true; done
+  wait 2>/dev/null || true
+  if [ "${KEEP_BASE:-0}" != "1" ]; then
+    rm -rf "$BASE"
+  fi
 }
 trap cleanup EXIT
 
-Xephyr "$D" -screen 1024x768 -ac >"$BASE/xephyr.log" 2>&1 &
+mkdir -p "$BASE/config/allinwm" "$BASE/bin"
+cc -O2 -o "$BASE/bin/xcb_click_client" "$ROOT/tests/xephyr/helpers/xcb_click_client.c" -lxcb >/dev/null
+
+DISPLAY="$HOST_DISPLAY" Xephyr "$D" -screen 1024x768 -ac >"$BASE/xephyr.log" 2>&1 &
 XPID=$!
 sleep 1
 DISPLAY="$D" XDG_CONFIG_HOME="$BASE/config" "$BIN" >"$BASE/wm.log" 2>&1 &
@@ -46,5 +52,6 @@ if kill -0 "$WPID" 2>/dev/null; then
 else
   echo "soak-smoke: FAIL (wm exited)" >&2
   tail -20 "$BASE/wm.log" >&2 || true
+  KEEP_BASE=1
   exit 1
 fi

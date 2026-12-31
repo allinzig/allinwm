@@ -152,6 +152,8 @@ pub fn build(b: *std.Build) void {
     });
     const install_bin = b.addInstallBinFile(bin, "allinwm");
     b.getInstallStep().dependOn(&install_bin.step);
+    const install_session = b.addInstallBinFile(b.path("session/allinwm-session"), "allinwm-session");
+    b.getInstallStep().dependOn(&install_session.step);
 
     const run_step = b.step("run", "Run allinwm");
     const run_cmd = b.addSystemCommand(&.{"./zig-out/bin/allinwm"});

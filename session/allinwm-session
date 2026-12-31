@@ -1,20 +1,43 @@
 #!/bin/sh
 # Session wrapper for AllinWM under SDDM/Xinit.
+self_dir=$(CDPATH= cd "$(dirname "$0")" 2>/dev/null && pwd) || self_dir=""
+allinwm_bin="allinwm"
+if [ -n "$self_dir" ] && [ -x "$self_dir/allinwm" ]; then
+    allinwm_bin="$self_dir/allinwm"
+fi
 # SDDM often sets XAUTHORITY to a temp file; some apps expect ~/.Xauthority.
 if [ -n "${DISPLAY:-}" ] && [ -n "${XAUTHORITY:-}" ] && [ "${XAUTHORITY}" != "${HOME:-}/.Xauthority" ]; then
+    synced=0
+    tmp=""
     if command -v xauth >/dev/null 2>&1; then
-        xauth -f "$XAUTHORITY" nextract - "$DISPLAY" 2>/dev/null | xauth -f "$HOME/.Xauthority" nmerge - 2>/dev/null || true
-    else
-        cp "$XAUTHORITY" "$HOME/.Xauthority" 2>/dev/null || true
+        tmp=$(mktemp "${TMPDIR:-/tmp}/allinwm-xauth.XXXXXX" 2>/dev/null) || tmp=""
+        if [ -n "$tmp" ] && xauth -f "$XAUTHORITY" nextract - "$DISPLAY" >"$tmp" 2>/dev/null && [ -s "$tmp" ] && xauth -f "$HOME/.Xauthority" nmerge - <"$tmp" 2>/dev/null; then
+            synced=1
+        fi
+        [ -z "$tmp" ] || rm -f "$tmp" 2>/dev/null || true
     fi
-    chmod 600 "$HOME/.Xauthority" 2>/dev/null || true
-    export XAUTHORITY="$HOME/.Xauthority"
+    if [ "$synced" -ne 1 ]; then
+        if cp "$XAUTHORITY" "$HOME/.Xauthority" 2>/dev/null; then
+            synced=1
+        fi
+    fi
+    if [ "$synced" -eq 1 ]; then
+        chmod 600 "$HOME/.Xauthority" 2>/dev/null || true
+        export XAUTHORITY="$HOME/.Xauthority"
+    fi
 fi
 export XDG_SESSION_TYPE="${XDG_SESSION_TYPE:-x11}"
 
 # Start compositor (optional) before WM takes over as session leader.
 if [ "${ALLINWM_START_COMP:-1}" = "1" ]; then
-    allinwm comp >/tmp/allinwm-comp.${USER:-user}.log 2>&1 &
+    log_dir="${XDG_STATE_HOME:-$HOME/.local/state}/allinwm"
+    if mkdir -p "$log_dir" 2>/dev/null; then
+        chmod 700 "$log_dir" 2>/dev/null || true
+        comp_log="$log_dir/comp.log"
+    else
+        comp_log="/dev/null"
+    fi
+    "$allinwm_bin" comp >"$comp_log" 2>&1 &
 fi
 
-exec allinwm "$@"
+exec "$allinwm_bin" "$@"

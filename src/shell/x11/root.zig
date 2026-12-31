@@ -139,6 +139,16 @@ pub fn run(mode_arg: ?[]const u8) !void {
     _ = c.xcb_create_gc(conn, gc, window, gc_mask, &gc_vals);
 
     _ = c.xcb_map_window(conn, window);
+    var restore_focus: c.xcb_window_t = 0;
+    var have_restore_focus = false;
+    {
+        const focus_cookie = c.xcb_get_input_focus(conn);
+        if (c.xcb_get_input_focus_reply(conn, focus_cookie, null)) |focus_reply| {
+            restore_focus = focus_reply.*.focus;
+            have_restore_focus = true;
+            c.free(focus_reply);
+        }
+    }
     _ = c.xcb_set_input_focus(conn, c.XCB_INPUT_FOCUS_POINTER_ROOT, window, c.XCB_CURRENT_TIME);
     _ = c.xcb_configure_window(conn, window, c.XCB_CONFIG_WINDOW_STACK_MODE, &[_]u32{c.XCB_STACK_MODE_ABOVE});
     _ = c.xcb_flush(conn);
@@ -200,8 +210,22 @@ pub fn run(mode_arg: ?[]const u8) !void {
                 if (mode == .switcher) {
                     const pn: *c.xcb_property_notify_event_t = @ptrCast(@alignCast(ev));
                     if (pn.window == screen.*.root and isSwitcherRootProperty(&atoms, pn.atom)) {
+                        const prev_window = if (selected < entry_count) entries[selected].window else 0;
+                        const prev_selected = selected;
                         entry_count = refreshEntries(conn, screen.*.root, &atoms, &entries);
-                        if (selected >= entry_count) selected = if (entry_count == 0) 0 else entry_count - 1;
+                        if (prev_window != 0) {
+                            if (indexOfWindow(&entries, entry_count, prev_window)) |idx| {
+                                selected = idx;
+                            } else if (entry_count > 0) {
+                                selected = @min(prev_selected, entry_count - 1);
+                            } else {
+                                selected = 0;
+                            }
+                        } else if (entry_count > 0) {
+                            selected = @min(prev_selected, entry_count - 1);
+                        } else {
+                            selected = 0;
+                        }
                         clampSelection(&entries, entry_count, filter[0..filter_len], &selected);
                         dirty = true;
                     }
@@ -213,6 +237,9 @@ pub fn run(mode_arg: ?[]const u8) !void {
     }
 
     _ = c.xcb_ungrab_keyboard(conn, c.XCB_CURRENT_TIME);
+    if (have_restore_focus) {
+        _ = c.xcb_set_input_focus(conn, c.XCB_INPUT_FOCUS_POINTER_ROOT, restore_focus, c.XCB_CURRENT_TIME);
+    }
     _ = c.xcb_free_gc(conn, gc);
     _ = c.xcb_close_font(conn, font);
     _ = c.xcb_destroy_window(conn, window);
@@ -369,7 +396,12 @@ fn desktopLabel(desktop: i64, current: i64, names: []const u8, buf: []u8) []cons
         const end = std.mem.indexOfScalarPos(u8, names, pos, 0) orelse names.len;
         if (cur_idx == idx) {
             const name = names[pos..end];
-            if (name.len > 0) return name;
+            if (name.len > 0) {
+                var n = @min(name.len, buf.len);
+                while (n > 0 and n < name.len and (name[n] & 0xC0) == 0x80) : (n -= 1) {}
+                if (n > 0) @memcpy(buf[0..n], name[0..n]);
+                return buf[0..n];
+            }
             break;
         }
         cur_idx += 1;
@@ -588,13 +620,7 @@ fn handleSwitcherKey(
                     clampSelection(entries, entry_count.*, filter[0..filter_len.*], selected);
                     return false;
                 }
-                const viewable = attr.*.map_state == c.XCB_MAP_STATE_VIEWABLE;
                 std.c.free(attr);
-                if (!viewable) {
-                    entry_count.* = refreshEntries(conn, root, atoms, entries);
-                    clampSelection(entries, entry_count.*, filter[0..filter_len.*], selected);
-                    return false;
-                }
                 sendActivateWindow(conn, root, atoms, target);
                 return true;
             }

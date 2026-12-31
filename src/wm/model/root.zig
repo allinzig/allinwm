@@ -445,8 +445,9 @@ pub const MonitorList = struct {
             return;
         }
         if (self.items.len < monitors.len) {
+            const new_items = self.allocator.alloc(Rect, monitors.len) catch return;
             if (self.items.len > 0) self.allocator.free(self.items);
-            self.items = self.allocator.alloc(Rect, monitors.len) catch return;
+            self.items = new_items;
         }
         @memcpy(self.items[0..monitors.len], monitors);
         self.len = monitors.len;
@@ -469,6 +470,22 @@ test "Rect.contains" {
     try std.testing.expect(r.contains(109, 69));
     try std.testing.expect(!r.contains(9, 20));
     try std.testing.expect(!r.contains(110, 20));
+}
+
+test "MonitorList.set keeps old monitors when allocation fails" {
+    var failing = std.testing.FailingAllocator.init(std.testing.allocator, .{ .fail_index = 1 });
+    var list = MonitorList{ .allocator = failing.allocator() };
+    defer list.deinit();
+    const first = [_]Rect{.{ .x = 1, .y = 2, .w = 30, .h = 40 }};
+    list.set(&first);
+    try std.testing.expectEqual(@as(usize, 1), list.len);
+    const second = [_]Rect{
+        .{ .x = 10, .y = 20, .w = 300, .h = 400 },
+        .{ .x = 50, .y = 60, .w = 70, .h = 80 },
+    };
+    list.set(&second);
+    try std.testing.expectEqual(@as(usize, 1), list.len);
+    try std.testing.expectEqual(@as(i16, 1), list.items[0].x);
 }
 
 test "ClientList add/remove/contains" {

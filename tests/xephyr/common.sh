@@ -27,6 +27,7 @@ PIDS=()
 WM_PIDS=()
 XEPHYR_PID=""
 DNUM=""
+OWNED_DISPLAY=0
 KEEP_BASE="${KEEP_BASE:-0}"
 
 cleanup() {
@@ -48,7 +49,7 @@ cleanup() {
     kill -9 "$p" 2>/dev/null || true
   done
   wait 2>/dev/null || true
-  if [ -n "$DNUM" ]; then
+  if [ -n "$DNUM" ] && [ "$OWNED_DISPLAY" -eq 1 ]; then
     rm -f "/tmp/.X11-unix/X${DNUM}" "/tmp/.X${DNUM}-lock" 2>/dev/null || true
   fi
   if [ "$FAILS" -eq 0 ] && [ "$KEEP_BASE" -ne 1 ]; then
@@ -94,10 +95,13 @@ for i in $(seq 1 100); do
   fi
   sleep 0.05
 done
-if [ "$ready" -ne 1 ]; then
+if [ "$ready" -ne 1 ] || ! kill -0 "$XEPHYR_PID" 2>/dev/null; then
   echo "Xephyr $D failed to start" >&2
   cat "$BASE/xephyr.log" >&2 || true
   exit 1
+fi
+if [ -z "${ALLINWM_TEST_DISPLAY:-}" ]; then
+  OWNED_DISPLAY=1
 fi
 
 export DISPLAY="$D"
