@@ -73,6 +73,8 @@ pub const ClientList = struct {
     title_buf: [][max_title_len]u8 = &.{},
     title_len: []u16 = &.{},
     border_widths: []u16 = &.{},
+    is_floating: []bool = &.{},
+    float_rects: []Rect = &.{},
     len: usize = 0,
     allocator: std.mem.Allocator = std.heap.page_allocator,
 
@@ -92,6 +94,8 @@ pub const ClientList = struct {
             alloc.free(self.title_buf);
             alloc.free(self.title_len);
             alloc.free(self.border_widths);
+            alloc.free(self.is_floating);
+            alloc.free(self.float_rects);
         }
         self.* = .{ .allocator = alloc };
     }
@@ -126,6 +130,10 @@ pub const ClientList = struct {
         errdefer alloc.free(title_len_arr);
         const border_widths = try alloc.alloc(u16, new_cap);
         errdefer alloc.free(border_widths);
+        const is_floating = try alloc.alloc(bool, new_cap);
+        errdefer alloc.free(is_floating);
+        const float_rects = try alloc.alloc(Rect, new_cap);
+        errdefer alloc.free(float_rects);
 
         if (self.len > 0) {
             @memcpy(items[0..self.len], self.items[0..self.len]);
@@ -141,6 +149,8 @@ pub const ClientList = struct {
             @memcpy(title_buf[0..self.len], self.title_buf[0..self.len]);
             @memcpy(title_len_arr[0..self.len], self.title_len[0..self.len]);
             @memcpy(border_widths[0..self.len], self.border_widths[0..self.len]);
+            @memcpy(is_floating[0..self.len], self.is_floating[0..self.len]);
+            @memcpy(float_rects[0..self.len], self.float_rects[0..self.len]);
         }
 
         if (self.items.len > 0) {
@@ -157,6 +167,8 @@ pub const ClientList = struct {
             alloc.free(self.title_buf);
             alloc.free(self.title_len);
             alloc.free(self.border_widths);
+            alloc.free(self.is_floating);
+            alloc.free(self.float_rects);
         }
 
         self.items = items;
@@ -172,6 +184,8 @@ pub const ClientList = struct {
         self.title_buf = title_buf;
         self.title_len = title_len_arr;
         self.border_widths = border_widths;
+        self.is_floating = is_floating;
+        self.float_rects = float_rects;
     }
 
     pub fn add(self: *ClientList, win: u32, frame: u32, desktop: u32) bool {
@@ -190,6 +204,8 @@ pub const ClientList = struct {
         self.title_buf[self.len] = [_]u8{0} ** max_title_len;
         self.title_len[self.len] = 0;
         self.border_widths[self.len] = 0;
+        self.is_floating[self.len] = false;
+        self.float_rects[self.len] = .{};
         self.len += 1;
         return true;
     }
@@ -213,6 +229,8 @@ pub const ClientList = struct {
                     self.title_buf[j] = self.title_buf[j + 1];
                     self.title_len[j] = self.title_len[j + 1];
                     self.border_widths[j] = self.border_widths[j + 1];
+                    self.is_floating[j] = self.is_floating[j + 1];
+                    self.float_rects[j] = self.float_rects[j + 1];
                 }
                 self.len -= 1;
                 for (self.transients[0..self.len]) |*parent| {
@@ -321,6 +339,26 @@ pub const ClientList = struct {
         self.border_widths[i] = bw;
     }
 
+    pub fn isFloating(self: *const ClientList, win: u32) bool {
+        const i = self.indexOf(win) orelse return false;
+        return self.is_floating[i];
+    }
+
+    pub fn setFloating(self: *ClientList, win: u32, floating: bool) void {
+        const i = self.indexOf(win) orelse return;
+        self.is_floating[i] = floating;
+    }
+
+    pub fn floatRect(self: *const ClientList, win: u32) ?Rect {
+        const i = self.indexOf(win) orelse return null;
+        return self.float_rects[i];
+    }
+
+    pub fn setFloatRect(self: *ClientList, win: u32, r: Rect) void {
+        const i = self.indexOf(win) orelse return;
+        self.float_rects[i] = r;
+    }
+
     pub fn frameOf(self: *const ClientList, win: u32) ?u32 {
         const i = self.indexOf(win) orelse return null;
         return self.frames[i];
@@ -368,6 +406,8 @@ pub const ClientList = struct {
         const sr = self.struts[i];
         const tl = self.title_len[i];
         const bw = self.border_widths[i];
+        const fl = self.is_floating[i];
+        const fr = self.float_rects[i];
         var tb: [max_title_len]u8 = undefined;
         @memcpy(&tb, &self.title_buf[i]);
         var j: usize = i;
@@ -385,6 +425,8 @@ pub const ClientList = struct {
             self.title_buf[j] = self.title_buf[j + 1];
             self.title_len[j] = self.title_len[j + 1];
             self.border_widths[j] = self.border_widths[j + 1];
+            self.is_floating[j] = self.is_floating[j + 1];
+            self.float_rects[j] = self.float_rects[j + 1];
         }
         self.items[self.len - 1] = w;
         self.frames[self.len - 1] = f;
@@ -399,6 +441,8 @@ pub const ClientList = struct {
         self.title_buf[self.len - 1] = tb;
         self.title_len[self.len - 1] = tl;
         self.border_widths[self.len - 1] = bw;
+        self.is_floating[self.len - 1] = fl;
+        self.float_rects[self.len - 1] = fr;
     }
 
     fn isFocusableCandidate(self: *const ClientList, idx: usize, current_desktop: u32) bool {

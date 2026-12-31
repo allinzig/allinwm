@@ -911,6 +911,7 @@ fn eventLoop(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, screen_num: c_i
     publishConfigStatus(conn, root, configStatus());
     updateWorkArea(conn, screen, &clients, desktop_count);
     applyWorkAreaToClients(conn, screen, &clients, monitors, current_desktop);
+    applyWorkspaceLayout(conn, screen, &clients, monitors, current_desktop, focused);
     initTitleFont(conn, screen);
     for (clients.items[0..clients.len]) |cw| {
         syncWindowTitle(conn, &clients, cw);
@@ -969,6 +970,7 @@ fn eventLoop(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, screen_num: c_i
                 const st = clients.states[i];
                 if (isTiledState(st)) applyTiledGeometry(conn, screen, &clients, monitors, win, st);
             }
+            applyWorkspaceLayout(conn, screen, &clients, monitors, current_desktop, focused);
             _ = c.xcb_flush(conn);
             std.log.info("randr screen change: monitors={d} (was {d})", .{ monitors.len, old_len });
             continue;
@@ -1004,6 +1006,7 @@ fn eventLoop(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, screen_num: c_i
                 if (was_managed) {
                     updateWorkArea(conn, screen, &clients, desktop_count);
                     applyWorkAreaToClients(conn, screen, &clients, monitors, current_desktop);
+                    applyWorkspaceLayout(conn, screen, &clients, monitors, current_desktop, focused);
                     publishClientList(conn, root, &clients);
                     publishActiveWindow(conn, root, focused);
                 }
@@ -1064,6 +1067,7 @@ fn eventLoop(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, screen_num: c_i
                 if (was_managed) {
                     updateWorkArea(conn, screen, &clients, desktop_count);
                     applyWorkAreaToClients(conn, screen, &clients, monitors, current_desktop);
+                    applyWorkspaceLayout(conn, screen, &clients, monitors, current_desktop, focused);
                     publishClientList(conn, root, &clients);
                     publishActiveWindow(conn, root, focused);
                 }
@@ -1136,7 +1140,7 @@ fn eventLoop(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, screen_num: c_i
                     const next_i = @mod(cur_i + delta + max_i, max_i);
                     const next: u32 = @intCast(next_i);
                     if (next != current_desktop) {
-                        focused = switchDesktop(conn, screen, &clients, focused, next);
+                        focused = switchDesktop(conn, screen, &clients, monitors, focused, next);
                         current_desktop = next;
                     }
                     _ = c.xcb_flush(conn);
@@ -1521,7 +1525,7 @@ fn workAreaForMonitor(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, client
     _ = conn;
     var buf: [256]model.PartialStrut = undefined;
     var wa = logic.workAreaPartial(screenRect(screen), monitor, storedDockStruts(clients, &buf));
-    const gap: u32 = g_config.gap;
+    const gap: u32 = if (g_config.outer_gap > 0) g_config.outer_gap else g_config.gap;
     if (gap > 0 and wa.w > gap * 2 and wa.h > gap * 2) {
         wa.x = @intCast(@as(i32, wa.x) + @as(i32, @intCast(gap)));
         wa.y = @intCast(@as(i32, wa.y) + @as(i32, @intCast(gap)));
@@ -1583,7 +1587,7 @@ fn activateClientWindow(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, clie
     var new_desktop = current_desktop;
     if (clients.desktopOf(win)) |d| {
         if (d != 0xFFFFFFFF and d != current_desktop) {
-            focused.* = switchDesktop(conn, screen, clients, focused.*, d);
+            focused.* = switchDesktop(conn, screen, clients, monitors, focused.*, d);
             new_desktop = d;
         }
     }
@@ -1629,7 +1633,7 @@ fn handleAllinwmCtl(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, clients:
                     if (fst.modal) return true;
                 }
             }
-            focused.* = switchDesktop(conn, screen, clients, focused.*, target);
+            focused.* = switchDesktop(conn, screen, clients, monitors, focused.*, target);
             current_desktop.* = target;
         },
         .ws_next, .ws_prev => {
@@ -1642,7 +1646,7 @@ fn handleAllinwmCtl(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, clients:
                         if (modalBlocker(clients, current_desktop.*, focused.*) != null) return true;
                         if (clients.state(focused.*)) |fst| { if (fst.modal) return true; }
                     }
-                    focused.* = switchDesktop(conn, screen, clients, focused.*, d);
+                    focused.* = switchDesktop(conn, screen, clients, monitors, focused.*, d);
                     current_desktop.* = d;
                 }
             }
@@ -1656,6 +1660,92 @@ fn handleAllinwmCtl(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, clients:
             const win: c.xcb_window_t = @intCast(arg);
             if (win != 0 and clients.contains(win)) {
                 current_desktop.* = activateClientWindow(conn, screen, clients, monitors, win, current_desktop.*, focused);
+            }
+        },
+        .layout => {
+            const l = wsLayout(current_desktop.*);
+            l.mode = switch (arg) {
+                0 => .dwindle,
+                1 => .monocle,
+                2 => .floating,
+                3 => l.mode.next(),
+                else => l.mode,
+            };
+            applyWorkspaceLayout(conn, screen, clients, monitors, current_desktop.*, focused.*);
+        },
+        .toggle_floating => {
+            if (isActionTarget(clients, focused.*, current_desktop.*)) {
+                const win = focused.*;
+                if (clients.isFloating(win)) {
+                    const r = windowRect(conn, clients, win);
+                    if (r.w > 0 and r.h > 0) clients.setFloatRect(win, r);
+                    clients.setFloating(win, false);
+                } else {
+                    const existing = clients.floatRect(win) orelse model.Rect{};
+                    if (existing.w == 0 or existing.h == 0) {
+                        const wa = workAreaForWindow(conn, screen, clients, monitors, win);
+                        clients.setFloatRect(win, defaultFloatRect(wa));
+                    } else {
+                        // keep saved float rect
+                    }
+                    // remember current geometry as saved fallback if no previous float rect
+                    const cur = windowRect(conn, clients, win);
+                    if ((clients.floatRect(win) orelse model.Rect{}).w == 0 and cur.w > 0 and cur.h > 0) {
+                        clients.setFloatRect(win, cur);
+                    }
+                    clients.setFloating(win, true);
+                }
+                applyWorkspaceLayout(conn, screen, clients, monitors, current_desktop.*, focused.*);
+            }
+        },
+        .toggle_split => {
+            if (isActionTarget(clients, focused.*, current_desktop.*)) {
+                _ = wsLayout(current_desktop.*).tree.toggleSplit(focused.*);
+                applyWorkspaceLayout(conn, screen, clients, monitors, current_desktop.*, focused.*);
+            }
+        },
+        .swap => {
+            if (isActionTarget(clients, focused.*, current_desktop.*)) {
+                const dir: logic.layout.Dir = switch (arg) {
+                    0 => .left,
+                    1 => .right,
+                    2 => .up,
+                    else => .down,
+                };
+                const wa = workAreaForMonitor(conn, screen, clients, primaryMonitorRect(monitors, screen));
+                const l = wsLayout(current_desktop.*);
+                // keep tree synced for accurate rects
+                var tiled_buf: [256]u32 = undefined;
+                const tn = collectTiledForDesktop(clients, current_desktop.*, &tiled_buf);
+                syncTreeMembers(&l.tree, tiled_buf[0..tn], wa, effectiveInnerGap(), g_config.dwindle_ratio, g_config.dwindle_smart_split, focused.*);
+                var placements = l.tree.collectDwindlePlacements(wa, .{ .inner = effectiveInnerGap(), .outer = 0 }, layoutBorderWidth(), std.heap.page_allocator) catch {
+                    return true;
+                };
+                defer placements.deinit();
+                var entries: [256]logic.layout.RectEntry = undefined;
+                var en: usize = 0;
+                for (placements.slice()) |pl| {
+                    if (en < entries.len) {
+                        entries[en] = .{ .window = pl.window, .rect = pl.rect };
+                        en += 1;
+                    }
+                }
+                if (logic.layout.directionalNeighbor(entries[0..en], focused.*, dir)) |target| {
+                    _ = l.tree.swapWindows(focused.*, target);
+                    applyWorkspaceLayout(conn, screen, clients, monitors, current_desktop.*, focused.*);
+                }
+            }
+        },
+        .resize_split => {
+            if (isActionTarget(clients, focused.*, current_desktop.*)) {
+                const dir: logic.layout.Dir = switch (arg) {
+                    0 => .left,
+                    1 => .right,
+                    2 => .up,
+                    else => .down,
+                };
+                _ = wsLayout(current_desktop.*).tree.resizeSplit(focused.*, dir, 0.05);
+                applyWorkspaceLayout(conn, screen, clients, monitors, current_desktop.*, focused.*);
             }
         },
         _ => return true,
@@ -1724,7 +1814,7 @@ fn handleClientMessage(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, clien
             drag_win.* = 0;
             drag_mode.* = .none;
         }
-        focused.* = switchDesktop(conn, screen, clients, focused.*, target);
+        focused.* = switchDesktop(conn, screen, clients, monitors, focused.*, target);
         return target;
     }
 
@@ -2409,7 +2499,7 @@ fn publishWindowState(conn: *c.xcb_connection_t, win: c.xcb_window_t, st: model.
     _ = c.xcb_change_property(conn, c.XCB_PROP_MODE_REPLACE, win, net_wm_state, c.XCB_ATOM_ATOM, 32, n, &atoms);
 }
 
-fn switchDesktop(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, clients: *model.ClientList, prev: c.xcb_window_t, target: u32) c.xcb_window_t {
+fn switchDesktop(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, clients: *model.ClientList, monitors: *const model.MonitorList, prev: c.xcb_window_t, target: u32) c.xcb_window_t {
     const next_focus: c.xcb_window_t = blk: {
         const base = clients.mruTopOnDesktop(target) orelse break :blk 0;
         var cur = base;
@@ -2469,6 +2559,7 @@ fn switchDesktop(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, clients: *m
             }
         }
     }
+    applyWorkspaceLayout(conn, screen, clients, monitors, target, focus_target);
     publishActiveWindow(conn, screen.root, focus_target);
     publishClientList(conn, screen.root, clients);
     _ = c.xcb_flush(conn);
@@ -2491,6 +2582,264 @@ var g_title_descent: i16 = 4;
 var g_title_font_ok: bool = false;
 
 var g_restart_requested: bool = false;
+
+var g_ws_layouts: [9]logic.layout.WorkspaceLayout = [_]logic.layout.WorkspaceLayout{.{}} ** 9;
+var g_layouts_initialized: bool = false;
+
+fn wsLayout(desktop: u32) *logic.layout.WorkspaceLayout {
+    const idx: usize = @intCast(@min(desktop, 8));
+    return &g_ws_layouts[idx];
+}
+
+fn wsLayoutMode(desktop: u32) logic.layout.LayoutMode {
+    return wsLayout(desktop).mode;
+}
+
+fn effectiveInnerGap() u32 {
+    return g_config.inner_gap;
+}
+
+fn effectiveOuterGap() u32 {
+    return if (g_config.outer_gap > 0) g_config.outer_gap else g_config.gap;
+}
+
+fn layoutBorderWidth() u16 {
+    return @intCast(@min(g_config.border_width, @as(u32, std.math.maxInt(u16))));
+}
+
+fn primaryMonitorRect(monitors: *const model.MonitorList, screen: *c.xcb_screen_t) model.Rect {
+    return monitors.primary() orelse screenRect(screen);
+}
+
+fn isLayoutManagedCandidate(clients: *const model.ClientList, win: u32, desktop: u32) bool {
+    const i = clients.indexOf(win) orelse return false;
+    const st = clients.states[i];
+    const d = clients.desktops[i];
+    if (d != desktop and !(st.sticky and d == 0xFFFFFFFF)) return false;
+    if (st.hidden) return false;
+    if (st.fullscreen) return false;
+    if (st.maximized_h or st.maximized_v) return false;
+    if (clients.is_floating[i]) return false;
+    if (clients.transients[i] != 0) return false;
+    if (st.skip_focus and (d == 0xFFFFFFFF)) {
+        // likely dock/desktop special; skip
+    }
+    return true;
+}
+
+fn isFloatingLike(clients: *const model.ClientList, win: u32) bool {
+    const i = clients.indexOf(win) orelse return true;
+    if (clients.is_floating[i]) return true;
+    if (clients.transients[i] != 0) return true;
+    const st = clients.states[i];
+    return st.fullscreen or st.maximized_h or st.maximized_v or st.hidden;
+}
+
+fn clampFloatRectToWorkArea(wa: model.Rect, r: model.Rect) model.Rect {
+    return logic.rescuesRect(wa, r);
+}
+
+fn defaultFloatRect(wa: model.Rect) model.Rect {
+    const w: u32 = @max(@as(u32, 1), (wa.w * 7) / 10);
+    const h: u32 = @max(@as(u32, 1), (wa.h * 7) / 10);
+    const x: i32 = @as(i32, wa.x) + @divTrunc(@as(i32, @intCast(wa.w)) - @as(i32, @intCast(w)), 2);
+    const y: i32 = @as(i32, wa.y) + @divTrunc(@as(i32, @intCast(wa.h)) - @as(i32, @intCast(h)), 2);
+    return logic.rescuesRect(wa, .{
+        .x = @intCast(std.math.clamp(x, std.math.minInt(i16), std.math.maxInt(i16))),
+        .y = @intCast(std.math.clamp(y, std.math.minInt(i16), std.math.maxInt(i16))),
+        .w = @intCast(w),
+        .h = @intCast(h),
+    });
+}
+
+fn ensureFloatRect(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, clients: *model.ClientList, monitors: *const model.MonitorList, win: c.xcb_window_t) void {
+    const i = clients.indexOf(win) orelse return;
+    const existing = clients.float_rects[i];
+    if (existing.w > 0 and existing.h > 0) return;
+    const wa = workAreaForWindow(conn, screen, clients, monitors, win);
+    clients.float_rects[i] = defaultFloatRect(wa);
+}
+
+fn collectTiledForDesktop(clients: *const model.ClientList, desktop: u32, out: []u32) usize {
+    var n: usize = 0;
+    for (clients.items[0..clients.len]) |win| {
+        if (!isLayoutManagedCandidate(clients, win, desktop)) continue;
+        if (n < out.len) {
+            out[n] = win;
+            n += 1;
+        }
+    }
+    return n;
+}
+
+fn syncTreeMembers(tree: *logic.layout.Tree, tiled: []const u32, work_area: model.Rect, inner_gap: u32, ratio: f32, smart_split: bool, focused: ?u32) void {
+    // Remove windows no longer tiled.
+    // Collect to-remove first (small N).
+    var remove_buf: [256]u32 = undefined;
+    var rn: usize = 0;
+    for (tree.slots[0..tree.len]) |slot| {
+        if (!slot.used) continue;
+        switch (slot.node.kind) {
+            .leaf => |w| {
+                var keep = false;
+                for (tiled) |tw| { if (tw == w) { keep = true; break; } }
+                if (!keep) {
+                    if (rn < remove_buf.len) { remove_buf[rn] = w; rn += 1; }
+                }
+            },
+            .split => {},
+        }
+    }
+    for (remove_buf[0..rn]) |w| _ = tree.removeWindow(w);
+
+    // Insert missing tiled windows in stable order.
+    for (tiled) |w| {
+        if (!tree.containsWindow(w)) {
+            tree.insertWindow(w, focused, work_area, inner_gap, ratio, smart_split) catch {
+                std.log.warn("layout: failed to insert window {x}", .{w});
+            };
+        }
+    }
+}
+
+fn applyDwindleLayout(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, clients: *model.ClientList, monitors: *const model.MonitorList, desktop: u32, focused: c.xcb_window_t) void {
+    const wa = workAreaForMonitor(conn, screen, clients, primaryMonitorRect(monitors, screen));
+    const inner_gap = effectiveInnerGap();
+    const bw = layoutBorderWidth();
+
+    var tiled_buf: [256]u32 = undefined;
+    const tn = collectTiledForDesktop(clients, desktop, &tiled_buf);
+    const tiled = tiled_buf[0..tn];
+    const l = wsLayout(desktop);
+    const focus_opt: ?u32 = if (focused != 0) focused else null;
+    // workAreaForMonitor already applied outer gap; do not apply again.
+    syncTreeMembers(&l.tree, tiled, wa, inner_gap, g_config.dwindle_ratio, g_config.dwindle_smart_split, focus_opt);
+
+    var placements = l.tree.collectDwindlePlacements(wa, .{ .inner = inner_gap, .outer = 0 }, bw, std.heap.page_allocator) catch {
+        std.log.warn("layout: failed to collect dwindle placements", .{});
+        return;
+    };
+    defer placements.deinit();
+
+    for (placements.slice()) |pl| {
+        applyRectToClient(conn, clients, pl.window, pl.rect, false);
+    }
+
+    // Floating windows: apply saved float rect clamped to their monitor work area.
+    for (clients.items[0..clients.len], 0..) |win, i| {
+        const st = clients.states[i];
+        const d = clients.desktops[i];
+        if (d != desktop and !(st.sticky and d == 0xFFFFFFFF)) continue;
+        if (st.hidden or st.fullscreen or st.maximized_h or st.maximized_v) continue;
+        if (clients.transients[i] != 0 or clients.is_floating[i] or wsLayoutMode(desktop) == .floating) {
+            ensureFloatRect(conn, screen, clients, monitors, win);
+            const r = clampFloatRectToWorkArea(workAreaForWindow(conn, screen, clients, monitors, win), clients.float_rects[i]);
+            clients.float_rects[i] = r;
+            applyRectToClient(conn, clients, win, r, false);
+        }
+    }
+}
+
+fn applyMonocleLayout(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, clients: *model.ClientList, monitors: *const model.MonitorList, desktop: u32, focused: c.xcb_window_t) void {
+    const wa0 = workAreaForMonitor(conn, screen, clients, primaryMonitorRect(monitors, screen));
+    const use_gaps = g_config.monocle_gaps;
+    const use_borders = g_config.monocle_borders;
+    // workAreaForMonitor already applies configured outer gap when gaps are enabled.
+    // For monocle_gaps=false, use raw monitor work area without outer gap.
+    const wa = if (use_gaps) wa0 else blk: {
+        // remove outer gap by recomputing from raw monitor; simplest: use monitor work area without gap
+        const mon = primaryMonitorRect(monitors, screen);
+        var r = workAreaForMonitor(conn, screen, clients, mon);
+        // r already has outer gap; if gaps disabled, compensate by using strut-only rect.
+        // Approximate by using logic.workAreaPartial result directly.
+        var buf: [256]model.PartialStrut = undefined;
+        r = logic.workAreaPartial(screenRect(screen), mon, storedDockStruts(clients, &buf));
+        break :blk r;
+    };
+    const bw: u16 = if (use_borders) layoutBorderWidth() else 0;
+
+    var tiled_buf: [256]u32 = undefined;
+    const tn = collectTiledForDesktop(clients, desktop, &tiled_buf);
+    const tiled = tiled_buf[0..tn];
+    // Keep dwindle tree in sync in background.
+    const l = wsLayout(desktop);
+    const focus_opt: ?u32 = if (focused != 0) focused else null;
+    syncTreeMembers(&l.tree, tiled, wa, effectiveInnerGap(), g_config.dwindle_ratio, g_config.dwindle_smart_split, focus_opt);
+
+    for (tiled) |win| {
+        const slot = wa;
+        const w: i32 = @as(i32, @intCast(slot.w)) - @as(i32, bw) * 2;
+        const h: i32 = @as(i32, @intCast(slot.h)) - @as(i32, bw) * 2;
+        const rect = logic.layout.rectFromXYWH(slot.x, slot.y, @max(1, w), @max(1, h));
+        // set border width
+        if (clients.frameOf(win)) |frame| {
+            if (frame != 0) {
+                const bwv = [_]u32{@intCast(bw)};
+                _ = c.xcb_configure_window(conn, frame, c.XCB_CONFIG_WINDOW_BORDER_WIDTH, &bwv);
+            }
+        } else {
+            const bwv = [_]u32{@intCast(bw)};
+            _ = c.xcb_configure_window(conn, win, c.XCB_CONFIG_WINDOW_BORDER_WIDTH, &bwv);
+        }
+        applyRectToClient(conn, clients, win, rect, false);
+    }
+
+    // Floating windows keep float rects.
+    for (clients.items[0..clients.len], 0..) |win, i| {
+        const st = clients.states[i];
+        const d = clients.desktops[i];
+        if (d != desktop and !(st.sticky and d == 0xFFFFFFFF)) continue;
+        if (st.hidden or st.fullscreen or st.maximized_h or st.maximized_v) continue;
+        if (clients.transients[i] != 0 or clients.is_floating[i]) {
+            ensureFloatRect(conn, screen, clients, monitors, win);
+            const r = clampFloatRectToWorkArea(workAreaForWindow(conn, screen, clients, monitors, win), clients.float_rects[i]);
+            clients.float_rects[i] = r;
+            applyRectToClient(conn, clients, win, r, false);
+        }
+    }
+
+    // Raise focused tiled window within tiled layer (above other tiled, below floating/fullscreen).
+    if (focused != 0 and isLayoutManagedCandidate(clients, focused, desktop)) {
+        raiseWindow(conn, clients, focused);
+    }
+}
+
+fn applyFloatingLayout(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, clients: *model.ClientList, monitors: *const model.MonitorList, desktop: u32, focused: c.xcb_window_t) void {
+    _ = focused;
+    // Keep tree intact (do not delete). All non-fullscreen/max/hidden windows use float rect.
+    // Ensure tiled windows also have float rects so switching back/forth is stable.
+    for (clients.items[0..clients.len], 0..) |win, i| {
+        const st = clients.states[i];
+        const d = clients.desktops[i];
+        if (d != desktop and !(st.sticky and d == 0xFFFFFFFF)) continue;
+        if (st.hidden or st.fullscreen or st.maximized_h or st.maximized_v) continue;
+        ensureFloatRect(conn, screen, clients, monitors, win);
+        const r = clampFloatRectToWorkArea(workAreaForWindow(conn, screen, clients, monitors, win), clients.float_rects[i]);
+        clients.float_rects[i] = r;
+        applyRectToClient(conn, clients, win, r, false);
+    }
+}
+
+fn applyWorkspaceLayout(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, clients: *model.ClientList, monitors: *const model.MonitorList, desktop: u32, focused: c.xcb_window_t) void {
+    switch (wsLayoutMode(desktop)) {
+        .dwindle => applyDwindleLayout(conn, screen, clients, monitors, desktop, focused),
+        .monocle => applyMonocleLayout(conn, screen, clients, monitors, desktop, focused),
+        .floating => applyFloatingLayout(conn, screen, clients, monitors, desktop, focused),
+    }
+    // Re-raise focused above tiled siblings in monocle/dwindle if it's tiled.
+    if (focused != 0) {
+        const idx = clients.indexOf(focused) orelse return;
+        const st = clients.states[idx];
+        if (!st.hidden and !st.fullscreen) {
+            // keep floating/fullscreen layering simple: raise focused if floating
+            if (clients.is_floating[idx] or clients.transients[idx] != 0 or st.above) {
+                raiseWindow(conn, clients, focused);
+            }
+        }
+    }
+    _ = c.xcb_flush(conn);
+}
+
 
 fn restartStatePath(buf: []u8) ?[]const u8 {
     if (std.c.getenv("XDG_RUNTIME_DIR")) |rd| {
@@ -2739,7 +3088,14 @@ const Config = struct {
     mouse_wheel_desktop_switch: bool = default_mouse_wheel_desktop_switch,
     border_width: u32 = default_border_width,
     gap: u32 = 0,
+    inner_gap: u32 = 0,
+    outer_gap: u32 = 0,
     snap_gap: u32 = 0,
+    default_layout: logic.layout.LayoutMode = .dwindle,
+    dwindle_ratio: f32 = 0.5,
+    dwindle_smart_split: bool = true,
+    monocle_gaps: bool = true,
+    monocle_borders: bool = true,
     bindings: [max_bindings]logic.Binding = undefined,
     bindings_len: usize = 0,
     rules: [max_rules]logic.config.Rule = [_]logic.config.Rule{.{}} ** max_rules,
@@ -3106,6 +3462,28 @@ fn manageWindow(conn: *c.xcb_connection_t, clients: *model.ClientList, win: c.xc
         publishFrameExtents(conn, clients, win);
     }
     syncWindowTitle(conn, clients, win);
+
+    // Layout policy: auto-float transients/dialogs/fixed-size normal windows.
+    if (kind == .normal or kind == .dialog) {
+        const is_transient = (tf != 0 and tf != win);
+        const sh = getSizeHints(conn, win);
+        const fixed_size = (sh.has_min and sh.has_max and sh.min_w > 0 and sh.min_h > 0 and sh.min_w == sh.max_w and sh.min_h == sh.max_h);
+        const is_dialog_kind = (kind == .dialog);
+        const make_floating = is_dialog_kind or is_transient or fixed_size or clients.isFloating(win);
+        if (make_floating) {
+            clients.setFloating(win, true);
+            const fr = windowRect(conn, clients, win);
+            if (fr.w > 0 and fr.h > 0) {
+                const wa = workAreaForWindow(conn, screen, clients, monitors, win);
+                clients.setFloatRect(win, clampFloatRectToWorkArea(wa, fr));
+            } else {
+                ensureFloatRect(conn, screen, clients, monitors, win);
+            }
+        } else {
+            ensureFloatRect(conn, screen, clients, monitors, win);
+        }
+    }
+
     if (!skip_focus) {
         for ([_]u8{ c.XCB_BUTTON_INDEX_1, c.XCB_BUTTON_INDEX_2, c.XCB_BUTTON_INDEX_3 }) |btn| {
             _ = c.xcb_grab_button(conn, 0, win, c.XCB_EVENT_MASK_BUTTON_PRESS, c.XCB_GRAB_MODE_SYNC, c.XCB_GRAB_MODE_ASYNC, c.XCB_NONE, c.XCB_NONE, btn, c.XCB_MOD_MASK_ANY);
@@ -3118,6 +3496,12 @@ fn manageWindow(conn: *c.xcb_connection_t, clients: *model.ClientList, win: c.xc
     } else {
         drawTitle(conn, clients, win, frameBgColor(clients, win, focused));
     }
+
+    if ((kind == .normal or kind == .dialog) and visible and desktop == current_desktop) {
+        const layout_focus = if (result_focus != 0) result_focus else focused;
+        applyWorkspaceLayout(conn, screen, clients, monitors, desktop, layout_focus);
+    }
+
     _ = c.xcb_flush(conn);
     std.log.info("managed window 0x{x} kind={s} desktop={d} (clients={d})", .{ win, @tagName(kind), desktop, clients.len });
     return result_focus;
@@ -3399,6 +3783,8 @@ fn unmanageWindow(conn: *c.xcb_connection_t, clients: *model.ClientList, win: c.
     }
     const closed_transient_for = clients.transientFor(win);
     clients.remove(win);
+    for (&g_ws_layouts) |*ws| _ = ws.tree.removeWindow(win);
+
     var next: c.xcb_window_t = focused;
     if (focused == win) {
         next = clients.mruTopOnDesktop(current_desktop) orelse 0;
@@ -4290,7 +4676,7 @@ fn reloadConfig(
         publishDesktopNames(conn, screen.root, new_count);
         const target: u32 = if (current_desktop.* >= new_count) last else current_desktop.*;
         if (reassigned or target != current_desktop.*) {
-            focused.* = switchDesktop(conn, screen, clients, focused.*, target);
+            focused.* = switchDesktop(conn, screen, clients, monitors, focused.*, target);
             current_desktop.* = target;
         } else {
             // Focus may still point at a window reassigned away from current desktop.
@@ -4452,6 +4838,87 @@ fn handleKeyAction(
                 if (focus_target != 0) clients.mruBump(focus_target);
                 focused.* = focus_target;
                 _ = c.xcb_flush(conn);
+            }
+            return false;
+        },
+        .layout_dwindle, .layout_monocle, .layout_floating, .layout_next => {
+            const l = wsLayout(current_desktop.*);
+            l.mode = switch (action.kind) {
+                .layout_dwindle => .dwindle,
+                .layout_monocle => .monocle,
+                .layout_floating => .floating,
+                .layout_next => l.mode.next(),
+                else => l.mode,
+            };
+            applyWorkspaceLayout(conn, screen, clients, monitors, current_desktop.*, focused.*);
+            return false;
+        },
+        .toggle_floating => {
+            if (isActionTarget(clients, focused.*, current_desktop.*)) {
+                const win = focused.*;
+                if (clients.isFloating(win)) {
+                    const r = windowRect(conn, clients, win);
+                    if (r.w > 0 and r.h > 0) clients.setFloatRect(win, r);
+                    clients.setFloating(win, false);
+                } else {
+                    const existing = clients.floatRect(win) orelse model.Rect{};
+                    if (existing.w == 0 or existing.h == 0) {
+                        const wa = workAreaForWindow(conn, screen, clients, monitors, win);
+                        clients.setFloatRect(win, defaultFloatRect(wa));
+                    }
+                    clients.setFloating(win, true);
+                }
+                applyWorkspaceLayout(conn, screen, clients, monitors, current_desktop.*, focused.*);
+            }
+            return false;
+        },
+        .toggle_split => {
+            if (isActionTarget(clients, focused.*, current_desktop.*)) {
+                _ = wsLayout(current_desktop.*).tree.toggleSplit(focused.*);
+                applyWorkspaceLayout(conn, screen, clients, monitors, current_desktop.*, focused.*);
+            }
+            return false;
+        },
+        .swap_left, .swap_right, .swap_up, .swap_down => {
+            if (isActionTarget(clients, focused.*, current_desktop.*)) {
+                const dir: logic.layout.Dir = switch (action.kind) {
+                    .swap_left => .left,
+                    .swap_right => .right,
+                    .swap_up => .up,
+                    else => .down,
+                };
+                const wa = workAreaForMonitor(conn, screen, clients, primaryMonitorRect(monitors, screen));
+                const l = wsLayout(current_desktop.*);
+                var tiled_buf: [256]u32 = undefined;
+                const tn = collectTiledForDesktop(clients, current_desktop.*, &tiled_buf);
+                syncTreeMembers(&l.tree, tiled_buf[0..tn], wa, effectiveInnerGap(), g_config.dwindle_ratio, g_config.dwindle_smart_split, focused.*);
+                var placements = l.tree.collectDwindlePlacements(wa, .{ .inner = effectiveInnerGap(), .outer = 0 }, layoutBorderWidth(), std.heap.page_allocator) catch return false;
+                defer placements.deinit();
+                var entries: [256]logic.layout.RectEntry = undefined;
+                var en: usize = 0;
+                for (placements.slice()) |pl| {
+                    if (en < entries.len) {
+                        entries[en] = .{ .window = pl.window, .rect = pl.rect };
+                        en += 1;
+                    }
+                }
+                if (logic.layout.directionalNeighbor(entries[0..en], focused.*, dir)) |target| {
+                    _ = l.tree.swapWindows(focused.*, target);
+                    applyWorkspaceLayout(conn, screen, clients, monitors, current_desktop.*, focused.*);
+                }
+            }
+            return false;
+        },
+        .resize_split_left, .resize_split_right, .resize_split_up, .resize_split_down => {
+            if (isActionTarget(clients, focused.*, current_desktop.*)) {
+                const dir: logic.layout.Dir = switch (action.kind) {
+                    .resize_split_left => .left,
+                    .resize_split_right => .right,
+                    .resize_split_up => .up,
+                    else => .down,
+                };
+                _ = wsLayout(current_desktop.*).tree.resizeSplit(focused.*, dir, 0.05);
+                applyWorkspaceLayout(conn, screen, clients, monitors, current_desktop.*, focused.*);
             }
             return false;
         },
@@ -4660,7 +5127,7 @@ fn handleKeyAction(
                     if (modalBlocker(clients, current_desktop.*, focused.*) != null) return false;
                     if (clients.state(focused.*)) |fst| { if (fst.modal) return false; }
                 }
-                focused.* = switchDesktop(conn, screen, clients, focused.*, d);
+                focused.* = switchDesktop(conn, screen, clients, monitors, focused.*, d);
                 current_desktop.* = d;
             }
             return false;
@@ -4675,7 +5142,7 @@ fn handleKeyAction(
                     if (modalBlocker(clients, current_desktop.*, focused.*) != null) return false;
                     if (clients.state(focused.*)) |fst| { if (fst.modal) return false; }
                 }
-                    focused.* = switchDesktop(conn, screen, clients, focused.*, d);
+                    focused.* = switchDesktop(conn, screen, clients, monitors, focused.*, d);
                     current_desktop.* = d;
                 }
             }
@@ -4858,6 +5325,41 @@ fn loadConfigFile(path: []const u8) bool {
                 continue;
             };
             g_config.mouse_wheel_desktop_switch = parsed;
+        } else if (std.mem.startsWith(u8, l, "default_layout=")) {
+            const val = l["default_layout=".len..];
+            const mode = logic.layout.LayoutMode.fromName(val) orelse {
+                recordConfigError("config {s}:{d}: default_layout must be dwindle|monocle|floating", .{ path, line_no });
+                continue;
+            };
+            g_config.default_layout = mode;
+        } else if (std.mem.startsWith(u8, l, "dwindle_ratio=")) {
+            const val = l["dwindle_ratio=".len..];
+            const ratio = logic.config.parseDwindleRatio(val) orelse {
+                recordConfigError("config {s}:{d}: dwindle_ratio must be 0.15-0.85", .{ path, line_no });
+                continue;
+            };
+            g_config.dwindle_ratio = ratio;
+        } else if (std.mem.startsWith(u8, l, "dwindle_smart_split=")) {
+            const val = l["dwindle_smart_split=".len..];
+            const b = logic.config.parseBool(val) orelse {
+                recordConfigError("config {s}:{d}: dwindle_smart_split must be a bool", .{ path, line_no });
+                continue;
+            };
+            g_config.dwindle_smart_split = b;
+        } else if (std.mem.startsWith(u8, l, "monocle_gaps=")) {
+            const val = l["monocle_gaps=".len..];
+            const b = logic.config.parseBool(val) orelse {
+                recordConfigError("config {s}:{d}: monocle_gaps must be a bool", .{ path, line_no });
+                continue;
+            };
+            g_config.monocle_gaps = b;
+        } else if (std.mem.startsWith(u8, l, "monocle_borders=")) {
+            const val = l["monocle_borders=".len..];
+            const b = logic.config.parseBool(val) orelse {
+                recordConfigError("config {s}:{d}: monocle_borders must be a bool", .{ path, line_no });
+                continue;
+            };
+            g_config.monocle_borders = b;
         } else if (std.mem.startsWith(u8, l, "border_width=")) {
             const val = l["border_width=".len..];
             const bw = logic.config.parseBorderWidth(val) orelse {
@@ -4865,6 +5367,21 @@ fn loadConfigFile(path: []const u8) bool {
                 continue;
             };
             g_config.border_width = bw;
+        } else if (std.mem.startsWith(u8, l, "inner_gap=")) {
+            const val = l["inner_gap=".len..];
+            const gap = logic.config.parseGap(val) orelse {
+                recordConfigError("config {s}:{d}: inner_gap must be 0-64", .{ path, line_no });
+                continue;
+            };
+            g_config.inner_gap = gap;
+        } else if (std.mem.startsWith(u8, l, "outer_gap=")) {
+            const val = l["outer_gap=".len..];
+            const gap = logic.config.parseGap(val) orelse {
+                recordConfigError("config {s}:{d}: outer_gap must be 0-64", .{ path, line_no });
+                continue;
+            };
+            g_config.outer_gap = gap;
+            g_config.gap = gap;
         } else if (std.mem.startsWith(u8, l, "gap=")) {
             const val = l["gap=".len..];
             const gap = logic.config.parseGap(val) orelse {
@@ -4872,6 +5389,7 @@ fn loadConfigFile(path: []const u8) bool {
                 continue;
             };
             g_config.gap = gap;
+            g_config.outer_gap = gap;
         } else if (std.mem.startsWith(u8, l, "snap_gap=")) {
             const val = l["snap_gap=".len..];
             const gap = logic.config.parseGap(val) orelse {
@@ -4961,6 +5479,10 @@ fn loadConfig() void {
         }
     }
     finalizeConfigStatus(loaded);
+    if (!g_layouts_initialized) {
+        for (&g_ws_layouts) |*ws| ws.mode = g_config.default_layout;
+        g_layouts_initialized = true;
+    }
 }
 
 fn spawnTerminal() void {

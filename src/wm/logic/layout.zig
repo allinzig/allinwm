@@ -633,7 +633,7 @@ pub fn splitSpan(span: u16, ratio: f32, inner_gap: u32) struct { first: u16, sec
     }
     const avail_i: i32 = @intCast(avail);
     const raw = @as(f32, @floatFromInt(avail_i)) * clampRatio(ratio);
-    const rounded: i32 = @intFromFloat(@round(raw));
+    const rounded: i32 = @intFromFloat(raw + 0.5);
     const first_i: i32 = std.math.clamp(rounded, 1, avail_i - 1);
     const second_i: i32 = avail_i - first_i;
     return .{
