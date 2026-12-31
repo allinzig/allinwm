@@ -1,4 +1,5 @@
 const std = @import("std");
+const toml = @import("toml.zig");
 const shared = @import("shared");
 
 pub const max_cmd_len: usize = 256;
@@ -250,12 +251,10 @@ test "managedCommandLenDecision rejects oversized values" {
 }
 
 test "bindingConflicts compares relevant mods and key case-insensitively" {
-    const mod_mod4: u16 = 1 << 6;
-    const mod_shift: u16 = 1 << 0;
-    const mod_lock: u16 = 1 << 1;
-    const mask: u16 = mod_shift | (1 << 2) | (1 << 3) | mod_mod4 | (1 << 7);
+    const lock: u16 = mod_lock;
+    const mask: u16 = mod_relevant;
 
-    try std.testing.expect(bindingConflicts(mod_mod4, "Return", mod_mod4 | mod_lock, "return", mask));
+    try std.testing.expect(bindingConflicts(mod_mod4, "Return", mod_mod4 | lock, "return", mask));
     try std.testing.expect(!bindingConflicts(mod_mod4, "Return", mod_mod4 | mod_shift, "Return", mask));
     try std.testing.expect(!bindingConflicts(mod_mod4, "Return", mod_mod4, "t", mask));
     try std.testing.expect(bindingConflicts(mod_mod4, "Enter", mod_mod4, "return", mask));
@@ -543,4 +542,842 @@ test "parseLayoutModeName accepts known modes" {
     try std.testing.expect(parseLayoutModeName("floating") != null);
     try std.testing.expect(parseLayoutModeName("next") == null);
     try std.testing.expect(parseLayoutModeName("Dwindle") == null);
+}
+
+pub const max_bindings: usize = 96;
+pub const max_rules: usize = 64;
+pub const max_modes: usize = 8;
+pub const max_mode_name_len: usize = 32;
+pub const max_command_len: usize = 256;
+pub const max_includes: usize = 32;
+pub const max_include_depth: usize = 8;
+
+pub const Color = struct { value: u32 };
+
+pub const Command = struct {
+    buf: [max_command_len]u8 = [_]u8{0} ** max_command_len,
+    len: usize = 0,
+
+    pub fn slice(self: *const Command) []const u8 {
+        return self.buf[0..self.len];
+    }
+    pub fn set(self: *Command, s: []const u8) !void {
+        if (s.len > max_command_len) return error.TooLong;
+        @memcpy(self.buf[0..s.len], s);
+        self.len = s.len;
+    }
+};
+
+pub const ModeName = struct {
+    buf: [max_mode_name_len]u8 = [_]u8{0} ** max_mode_name_len,
+    len: u8 = 0,
+
+    pub fn slice(self: *const ModeName) []const u8 {
+        return self.buf[0..self.len];
+    }
+    pub fn eql(self: *const ModeName, other: []const u8) bool {
+        return std.mem.eql(u8, self.slice(), other);
+    }
+};
+
+pub const BindDef = struct {
+    action_name: [48]u8 = [_]u8{0} ** 48,
+    action_len: u8 = 0,
+    spec: [64]u8 = [_]u8{0} ** 64,
+    spec_len: u8 = 0,
+    /// For ws/move_to_ws actions; 0 means not set.
+    ws: u4 = 0,
+
+    pub fn actionSlice(self: *const BindDef) []const u8 {
+        return self.action_name[0..self.action_len];
+    }
+    pub fn specSlice(self: *const BindDef) []const u8 {
+        return self.spec[0..self.spec_len];
+    }
+};
+
+pub const ModeDef = struct {
+    name: ModeName = .{},
+    bindings: [max_bindings]BindDef = [_]BindDef{.{}} ** max_bindings,
+    binding_count: usize = 0,
+    has_exit: bool = false,
+};
+
+pub const IncludeEntry = struct {
+    buf: [std.fs.max_path_bytes]u8 = [_]u8{0} ** std.fs.max_path_bytes,
+    len: usize = 0,
+    pub fn slice(self: *const IncludeEntry) []const u8 {
+        return self.buf[0..self.len];
+    }
+};
+
+pub const ParsedConfig = struct {
+    terminal: Command = .{},
+    launcher: Command = .{},
+    volume_up: Command = .{},
+    volume_down: Command = .{},
+    volume_mute: Command = .{},
+    brightness_up: Command = .{},
+    brightness_down: Command = .{},
+
+    desktops: u8 = 4,
+    focus_color: u32 = 0x4a90d9,
+    normal_color: u32 = 0x2d2d2d,
+    focus_follows_mouse: bool = false,
+    mouse_wheel_desktop_switch: bool = false,
+    border_width: u16 = 0,
+    gap: u16 = 0,
+    outer_gap: u16 = 0,
+    snap_gap: u16 = 0,
+    default_layout: @import("layout.zig").LayoutMode = .dwindle,
+    dwindle_ratio: f32 = 0.5,
+    dwindle_smart_split: bool = true,
+    monocle_gaps: bool = true,
+    monocle_borders: bool = true,
+
+    rules: [max_rules]Rule = [_]Rule{.{}} ** max_rules,
+    rule_count: usize = 0,
+
+    modes: [max_modes]ModeDef = [_]ModeDef{.{}} ** max_modes,
+    mode_count: usize = 0,
+
+    includes: [max_includes]IncludeEntry = [_]IncludeEntry{.{}} ** max_includes,
+    include_count: usize = 0,
+
+    // track which general/layout scalars were set for duplicate detection across includes
+    seen_general: std.StaticBitSet(64) = std.StaticBitSet(64).initEmpty(),
+    seen_layout_dwindle: u8 = 0,
+    seen_layout_monocle: u8 = 0,
+
+    pub fn default() ParsedConfig {
+        var c: ParsedConfig = .{};
+        c.terminal.set("xterm -fa Monospace -fs 10") catch unreachable;
+        c.launcher.set("allinwm-menu") catch unreachable;
+        c.volume_up.set("pamixer -i 5") catch unreachable;
+        c.volume_down.set("pamixer -d 5") catch unreachable;
+        c.volume_mute.set("pamixer -t") catch unreachable;
+        c.brightness_up.set("brightnessctl set +5%") catch unreachable;
+        c.brightness_down.set("brightnessctl set 5%-") catch unreachable;
+        // default mode with no explicit bindings means "use built-in defaults" (handled by x11 apply)
+        c.modes[0] = .{};
+        c.modes[0].name.len = 7;
+        @memcpy(c.modes[0].name.buf[0..7], "default");
+        c.mode_count = 1;
+        return c;
+    }
+
+    pub fn findMode(self: *ParsedConfig, name: []const u8) ?*ModeDef {
+        for (self.modes[0..self.mode_count]) |*m| {
+            if (m.name.eql(name)) return m;
+        }
+        return null;
+    }
+    pub fn findModeConst(self: *const ParsedConfig, name: []const u8) ?*const ModeDef {
+        for (self.modes[0..self.mode_count]) |*m| {
+            if (m.name.eql(name)) return m;
+        }
+        return null;
+    }
+    pub fn getOrCreateMode(self: *ParsedConfig, name: []const u8) !*ModeDef {
+        if (self.findMode(name)) |m| return m;
+        if (name.len == 0 or name.len > max_mode_name_len) return error.InvalidModeName;
+        if (self.mode_count >= max_modes) return error.TooManyModes;
+        var m = &self.modes[self.mode_count];
+        m.* = .{};
+        @memcpy(m.name.buf[0..name.len], name);
+        m.name.len = @intCast(name.len);
+        self.mode_count += 1;
+        return m;
+    }
+};
+
+fn setDiag(diag: *toml.Diagnostic, file_path: []const u8, msg: []const u8) toml.ParseError {
+    diag.* = .{ .file_path = file_path, .message = msg };
+    return error.InvalidToml;
+}
+
+fn setDiagKey(diag: *toml.Diagnostic, file_path: []const u8, comptime prefix: []const u8, key: []const u8) toml.ParseError {
+    // Build a small static-ish message; fall back to generic.
+    _ = key;
+    diag.* = .{ .file_path = file_path, .message = prefix };
+    return error.InvalidToml;
+}
+
+fn expectString(val: toml.Value, file_path: []const u8, diag: *toml.Diagnostic, msg: []const u8) toml.ParseError![]const u8 {
+    return val.asString() orelse return setDiag(diag, file_path, msg);
+}
+
+fn expectBool(val: toml.Value, file_path: []const u8, diag: *toml.Diagnostic, msg: []const u8) toml.ParseError!bool {
+    return val.asBool() orelse return setDiag(diag, file_path, msg);
+}
+
+fn expectInt(val: toml.Value, file_path: []const u8, diag: *toml.Diagnostic, msg: []const u8) toml.ParseError!i64 {
+    return val.asInt() orelse return setDiag(diag, file_path, msg);
+}
+
+fn expectFloat(val: toml.Value, file_path: []const u8, diag: *toml.Diagnostic, msg: []const u8) toml.ParseError!f64 {
+    return val.asFloat() orelse return setDiag(diag, file_path, msg);
+}
+
+pub fn isKnownActionName(name: []const u8) bool {
+    if (std.mem.eql(u8, name, "terminal")) return true;
+    if (std.mem.eql(u8, name, "close")) return true;
+    if (std.mem.eql(u8, name, "minimize")) return true;
+    if (std.mem.eql(u8, name, "toggle_maximize")) return true;
+    if (std.mem.eql(u8, name, "fullscreen")) return true;
+    if (std.mem.eql(u8, name, "cycle_next")) return true;
+    if (std.mem.eql(u8, name, "cycle_prev")) return true;
+    if (std.mem.eql(u8, name, "quit")) return true;
+    if (std.mem.eql(u8, name, "show_shortcuts")) return true;
+    if (std.mem.eql(u8, name, "reload_config")) return true;
+    if (std.mem.eql(u8, name, "move_left")) return true;
+    if (std.mem.eql(u8, name, "move_right")) return true;
+    if (std.mem.eql(u8, name, "move_up")) return true;
+    if (std.mem.eql(u8, name, "move_down")) return true;
+    if (std.mem.eql(u8, name, "resize_left")) return true;
+    if (std.mem.eql(u8, name, "resize_right")) return true;
+    if (std.mem.eql(u8, name, "resize_up")) return true;
+    if (std.mem.eql(u8, name, "resize_down")) return true;
+    if (std.mem.eql(u8, name, "launcher")) return true;
+    if (std.mem.eql(u8, name, "open_actions")) return true;
+    if (std.mem.eql(u8, name, "open_switcher")) return true;
+    if (std.mem.eql(u8, name, "switcher")) return true;
+    if (std.mem.eql(u8, name, "overview")) return true;
+    if (std.mem.eql(u8, name, "volume_up")) return true;
+    if (std.mem.eql(u8, name, "volume_down")) return true;
+    if (std.mem.eql(u8, name, "volume_mute")) return true;
+    if (std.mem.eql(u8, name, "brightness_up")) return true;
+    if (std.mem.eql(u8, name, "brightness_down")) return true;
+    if (std.mem.eql(u8, name, "scratchpad_toggle")) return true;
+    if (std.mem.eql(u8, name, "scratchpad")) return true;
+    if (std.mem.eql(u8, name, "snap_left")) return true;
+    if (std.mem.eql(u8, name, "snap_right")) return true;
+    if (std.mem.eql(u8, name, "snap_top")) return true;
+    if (std.mem.eql(u8, name, "snap_bottom")) return true;
+    if (std.mem.eql(u8, name, "snap_max")) return true;
+    if (std.mem.eql(u8, name, "snap_cycle")) return true;
+    if (std.mem.eql(u8, name, "layout_dwindle")) return true;
+    if (std.mem.eql(u8, name, "layout_monocle")) return true;
+    if (std.mem.eql(u8, name, "layout_floating")) return true;
+    if (std.mem.eql(u8, name, "layout_next")) return true;
+    if (std.mem.eql(u8, name, "toggle_floating")) return true;
+    if (std.mem.eql(u8, name, "toggle_split")) return true;
+    if (std.mem.eql(u8, name, "swap_left")) return true;
+    if (std.mem.eql(u8, name, "swap_right")) return true;
+    if (std.mem.eql(u8, name, "swap_up")) return true;
+    if (std.mem.eql(u8, name, "swap_down")) return true;
+    if (std.mem.eql(u8, name, "resize_split_left")) return true;
+    if (std.mem.eql(u8, name, "resize_split_right")) return true;
+    if (std.mem.eql(u8, name, "resize_split_up")) return true;
+    if (std.mem.eql(u8, name, "resize_split_down")) return true;
+    if (std.mem.eql(u8, name, "ws_next")) return true;
+    if (std.mem.eql(u8, name, "ws_prev")) return true;
+    if (std.mem.eql(u8, name, "move_to_ws_next")) return true;
+    if (std.mem.eql(u8, name, "move_to_ws_prev")) return true;
+    if (std.mem.eql(u8, name, "monitor_next")) return true;
+    if (std.mem.eql(u8, name, "monitor_prev")) return true;
+    if (std.mem.eql(u8, name, "move_to_monitor_next")) return true;
+    if (std.mem.eql(u8, name, "move_to_monitor_prev")) return true;
+    if (std.mem.startsWith(u8, name, "ws_")) return parseWsIndexSimple(name["ws_".len..]);
+    if (std.mem.startsWith(u8, name, "move_to_ws_")) return parseWsIndexSimple(name["move_to_ws_".len..]);
+    return false;
+}
+
+fn parseWsIndexSimple(s: []const u8) bool {
+    return s.len == 1 and s[0] >= '1' and s[0] <= '9';
+}
+
+fn isKnownGeneralKey(key: []const u8) bool {
+    return std.mem.eql(u8, key, "terminal") or
+        std.mem.eql(u8, key, "launcher_cmd") or
+        std.mem.eql(u8, key, "volume_up_cmd") or
+        std.mem.eql(u8, key, "volume_down_cmd") or
+        std.mem.eql(u8, key, "volume_mute_cmd") or
+        std.mem.eql(u8, key, "brightness_up_cmd") or
+        std.mem.eql(u8, key, "brightness_down_cmd") or
+        std.mem.eql(u8, key, "desktops") or
+        std.mem.eql(u8, key, "focus_color") or
+        std.mem.eql(u8, key, "normal_color") or
+        std.mem.eql(u8, key, "focus_follows_mouse") or
+        std.mem.eql(u8, key, "mouse_wheel_desktop_switch") or
+        std.mem.eql(u8, key, "border_width") or
+        std.mem.eql(u8, key, "gap") or
+        std.mem.eql(u8, key, "inner_gap") or
+        std.mem.eql(u8, key, "outer_gap") or
+        std.mem.eql(u8, key, "snap_gap") or
+        std.mem.eql(u8, key, "default_layout");
+}
+
+pub fn applyTomlDocument(doc: *const toml.Document, cfg: *ParsedConfig, file_path: []const u8, diag: *toml.Diagnostic) toml.ParseError!void {
+    // includes
+    if (doc.root.get("includes")) |inc_val| {
+        const arr = inc_val.asArray() orelse return setDiag(diag, file_path, "includes must be an array of strings");
+        for (arr.items) |it| {
+            const s = it.asString() orelse return setDiag(diag, file_path, "includes entries must be strings");
+            if (s.len == 0) return setDiag(diag, file_path, "include path must not be empty");
+            if (s.len >= std.fs.max_path_bytes) return setDiag(diag, file_path, "include path is too long");
+            if (cfg.include_count >= max_includes) return setDiag(diag, file_path, "too many includes");
+            var entry = &cfg.includes[cfg.include_count];
+            entry.* = .{};
+            @memcpy(entry.buf[0..s.len], s);
+            entry.len = s.len;
+            cfg.include_count += 1;
+        }
+    }
+
+    // top-level unknown keys
+    var it = doc.root.entries.iterator();
+    while (it.next()) |entry| {
+        const key = entry.key_ptr.*;
+        if (std.mem.eql(u8, key, "includes")) continue;
+        if (std.mem.eql(u8, key, "general")) continue;
+        if (std.mem.eql(u8, key, "layout")) continue;
+        if (std.mem.eql(u8, key, "binds")) continue;
+        if (std.mem.eql(u8, key, "modes")) continue;
+        if (std.mem.eql(u8, key, "rule")) continue;
+        // unknown top-level key
+        diag.* = .{ .file_path = file_path, .message = "unknown top-level key" };
+        return error.InvalidToml;
+    }
+
+    if (doc.root.get("general")) |gv| {
+        const g = gv.asTable() orelse return setDiag(diag, file_path, "[general] must be a table");
+        try applyGeneralTable(g, cfg, file_path, diag);
+    }
+    if (doc.root.get("layout")) |lv| {
+        const l = lv.asTable() orelse return setDiag(diag, file_path, "[layout] must be a table");
+        try applyLayoutTable(l, cfg, file_path, diag);
+    }
+
+    if (doc.root.get("rule")) |rv| {
+        const arr = rv.asArray() orelse return setDiag(diag, file_path, "rule must be an array of tables ([[rule]])");
+        for (arr.items) |item| {
+            const t = item.asTable() orelse return setDiag(diag, file_path, "rule entry must be a table");
+            try applyRuleTable(t, cfg, file_path, diag);
+        }
+    }
+
+    if (doc.root.get("binds")) |bv| {
+        const b = bv.asTable() orelse return setDiag(diag, file_path, "[binds] must be a table");
+        try applyBindsTable(b, "default", cfg, file_path, diag);
+    }
+
+    if (doc.root.get("modes")) |mv| {
+        const modes = mv.asTable() orelse return setDiag(diag, file_path, "[modes] must be a table");
+        var mit = modes.entries.iterator();
+        while (mit.next()) |me| {
+            const mode_name = me.key_ptr.*;
+            if (mode_name.len == 0 or mode_name.len > max_mode_name_len) return setDiag(diag, file_path, "invalid mode name");
+            // reject unsafe mode names
+            for (mode_name) |ch| {
+                if (!(std.ascii.isAlphanumeric(ch) or ch == '_' or ch == '-')) return setDiag(diag, file_path, "invalid mode name");
+            }
+            const mt = me.value_ptr.*.asTable() orelse return setDiag(diag, file_path, "mode must be a table");
+            try applyBindsTable(mt, mode_name, cfg, file_path, diag);
+        }
+    }
+}
+
+const GeneralKey = enum(u8) {
+    terminal,
+    launcher_cmd,
+    volume_up_cmd,
+    volume_down_cmd,
+    volume_mute_cmd,
+    brightness_up_cmd,
+    brightness_down_cmd,
+    desktops,
+    focus_color,
+    normal_color,
+    focus_follows_mouse,
+    mouse_wheel_desktop_switch,
+    border_width,
+    gap,
+    inner_gap,
+    outer_gap,
+    snap_gap,
+    default_layout,
+};
+
+fn generalKeyIndex(key: []const u8) ?GeneralKey {
+    if (std.mem.eql(u8, key, "terminal")) return .terminal;
+    if (std.mem.eql(u8, key, "launcher_cmd")) return .launcher_cmd;
+    if (std.mem.eql(u8, key, "volume_up_cmd")) return .volume_up_cmd;
+    if (std.mem.eql(u8, key, "volume_down_cmd")) return .volume_down_cmd;
+    if (std.mem.eql(u8, key, "volume_mute_cmd")) return .volume_mute_cmd;
+    if (std.mem.eql(u8, key, "brightness_up_cmd")) return .brightness_up_cmd;
+    if (std.mem.eql(u8, key, "brightness_down_cmd")) return .brightness_down_cmd;
+    if (std.mem.eql(u8, key, "desktops")) return .desktops;
+    if (std.mem.eql(u8, key, "focus_color")) return .focus_color;
+    if (std.mem.eql(u8, key, "normal_color")) return .normal_color;
+    if (std.mem.eql(u8, key, "focus_follows_mouse")) return .focus_follows_mouse;
+    if (std.mem.eql(u8, key, "mouse_wheel_desktop_switch")) return .mouse_wheel_desktop_switch;
+    if (std.mem.eql(u8, key, "border_width")) return .border_width;
+    if (std.mem.eql(u8, key, "gap")) return .gap;
+    if (std.mem.eql(u8, key, "inner_gap")) return .inner_gap;
+    if (std.mem.eql(u8, key, "outer_gap")) return .outer_gap;
+    if (std.mem.eql(u8, key, "snap_gap")) return .snap_gap;
+    if (std.mem.eql(u8, key, "default_layout")) return .default_layout;
+    return null;
+}
+
+fn markGeneralSeen(cfg: *ParsedConfig, gk: GeneralKey, file_path: []const u8, diag: *toml.Diagnostic) toml.ParseError!void {
+    const bit: usize = @intFromEnum(gk);
+    if (cfg.seen_general.isSet(bit)) {
+        diag.* = .{ .file_path = file_path, .message = "duplicate config key across files/sections" };
+        return error.InvalidToml;
+    }
+    cfg.seen_general.set(bit);
+}
+
+fn applyGeneralTable(g: *const toml.Table, cfg: *ParsedConfig, file_path: []const u8, diag: *toml.Diagnostic) toml.ParseError!void {
+    var it = g.entries.iterator();
+    while (it.next()) |entry| {
+        const key = entry.key_ptr.*;
+        const val = entry.value_ptr.*;
+        const gk = generalKeyIndex(key) orelse {
+            diag.* = .{ .file_path = file_path, .message = "unknown key in [general]" };
+            return error.InvalidToml;
+        };
+        try markGeneralSeen(cfg, gk, file_path, diag);
+        switch (gk) {
+            .terminal => {
+                const s = try expectString(val, file_path, diag, "general.terminal must be a string");
+                if (s.len == 0) return setDiag(diag, file_path, "general.terminal must not be empty");
+                cfg.terminal.set(s) catch return setDiag(diag, file_path, "general.terminal is too long (max 256)");
+            },
+            .launcher_cmd => {
+                const s = try expectString(val, file_path, diag, "general.launcher_cmd must be a string");
+                if (s.len == 0) return setDiag(diag, file_path, "general.launcher_cmd must not be empty");
+                cfg.launcher.set(s) catch return setDiag(diag, file_path, "general.launcher_cmd is too long (max 256)");
+            },
+            .volume_up_cmd => {
+                const s = try expectString(val, file_path, diag, "general.volume_up_cmd must be a string");
+                if (s.len == 0) return setDiag(diag, file_path, "general.volume_up_cmd must not be empty");
+                cfg.volume_up.set(s) catch return setDiag(diag, file_path, "general.volume_up_cmd is too long (max 256)");
+            },
+            .volume_down_cmd => {
+                const s = try expectString(val, file_path, diag, "general.volume_down_cmd must be a string");
+                if (s.len == 0) return setDiag(diag, file_path, "general.volume_down_cmd must not be empty");
+                cfg.volume_down.set(s) catch return setDiag(diag, file_path, "general.volume_down_cmd is too long (max 256)");
+            },
+            .volume_mute_cmd => {
+                const s = try expectString(val, file_path, diag, "general.volume_mute_cmd must be a string");
+                if (s.len == 0) return setDiag(diag, file_path, "general.volume_mute_cmd must not be empty");
+                cfg.volume_mute.set(s) catch return setDiag(diag, file_path, "general.volume_mute_cmd is too long (max 256)");
+            },
+            .brightness_up_cmd => {
+                const s = try expectString(val, file_path, diag, "general.brightness_up_cmd must be a string");
+                if (s.len == 0) return setDiag(diag, file_path, "general.brightness_up_cmd must not be empty");
+                cfg.brightness_up.set(s) catch return setDiag(diag, file_path, "general.brightness_up_cmd is too long (max 256)");
+            },
+            .brightness_down_cmd => {
+                const s = try expectString(val, file_path, diag, "general.brightness_down_cmd must be a string");
+                if (s.len == 0) return setDiag(diag, file_path, "general.brightness_down_cmd must not be empty");
+                cfg.brightness_down.set(s) catch return setDiag(diag, file_path, "general.brightness_down_cmd is too long (max 256)");
+            },
+            .desktops => {
+                const n = try expectInt(val, file_path, diag, "general.desktops must be an integer");
+                if (n < 1 or n > 9) return setDiag(diag, file_path, "general.desktops must be 1-9");
+                cfg.desktops = @intCast(n);
+            },
+            .focus_color => {
+                const s = try expectString(val, file_path, diag, "general.focus_color must be a string");
+                cfg.focus_color = parseHexColor(s) orelse return setDiag(diag, file_path, "general.focus_color must be a hex color");
+            },
+            .normal_color => {
+                const s = try expectString(val, file_path, diag, "general.normal_color must be a string");
+                cfg.normal_color = parseHexColor(s) orelse return setDiag(diag, file_path, "general.normal_color must be a hex color");
+            },
+            .focus_follows_mouse => {
+                cfg.focus_follows_mouse = try expectBool(val, file_path, diag, "general.focus_follows_mouse must be a boolean");
+            },
+            .mouse_wheel_desktop_switch => {
+                cfg.mouse_wheel_desktop_switch = try expectBool(val, file_path, diag, "general.mouse_wheel_desktop_switch must be a boolean");
+            },
+            .border_width => {
+                const n = try expectInt(val, file_path, diag, "general.border_width must be an integer");
+                if (n < 0 or n > 32) return setDiag(diag, file_path, "general.border_width must be 0-32");
+                cfg.border_width = @intCast(n);
+            },
+            .gap => {
+                const n = try expectInt(val, file_path, diag, "general.gap must be an integer");
+                if (n < 0 or n > 64) return setDiag(diag, file_path, "general.gap must be 0-64");
+                cfg.gap = @intCast(n);
+                cfg.outer_gap = @intCast(n);
+            },
+            .inner_gap => {
+                const n = try expectInt(val, file_path, diag, "general.inner_gap must be an integer");
+                if (n < 0 or n > 64) return setDiag(diag, file_path, "general.inner_gap must be 0-64");
+                cfg.gap = @intCast(n);
+            },
+            .outer_gap => {
+                const n = try expectInt(val, file_path, diag, "general.outer_gap must be an integer");
+                if (n < 0 or n > 64) return setDiag(diag, file_path, "general.outer_gap must be 0-64");
+                cfg.outer_gap = @intCast(n);
+            },
+            .snap_gap => {
+                const n = try expectInt(val, file_path, diag, "general.snap_gap must be an integer");
+                if (n < 0 or n > 64) return setDiag(diag, file_path, "general.snap_gap must be 0-64");
+                cfg.snap_gap = @intCast(n);
+            },
+            .default_layout => {
+                const s = try expectString(val, file_path, diag, "general.default_layout must be a string");
+                cfg.default_layout = parseLayoutModeName(s) orelse return setDiag(diag, file_path, "general.default_layout must be dwindle|monocle|floating");
+            },
+        }
+    }
+}
+
+fn applyLayoutTable(layout: *const toml.Table, cfg: *ParsedConfig, file_path: []const u8, diag: *toml.Diagnostic) toml.ParseError!void {
+    var it = layout.entries.iterator();
+    while (it.next()) |entry| {
+        const key = entry.key_ptr.*;
+        if (std.mem.eql(u8, key, "dwindle")) {
+            const t = entry.value_ptr.*.asTable() orelse return setDiag(diag, file_path, "layout.dwindle must be a table");
+            try applyLayoutDwindleTable(t, cfg, file_path, diag);
+        } else if (std.mem.eql(u8, key, "monocle")) {
+            const t = entry.value_ptr.*.asTable() orelse return setDiag(diag, file_path, "layout.monocle must be a table");
+            try applyLayoutMonocleTable(t, cfg, file_path, diag);
+        } else {
+            return setDiag(diag, file_path, "unknown key in [layout]");
+        }
+    }
+}
+
+fn applyLayoutDwindleTable(t: *const toml.Table, cfg: *ParsedConfig, file_path: []const u8, diag: *toml.Diagnostic) toml.ParseError!void {
+    var it = t.entries.iterator();
+    while (it.next()) |entry| {
+        const key = entry.key_ptr.*;
+        const val = entry.value_ptr.*;
+        if (std.mem.eql(u8, key, "ratio")) {
+            if ((cfg.seen_layout_dwindle & 0x1) != 0) return setDiag(diag, file_path, "duplicate config key: layout.dwindle.ratio");
+            cfg.seen_layout_dwindle |= 0x1;
+            const f = try expectFloat(val, file_path, diag, "layout.dwindle.ratio must be a number");
+            if (f < 0.15 or f > 0.85) return setDiag(diag, file_path, "layout.dwindle.ratio must be 0.15-0.85");
+            cfg.dwindle_ratio = @floatCast(f);
+        } else if (std.mem.eql(u8, key, "smart_split")) {
+            if ((cfg.seen_layout_dwindle & 0x2) != 0) return setDiag(diag, file_path, "duplicate config key: layout.dwindle.smart_split");
+            cfg.seen_layout_dwindle |= 0x2;
+            cfg.dwindle_smart_split = try expectBool(val, file_path, diag, "layout.dwindle.smart_split must be a boolean");
+        } else {
+            return setDiag(diag, file_path, "unknown key in [layout.dwindle]");
+        }
+    }
+}
+
+fn applyLayoutMonocleTable(t: *const toml.Table, cfg: *ParsedConfig, file_path: []const u8, diag: *toml.Diagnostic) toml.ParseError!void {
+    var it = t.entries.iterator();
+    while (it.next()) |entry| {
+        const key = entry.key_ptr.*;
+        const val = entry.value_ptr.*;
+        if (std.mem.eql(u8, key, "gaps")) {
+            if ((cfg.seen_layout_monocle & 0x1) != 0) return setDiag(diag, file_path, "duplicate config key: layout.monocle.gaps");
+            cfg.seen_layout_monocle |= 0x1;
+            cfg.monocle_gaps = try expectBool(val, file_path, diag, "layout.monocle.gaps must be a boolean");
+        } else if (std.mem.eql(u8, key, "borders")) {
+            if ((cfg.seen_layout_monocle & 0x2) != 0) return setDiag(diag, file_path, "duplicate config key: layout.monocle.borders");
+            cfg.seen_layout_monocle |= 0x2;
+            cfg.monocle_borders = try expectBool(val, file_path, diag, "layout.monocle.borders must be a boolean");
+        } else {
+            return setDiag(diag, file_path, "unknown key in [layout.monocle]");
+        }
+    }
+}
+
+fn setRuleMatch(buf: *[max_rule_match_len]u8, len: *usize, s: []const u8, file_path: []const u8, diag: *toml.Diagnostic, field: []const u8) toml.ParseError!void {
+    _ = field;
+    if (s.len == 0) return setDiag(diag, file_path, "rule match value must not be empty");
+    if (s.len > max_rule_match_len) return setDiag(diag, file_path, "rule match value is too long (max 256)");
+    @memcpy(buf[0..s.len], s);
+    len.* = s.len;
+}
+
+fn applyRuleTable(t: *const toml.Table, cfg: *ParsedConfig, file_path: []const u8, diag: *toml.Diagnostic) toml.ParseError!void {
+    if (cfg.rule_count >= max_rules) return setDiag(diag, file_path, "too many [[rule]] entries");
+    var rule: Rule = .{};
+    var saw_any = false;
+    var seen: std.StaticBitSet(16) = std.StaticBitSet(16).initEmpty();
+
+    var it = t.entries.iterator();
+    while (it.next()) |entry| {
+        const key = entry.key_ptr.*;
+        const val = entry.value_ptr.*;
+        saw_any = true;
+
+        const bit: usize = if (std.mem.eql(u8, key, "class")) 0
+        else if (std.mem.eql(u8, key, "instance")) 1
+        else if (std.mem.eql(u8, key, "name")) 2
+        else if (std.mem.eql(u8, key, "type")) 3
+        else if (std.mem.eql(u8, key, "desktop")) 4
+        else if (std.mem.eql(u8, key, "floating")) 5
+        else if (std.mem.eql(u8, key, "fullscreen")) 6
+        else if (std.mem.eql(u8, key, "borderless")) 7
+        else if (std.mem.eql(u8, key, "skip_focus")) 8
+        else if (std.mem.eql(u8, key, "sticky")) 9
+        else if (std.mem.eql(u8, key, "opacity")) 10
+        else return setDiag(diag, file_path, "unknown key in [[rule]]");
+
+        if (seen.isSet(bit)) return setDiag(diag, file_path, "duplicate key in [[rule]]");
+        seen.set(bit);
+
+        if (std.mem.eql(u8, key, "class")) {
+            const s = try expectString(val, file_path, diag, "rule.class must be a string");
+            try setRuleMatch(&rule.class, &rule.class_len, s, file_path, diag, "class");
+        } else if (std.mem.eql(u8, key, "instance")) {
+            const s = try expectString(val, file_path, diag, "rule.instance must be a string");
+            try setRuleMatch(&rule.instance, &rule.instance_len, s, file_path, diag, "instance");
+        } else if (std.mem.eql(u8, key, "name")) {
+            const s = try expectString(val, file_path, diag, "rule.name must be a string");
+            try setRuleMatch(&rule.name, &rule.name_len, s, file_path, diag, "name");
+        } else if (std.mem.eql(u8, key, "type")) {
+            const s = try expectString(val, file_path, diag, "rule.type must be a string");
+            if (!isValidWindowType(s)) return setDiag(diag, file_path, "rule.type is not a valid EWMH window type");
+            try setRuleMatch(&rule.window_type, &rule.window_type_len, s, file_path, diag, "type");
+        } else if (std.mem.eql(u8, key, "desktop")) {
+            const n = try expectInt(val, file_path, diag, "rule.desktop must be an integer");
+            if (n < 1 or n > 9) return setDiag(diag, file_path, "rule.desktop must be 1-9");
+            rule.desktop = @intCast(n);
+        } else if (std.mem.eql(u8, key, "floating")) {
+            rule.floating = try expectBool(val, file_path, diag, "rule.floating must be a boolean");
+        } else if (std.mem.eql(u8, key, "fullscreen")) {
+            rule.fullscreen = try expectBool(val, file_path, diag, "rule.fullscreen must be a boolean");
+        } else if (std.mem.eql(u8, key, "borderless")) {
+            rule.borderless = try expectBool(val, file_path, diag, "rule.borderless must be a boolean");
+        } else if (std.mem.eql(u8, key, "skip_focus")) {
+            rule.skip_focus = try expectBool(val, file_path, diag, "rule.skip_focus must be a boolean");
+        } else if (std.mem.eql(u8, key, "sticky")) {
+            rule.sticky = try expectBool(val, file_path, diag, "rule.sticky must be a boolean");
+        } else if (std.mem.eql(u8, key, "opacity")) {
+            const n = try expectInt(val, file_path, diag, "rule.opacity must be an integer");
+            if (n < 0 or n > 100) return setDiag(diag, file_path, "rule.opacity must be 0-100");
+            rule.opacity = @intCast(n);
+        }
+    }
+
+    if (!saw_any) return setDiag(diag, file_path, "rule must not be empty");
+    if (!rule.hasMatch()) return setDiag(diag, file_path, "rule must have at least one match field (class/instance/name/type)");
+    const has_action = rule.desktop != null or rule.floating != null or rule.fullscreen != null or
+        rule.borderless != null or rule.opacity != null or rule.skip_focus != null or rule.sticky != null;
+    if (!has_action) return setDiag(diag, file_path, "rule must have at least one action");
+
+    cfg.rules[cfg.rule_count] = rule;
+    cfg.rule_count += 1;
+}
+
+pub const ParsedBindingSpec = struct {
+    mods: u16 = 0,
+    key: [32]u8 = [_]u8{0} ** 32,
+    key_len: u8 = 0,
+
+    pub fn keyName(self: *const ParsedBindingSpec) []const u8 {
+        return self.key[0..self.key_len];
+    }
+};
+
+pub const mod_shift: u16 = 1 << 0;
+pub const mod_lock: u16 = 1 << 1;
+pub const mod_control: u16 = 1 << 2;
+pub const mod_mod1: u16 = 1 << 3;
+pub const mod_mod4: u16 = 1 << 6;
+pub const mod_mod5: u16 = 1 << 7;
+pub const mod_relevant: u16 = mod_shift | mod_control | mod_mod1 | mod_mod4 | mod_mod5;
+
+fn parseModifierName(name: []const u8) ?u16 {
+    if (std.ascii.eqlIgnoreCase(name, "shift")) return mod_shift;
+    if (std.ascii.eqlIgnoreCase(name, "control") or std.ascii.eqlIgnoreCase(name, "ctrl")) return mod_control;
+    if (std.ascii.eqlIgnoreCase(name, "mod1") or std.ascii.eqlIgnoreCase(name, "alt")) return mod_mod1;
+    if (std.ascii.eqlIgnoreCase(name, "mod4") or std.ascii.eqlIgnoreCase(name, "super") or std.ascii.eqlIgnoreCase(name, "win")) return mod_mod4;
+    if (std.ascii.eqlIgnoreCase(name, "mod5")) return mod_mod5;
+    return null;
+}
+
+pub fn parseBindingSpecSimple(spec: []const u8) ?ParsedBindingSpec {
+    const s = std.mem.trim(u8, spec, " \t");
+    if (s.len == 0) return null;
+    var out: ParsedBindingSpec = .{};
+    var it = std.mem.splitScalar(u8, s, '+');
+    var n_parts: usize = 0;
+    var itc = std.mem.splitScalar(u8, s, '+');
+    while (itc.next()) |p| {
+        if (std.mem.trim(u8, p, " \t").len == 0) return null;
+        n_parts += 1;
+    }
+    if (n_parts == 0) return null;
+    var count: usize = 0;
+    var last: []const u8 = "";
+    while (it.next()) |part_raw| : (count += 1) {
+        const part = std.mem.trim(u8, part_raw, " \t");
+        if (part.len == 0) return null;
+        last = part;
+        const is_last = (count + 1 == n_parts);
+        if (!is_last) {
+            const mod = parseModifierName(part) orelse return null;
+            out.mods |= mod;
+        } else {
+            if (part.len > out.key.len) return null;
+            @memcpy(out.key[0..part.len], part);
+            out.key_len = @intCast(part.len);
+        }
+    }
+    if (out.key_len == 0) return null;
+    if (parseModifierName(last) != null) return null;
+    if ((out.mods & mod_relevant) == 0) return null;
+    return out;
+}
+
+const BindParseResult = struct {
+    action_name: []const u8,
+    spec: ParsedBindingSpec,
+    mode_target: ?[]const u8 = null,
+};
+
+fn parseBindValue(
+    key: []const u8,
+    value: []const u8,
+    is_default_binds: bool,
+    file_path: []const u8,
+    diag: *toml.Diagnostic,
+) toml.ParseError!BindParseResult {
+    if (is_default_binds) {
+        // [binds]: action_name = "Mod+Key"
+        if (!isKnownActionName(key)) return setDiag(diag, file_path, "unknown action name in [binds]");
+        const spec = parseBindingSpecSimple(value) orelse return setDiag(diag, file_path, "invalid bind spec in [binds]");
+        if (keysymFromName(spec.keyName()) == null) return setDiag(diag, file_path, "unknown key name in [binds]");
+        return .{ .action_name = key, .spec = spec };
+    } else {
+        // [modes.<name>]: KeyName = "action" or KeyName = "mode <target>"
+        // The key is the key spec (possibly no modifiers), value is the action.
+        const spec = parseBindingSpecSimpleAllowNoMod(key) orelse return setDiag(diag, file_path, "invalid key spec in [modes.*]");
+        if (keysymFromName(spec.keyName()) == null) return setDiag(diag, file_path, "unknown key name in [modes.*]");
+        // parse action value
+        const action_str = std.mem.trim(u8, value, " \t");
+        if (std.mem.startsWith(u8, action_str, "mode ")) {
+            const target = std.mem.trim(u8, action_str["mode ".len..], " \t");
+            if (target.len == 0 or target.len > max_mode_name_len) return setDiag(diag, file_path, "invalid mode target");
+            return .{ .action_name = "mode", .spec = spec, .mode_target = target };
+        }
+        // action with optional numeric arg? spec shows "resize_left 10" - but no arg support on HEAD.
+        // Accept plain action name only.
+        if (!isKnownActionName(action_str)) return setDiag(diag, file_path, "unknown action in [modes.*]");
+        return .{ .action_name = action_str, .spec = spec };
+    }
+}
+
+pub fn parseBindingSpecSimpleAllowNoMod(spec: []const u8) ?ParsedBindingSpec {
+    const s = std.mem.trim(u8, spec, " \t");
+    if (s.len == 0) return null;
+    var out: ParsedBindingSpec = .{};
+    var n_parts: usize = 0;
+    var itc = std.mem.splitScalar(u8, s, '+');
+    while (itc.next()) |p| {
+        if (std.mem.trim(u8, p, " \t").len == 0) return null;
+        n_parts += 1;
+    }
+    if (n_parts == 0) return null;
+    var it = std.mem.splitScalar(u8, s, '+');
+    var count: usize = 0;
+    var last: []const u8 = "";
+    while (it.next()) |part_raw| : (count += 1) {
+        const part = std.mem.trim(u8, part_raw, " \t");
+        if (part.len == 0) return null;
+        last = part;
+        const is_last = (count + 1 == n_parts);
+        if (!is_last) {
+            const mod = parseModifierName(part) orelse return null;
+            out.mods |= mod;
+        } else {
+            if (part.len > out.key.len) return null;
+            @memcpy(out.key[0..part.len], part);
+            out.key_len = @intCast(part.len);
+        }
+    }
+    if (out.key_len == 0) return null;
+    if (parseModifierName(last) != null) return null;
+    // no modifier required for mode bindings
+    return out;
+}
+
+fn applyBindsTable(t: *const toml.Table, mode_name: []const u8, cfg: *ParsedConfig, file_path: []const u8, diag: *toml.Diagnostic) toml.ParseError!void {
+    const mode = cfg.getOrCreateMode(mode_name) catch return setDiag(diag, file_path, "invalid or too many modes");
+    const is_default = std.mem.eql(u8, mode_name, "default");
+
+    var it = t.entries.iterator();
+    while (it.next()) |entry| {
+        const key = entry.key_ptr.*;
+        const val = entry.value_ptr.*;
+        const value_str = try expectString(val, file_path, diag, "bind value must be a string");
+
+        const parsed = try parseBindValue(key, value_str, is_default, file_path, diag);
+
+        // conflict detection within this mode (keysym-aware)
+        for (mode.bindings[0..mode.binding_count]) |*existing| {
+            const ex_spec = parseBindingSpecSimpleAllowNoMod(existing.specSlice()) orelse continue;
+            if (bindingConflicts(ex_spec.mods, ex_spec.keyName(), parsed.spec.mods, parsed.spec.keyName(), mod_relevant)) {
+                return setDiag(diag, file_path, "duplicate/conflicting bind in same mode");
+            }
+        }
+
+        if (mode.binding_count >= max_bindings) return setDiag(diag, file_path, "too many binds in mode");
+
+        var bd: BindDef = .{};
+        // store action name (or "mode")
+        const aname = parsed.action_name;
+        if (aname.len > bd.action_name.len) return setDiag(diag, file_path, "action name too long");
+        @memcpy(bd.action_name[0..aname.len], aname);
+        bd.action_len = @intCast(aname.len);
+
+        // for default binds, spec is the value_str; for mode binds, spec is the key
+        const spec_str = if (is_default) value_str else key;
+        if (spec_str.len > bd.spec.len) return setDiag(diag, file_path, "bind spec too long");
+        @memcpy(bd.spec[0..spec_str.len], spec_str);
+        bd.spec_len = @intCast(spec_str.len);
+
+        // mark if this is a mode-exit binding
+        if (parsed.mode_target) |target| {
+            if (std.mem.eql(u8, target, "default")) mode.has_exit = true;
+            // also store target in action_name as "mode:<target>"? need to encode it
+            // We'll store action as "mode" and stash target in a special way.
+            // Simpler: store action_name as "mode:<target>".
+            var full: [48]u8 = [_]u8{0} ** 48;
+            const prefix = "mode:";
+            if (prefix.len + target.len > full.len) return setDiag(diag, file_path, "mode target too long");
+            @memcpy(full[0..prefix.len], prefix);
+            @memcpy(full[prefix.len .. prefix.len + target.len], target);
+            bd.action_name = full;
+            bd.action_len = @intCast(prefix.len + target.len);
+        }
+
+        mode.bindings[mode.binding_count] = bd;
+        mode.binding_count += 1;
+    }
+
+    // After loading a non-default mode, require an exit path.
+    // (Spec: "reject unreachable submap")
+    // We check at final validation, not here (mode may be filled across includes? no - duplicates across files rejected).
+}
+
+pub fn finalizeConfig(cfg: *ParsedConfig, file_path: []const u8, diag: *toml.Diagnostic) toml.ParseError!void {
+    // Ensure default mode exists.
+    if (cfg.findMode("default") == null) {
+        _ = cfg.getOrCreateMode("default") catch return setDiag(diag, file_path, "could not create default mode");
+    }
+
+    // Validate mode targets and exit paths.
+    for (cfg.modes[0..cfg.mode_count]) |*mode| {
+        const is_default = std.mem.eql(u8, mode.name.slice(), "default");
+        for (mode.bindings[0..mode.binding_count]) |*bd| {
+            const aname = bd.actionSlice();
+            if (std.mem.startsWith(u8, aname, "mode:")) {
+                const target = aname["mode:".len..];
+                if (std.mem.eql(u8, target, "default")) continue;
+                if (cfg.findMode(target) == null) {
+                    return setDiag(diag, file_path, "mode action references undeclared mode");
+                }
+            }
+        }
+        if (!is_default and mode.binding_count > 0 and !mode.has_exit) {
+            return setDiag(diag, file_path, "non-default mode has no exit path to default");
+        }
+    }
 }

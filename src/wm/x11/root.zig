@@ -1412,6 +1412,26 @@ fn classifyWindow(conn: *c.xcb_connection_t, win: c.xcb_window_t) WindowKind {
     return .normal;
 }
 
+fn getWindowTypeName(conn: *c.xcb_connection_t, win: c.xcb_window_t) []const u8 {
+    const transient = getTransientFor(conn, win);
+    if (transient != c.XCB_NONE) return "dialog";
+    const type_prop = internAtom(conn, shared.atoms.net_wm_window_type) orelse return "normal";
+    const type_atom = getAtomProperty(conn, win, type_prop);
+    if (type_atom == c.XCB_ATOM_NONE) return "normal";
+    if (internAtom(conn, shared.atoms.net_wm_window_type_dock)) |a| { if (type_atom == a) return "dock"; }
+    if (internAtom(conn, shared.atoms.net_wm_window_type_desktop)) |a| { if (type_atom == a) return "desktop"; }
+    if (internAtom(conn, shared.atoms.net_wm_window_type_notification)) |a| { if (type_atom == a) return "notification"; }
+    if (internAtom(conn, shared.atoms.net_wm_window_type_splash)) |a| { if (type_atom == a) return "splash"; }
+    if (internAtom(conn, shared.atoms.net_wm_window_type_dialog)) |a| { if (type_atom == a) return "dialog"; }
+    if (internAtom(conn, shared.atoms.net_wm_window_type_toolbar)) |a| { if (type_atom == a) return "toolbar"; }
+    if (internAtom(conn, shared.atoms.net_wm_window_type_menu)) |a| { if (type_atom == a) return "menu"; }
+    if (internAtom(conn, shared.atoms.net_wm_window_type_utility)) |a| { if (type_atom == a) return "utility"; }
+    if (internAtom(conn, shared.atoms.net_wm_window_type_dropdown_menu)) |a| { if (type_atom == a) return "dropdown_menu"; }
+    if (internAtom(conn, shared.atoms.net_wm_window_type_popup_menu)) |a| { if (type_atom == a) return "popup_menu"; }
+    if (internAtom(conn, shared.atoms.net_wm_window_type_tooltip)) |a| { if (type_atom == a) return "tooltip"; }
+    return "normal";
+}
+
 fn readStrut(conn: *c.xcb_connection_t, win: c.xcb_window_t) model.PartialStrut {
     if (internAtom(conn, shared.atoms.net_wm_strut_partial)) |partial_atom| {
         const cookie = c.xcb_get_property(conn, 0, win, partial_atom, c.XCB_ATOM_CARDINAL, 0, 12);
@@ -3200,14 +3220,7 @@ fn manageWindow(conn: *c.xcb_connection_t, clients: *model.ClientList, win: c.xc
         var name_buf: [logic.config.max_rule_match_len]u8 = undefined;
         const cls = readWindowClass(conn, win, &inst_buf, &class_buf);
         const name_len = readWindowTitle(conn, win, &name_buf);
-        const type_name: []const u8 = switch (kind) {
-            .normal => "normal",
-            .dock => "dock",
-            .desktop => "desktop",
-            .notification => "notification",
-            .splash => "splash",
-            .dialog => "dialog",
-        };
+        const type_name = getWindowTypeName(conn, win);
         for (g_config.rules[0..g_config.rules_len]) |r| {
             if (logic.config.ruleMatches(&r, class_buf[0..cls.class_len], inst_buf[0..cls.inst_len], name_buf[0..@as(usize, name_len)], type_name)) {
                 if (rule_desktop == null) {
@@ -4608,8 +4621,18 @@ fn reloadConfig(
     const old_status_len = g_config_status_len;
     const old_had_error = g_config_had_error;
 
-    g_config = .{};
-    loadConfig();
+    g_config_error_count = 0;
+    g_config_had_error = false;
+    var next: Config = .{};
+    if (!loadConfigInto(&next)) {
+        // parse/validation failed: keep active config untouched, show failure status
+        g_config = old_cfg;
+        publishConfigStatus(conn, screen.root, configStatus());
+        _ = c.xcb_flush(conn);
+        std.log.warn("config reload failed; keeping previous config", .{});
+        return;
+    }
+    g_config = next;
     const new_count: u32 = @max(@as(u32, 1), @min(g_config.desktops, 9));
 
     // Apply keybindings transactionally: grab only new key combinations, rollback on failure.
@@ -5209,290 +5232,347 @@ fn parseColor(s: []const u8) ?u32 {
     return logic.config.parseHexColor(s);
 }
 
-fn loadConfigFile(path: []const u8) bool {
-    var path_z: [512]u8 = undefined;
+const max_config_bytes: usize = 256 * 1024;
+
+const ConfigPath = struct {
+    buf: [std.fs.max_path_bytes]u8 = [_]u8{0} ** std.fs.max_path_bytes,
+    len: usize = 0,
+    fn slice(self: *const ConfigPath) []const u8 { return self.buf[0..self.len]; }
+};
+
+fn configDir(buf: []u8) ?[]const u8 {
+    if (std.c.getenv("XDG_CONFIG_HOME")) |p| {
+        const xdg = std.mem.span(@as([*:0]const u8, @ptrCast(p)));
+        if (xdg.len > 0) return std.fmt.bufPrint(buf, "{s}/allinwm", .{xdg}) catch null;
+    }
+    if (std.c.getenv("HOME")) |p| {
+        const home = std.mem.span(@as([*:0]const u8, @ptrCast(p)));
+        return std.fmt.bufPrint(buf, "{s}/.config/allinwm", .{home}) catch null;
+    }
+    return null;
+}
+
+fn joinPath(out: []u8, dir: []const u8, name: []const u8) ?[]const u8 {
+    return std.fmt.bufPrint(out, "{s}/{s}", .{ dir, name }) catch null;
+}
+
+fn fileExists(path: []const u8) bool {
+    var path_z: [std.fs.max_path_bytes]u8 = undefined;
+    if (path.len >= path_z.len) return false;
+    @memcpy(path_z[0..path.len], path);
+    path_z[path.len] = 0;
+    const f = c.fopen(@ptrCast(path_z[0..path.len :0].ptr), "r") orelse return false;
+    _ = c.fclose(f);
+    return true;
+}
+
+fn readConfigFile(path: []const u8, buf: []u8) ?[]const u8 {
+    const file = std.fs.openFileAbsolute(path, .{}) catch return null;
+    defer file.close();
+    const st = file.stat() catch return null;
+    if (st.size > max_config_bytes) return null;
+    const n = file.readAll(buf[0..@intCast(@min(st.size, buf.len))]) catch return null;
+    return buf[0..n];
+}
+
+fn parseTomlFileInto(
+    out: *logic.config.ParsedConfig,
+    path: []const u8,
+    depth: usize,
+    seen_paths: *[logic.config.max_includes][std.fs.max_path_bytes]u8,
+    seen_lens: *[logic.config.max_includes]usize,
+    seen_count: *usize,
+) bool {
+    if (depth > logic.config.max_include_depth) {
+        std.log.err("config include depth exceeded (max {d}): {s}", .{ logic.config.max_include_depth, path });
+        return false;
+    }
+
+    // realpath for cycle detection
+    var rp_buf: [std.fs.max_path_bytes]u8 = undefined;
+    var path_z: [std.fs.max_path_bytes]u8 = undefined;
     if (path.len >= path_z.len) {
-        std.log.warn("config path too long: {s}", .{path});
+        std.log.err("config: path too long: {s}", .{path});
         return false;
     }
     @memcpy(path_z[0..path.len], path);
     path_z[path.len] = 0;
-    const f = c.fopen(@ptrCast(path_z[0..path.len :0].ptr), "r") orelse return false;
+    const rp_ptr = c.realpath(@ptrCast(path_z[0..path.len :0].ptr), @ptrCast(&rp_buf)) orelse {
+        std.log.err("config: failed to resolve path: {s}", .{path});
+        return false;
+    };
+    const rp: []const u8 = std.mem.span(@as([*:0]const u8, @ptrCast(rp_ptr)));
+    for (seen_paths[0..seen_count.*], 0..) |*sp, i| {
+        const prev = sp[0..seen_lens.*[i]];
+        if (std.mem.eql(u8, prev, rp)) {
+            std.log.err("config: circular include detected: {s}", .{path});
+            return false;
+        }
+    }
+    if (seen_count.* >= logic.config.max_includes) {
+        std.log.err("config: too many included files (max {d})", .{logic.config.max_includes});
+        return false;
+    }
+    @memcpy(seen_paths[seen_count.*][0..rp.len], rp);
+    seen_lens.*[seen_count.*] = rp.len;
+    seen_count.* += 1;
+
+    var fbuf: [max_config_bytes]u8 = undefined;
+    var path_z2: [std.fs.max_path_bytes]u8 = undefined;
+    if (path.len >= path_z2.len) {
+        std.log.err("config: path too long: {s}", .{path});
+        return false;
+    }
+    @memcpy(path_z2[0..path.len], path);
+    path_z2[path.len] = 0;
+    const f = c.fopen(@ptrCast(path_z2[0..path.len :0].ptr), "r") orelse {
+        std.log.err("config: cannot open file: {s}", .{path});
+        return false;
+    };
     defer _ = c.fclose(f);
-    const max_size: usize = 64 * 1024;
-    const buf = std.heap.page_allocator.alloc(u8, max_size) catch return false;
-    defer std.heap.page_allocator.free(buf);
-    const raw_n = c.fread(buf.ptr, 1, buf.len, f);
-    if (raw_n == 0) return true;
-    var n: usize = @intCast(raw_n);
-    if (n >= buf.len) {
+    const raw_n = c.fread(&fbuf, 1, fbuf.len, f);
+    if (raw_n == 0) {
+        // empty file is valid TOML
+    }
+    const n: usize = @intCast(raw_n);
+    if (n >= fbuf.len) {
         var extra: [1]u8 = undefined;
         if (c.fread(&extra, 1, 1, f) > 0) {
-            recordConfigError("config {s}: exceeds {d} bytes", .{ path, buf.len });
-            return true;
+            std.log.err("config: file exceeds 256 KiB limit: {s}", .{path});
+            return false;
         }
-        n = buf.len;
     }
-    var line_no: usize = 0;
-    var it = std.mem.splitScalar(u8, buf[0..n], '\n');
-    while (it.next()) |line| {
-        line_no += 1;
-        const l = std.mem.trim(u8, line, " \t\r");
-        if (l.len == 0 or l[0] == '#') continue;
-        if (std.mem.startsWith(u8, l, "terminal=")) {
-            const val = l["terminal=".len..];
-            switch (logic.config.terminalCommandLenDecision(val.len, g_config.terminal.len)) {
-                .use_default => {
-                    recordConfigError("config {s}:{d}: terminal is empty, keeping previous value", .{ path, line_no });
-                    continue;
-                },
-                .too_long => {
-                    recordConfigError("config {s}:{d}: terminal command too long (max {d})", .{ path, line_no, g_config.terminal.len });
-                    continue;
-                },
-                .use_value => {},
-            }
-            const len = @min(val.len, g_config.terminal.len);
-            @memcpy(g_config.terminal[0..len], val[0..len]);
-            g_config.terminal_len = len;
-        } else if (std.mem.startsWith(u8, l, "launcher_cmd=")) {
-            const val = l["launcher_cmd=".len..];
-            if (logic.config.managedCommandLenDecision(val.len, g_config.launcher_cmd.len) == .too_long) {
-                recordConfigError("config {s}:{d}: launcher_cmd too long (max {d})", .{ path, line_no, g_config.launcher_cmd.len });
-                continue;
-            }
-            @memcpy(g_config.launcher_cmd[0..val.len], val);
-            g_config.launcher_cmd_len = val.len;
-        } else if (std.mem.startsWith(u8, l, "volume_up_cmd=")) {
-            const val = l["volume_up_cmd=".len..];
-            if (logic.config.managedCommandLenDecision(val.len, g_config.volume_up_cmd.len) == .too_long) {
-                recordConfigError("config {s}:{d}: volume_up_cmd too long (max {d})", .{ path, line_no, g_config.volume_up_cmd.len });
-                continue;
-            }
-            @memcpy(g_config.volume_up_cmd[0..val.len], val);
-            g_config.volume_up_cmd_len = val.len;
-        } else if (std.mem.startsWith(u8, l, "volume_down_cmd=")) {
-            const val = l["volume_down_cmd=".len..];
-            if (logic.config.managedCommandLenDecision(val.len, g_config.volume_down_cmd.len) == .too_long) {
-                recordConfigError("config {s}:{d}: volume_down_cmd too long (max {d})", .{ path, line_no, g_config.volume_down_cmd.len });
-                continue;
-            }
-            @memcpy(g_config.volume_down_cmd[0..val.len], val);
-            g_config.volume_down_cmd_len = val.len;
-        } else if (std.mem.startsWith(u8, l, "volume_mute_cmd=")) {
-            const val = l["volume_mute_cmd=".len..];
-            if (logic.config.managedCommandLenDecision(val.len, g_config.volume_mute_cmd.len) == .too_long) {
-                recordConfigError("config {s}:{d}: volume_mute_cmd too long (max {d})", .{ path, line_no, g_config.volume_mute_cmd.len });
-                continue;
-            }
-            @memcpy(g_config.volume_mute_cmd[0..val.len], val);
-            g_config.volume_mute_cmd_len = val.len;
-        } else if (std.mem.startsWith(u8, l, "brightness_up_cmd=")) {
-            const val = l["brightness_up_cmd=".len..];
-            if (logic.config.managedCommandLenDecision(val.len, g_config.brightness_up_cmd.len) == .too_long) {
-                recordConfigError("config {s}:{d}: brightness_up_cmd too long (max {d})", .{ path, line_no, g_config.brightness_up_cmd.len });
-                continue;
-            }
-            @memcpy(g_config.brightness_up_cmd[0..val.len], val);
-            g_config.brightness_up_cmd_len = val.len;
-        } else if (std.mem.startsWith(u8, l, "brightness_down_cmd=")) {
-            const val = l["brightness_down_cmd=".len..];
-            if (logic.config.managedCommandLenDecision(val.len, g_config.brightness_down_cmd.len) == .too_long) {
-                recordConfigError("config {s}:{d}: brightness_down_cmd too long (max {d})", .{ path, line_no, g_config.brightness_down_cmd.len });
-                continue;
-            }
-            @memcpy(g_config.brightness_down_cmd[0..val.len], val);
-            g_config.brightness_down_cmd_len = val.len;
-        } else if (std.mem.startsWith(u8, l, "desktops=")) {
-            const val = l["desktops=".len..];
-            const n_desktops = logic.config.parseDesktops(val) orelse {
-                recordConfigError("config {s}:{d}: desktops must be 1-9", .{ path, line_no });
-                continue;
+    const source = fbuf[0..n];
+
+    var diag: logic.toml.Diagnostic = .{};
+    var doc = logic.toml.parse(std.heap.page_allocator, source, path, &diag) catch {
+        std.log.err("config: {s}:{d}:{d}: {s}", .{ diag.file_path, diag.line orelse 0, diag.col orelse 0, diag.message });
+        return false;
+    };
+    defer doc.deinit();
+
+    logic.config.applyTomlDocument(&doc, out, path, &diag) catch {
+        std.log.err("config: {s}:{d}:{d}: {s}", .{ diag.file_path, diag.line orelse 0, diag.col orelse 0, diag.message });
+        return false;
+    };
+
+
+    // Process includes declared in this document.
+    if (doc.root.getArray("includes")) |arr| {
+        const dir_path = std.fs.path.dirname(path) orelse ".";
+        for (arr.items) |it| {
+            const inc_name = it.asString() orelse continue;
+            var inc_path_buf: [std.fs.max_path_bytes]u8 = undefined;
+            const inc_path = std.fmt.bufPrint(&inc_path_buf, "{s}/{s}", .{ dir_path, inc_name }) catch {
+                std.log.err("config: include path too long: {s}", .{inc_name});
+                return false;
             };
-            g_config.desktops = n_desktops;
-        } else if (std.mem.startsWith(u8, l, "focus_color=")) {
-            const val = parseColor(l["focus_color=".len..]) orelse {
-                recordConfigError("config {s}:{d}: focus_color must be hex (e.g. 4a90d9)", .{ path, line_no });
-                continue;
-            };
-            g_config.focus_color = val;
-        } else if (std.mem.startsWith(u8, l, "normal_color=")) {
-            const val = parseColor(l["normal_color=".len..]) orelse {
-                recordConfigError("config {s}:{d}: normal_color must be hex (e.g. 2d2d2d)", .{ path, line_no });
-                continue;
-            };
-            g_config.normal_color = val;
-        } else if (std.mem.startsWith(u8, l, "focus_follows_mouse=")) {
-            const val = l["focus_follows_mouse=".len..];
-            const parsed = logic.config.parseBool(val) orelse {
-                recordConfigError("config {s}:{d}: focus_follows_mouse must be 0/1/true/false", .{ path, line_no });
-                continue;
-            };
-            g_config.focus_follows_mouse = parsed;
-        } else if (std.mem.startsWith(u8, l, "mouse_wheel_desktop_switch=")) {
-            const val = l["mouse_wheel_desktop_switch=".len..];
-            const parsed = logic.config.parseBool(val) orelse {
-                recordConfigError("config {s}:{d}: mouse_wheel_desktop_switch must be 0/1/true/false", .{ path, line_no });
-                continue;
-            };
-            g_config.mouse_wheel_desktop_switch = parsed;
-        } else if (std.mem.startsWith(u8, l, "default_layout=")) {
-            const val = l["default_layout=".len..];
-            const mode = logic.layout.LayoutMode.fromName(val) orelse {
-                recordConfigError("config {s}:{d}: default_layout must be dwindle|monocle|floating", .{ path, line_no });
-                continue;
-            };
-            g_config.default_layout = mode;
-        } else if (std.mem.startsWith(u8, l, "dwindle_ratio=")) {
-            const val = l["dwindle_ratio=".len..];
-            const ratio = logic.config.parseDwindleRatio(val) orelse {
-                recordConfigError("config {s}:{d}: dwindle_ratio must be 0.15-0.85", .{ path, line_no });
-                continue;
-            };
-            g_config.dwindle_ratio = ratio;
-        } else if (std.mem.startsWith(u8, l, "dwindle_smart_split=")) {
-            const val = l["dwindle_smart_split=".len..];
-            const b = logic.config.parseBool(val) orelse {
-                recordConfigError("config {s}:{d}: dwindle_smart_split must be a bool", .{ path, line_no });
-                continue;
-            };
-            g_config.dwindle_smart_split = b;
-        } else if (std.mem.startsWith(u8, l, "monocle_gaps=")) {
-            const val = l["monocle_gaps=".len..];
-            const b = logic.config.parseBool(val) orelse {
-                recordConfigError("config {s}:{d}: monocle_gaps must be a bool", .{ path, line_no });
-                continue;
-            };
-            g_config.monocle_gaps = b;
-        } else if (std.mem.startsWith(u8, l, "monocle_borders=")) {
-            const val = l["monocle_borders=".len..];
-            const b = logic.config.parseBool(val) orelse {
-                recordConfigError("config {s}:{d}: monocle_borders must be a bool", .{ path, line_no });
-                continue;
-            };
-            g_config.monocle_borders = b;
-        } else if (std.mem.startsWith(u8, l, "border_width=")) {
-            const val = l["border_width=".len..];
-            const bw = logic.config.parseBorderWidth(val) orelse {
-                recordConfigError("config {s}:{d}: border_width must be 0-32", .{ path, line_no });
-                continue;
-            };
-            g_config.border_width = bw;
-        } else if (std.mem.startsWith(u8, l, "inner_gap=")) {
-            const val = l["inner_gap=".len..];
-            const gap = logic.config.parseGap(val) orelse {
-                recordConfigError("config {s}:{d}: inner_gap must be 0-64", .{ path, line_no });
-                continue;
-            };
-            g_config.inner_gap = gap;
-        } else if (std.mem.startsWith(u8, l, "outer_gap=")) {
-            const val = l["outer_gap=".len..];
-            const gap = logic.config.parseGap(val) orelse {
-                recordConfigError("config {s}:{d}: outer_gap must be 0-64", .{ path, line_no });
-                continue;
-            };
-            g_config.outer_gap = gap;
-            g_config.gap = gap;
-        } else if (std.mem.startsWith(u8, l, "gap=")) {
-            const val = l["gap=".len..];
-            const gap = logic.config.parseGap(val) orelse {
-                recordConfigError("config {s}:{d}: gap must be 0-64", .{ path, line_no });
-                continue;
-            };
-            g_config.gap = gap;
-            g_config.outer_gap = gap;
-        } else if (std.mem.startsWith(u8, l, "snap_gap=")) {
-            const val = l["snap_gap=".len..];
-            const gap = logic.config.parseGap(val) orelse {
-                recordConfigError("config {s}:{d}: snap_gap must be 0-64", .{ path, line_no });
-                continue;
-            };
-            g_config.snap_gap = gap;
-        } else if (std.mem.startsWith(u8, l, "rule=")) {
-            if (g_config.rules_len >= max_rules) {
-                recordConfigError("config {s}:{d}: too many rules (max {d})", .{ path, line_no, max_rules });
-                continue;
-            }
-            const val = l["rule=".len..];
-            const parsed = logic.config.parseRuleLine(val) catch {
-                recordConfigError("config {s}:{d}: invalid rule: {s}", .{ path, line_no, val });
-                continue;
-            };
-            g_config.rules[g_config.rules_len] = parsed;
-            g_config.rules_len += 1;
-        } else if (std.mem.startsWith(u8, l, "bind_")) {
-            const rest = l["bind_".len..];
-            const eq = std.mem.indexOfScalar(u8, rest, '=') orelse {
-                recordConfigError("config {s}:{d}: bind_ requires action and spec (e.g. bind_terminal=Mod4+Return): {s}", .{ path, line_no, l });
-                continue;
-            };
-            const action_name = rest[0..eq];
-            const spec_str = rest[eq + 1 ..];
-            const action = logic.actionFromName(action_name) orelse {
-                recordConfigError("config {s}:{d}: unknown bind action '{s}'", .{ path, line_no, action_name });
-                continue;
-            };
-            const spec = logic.parseBindingSpec(spec_str) orelse {
-                recordConfigError("config {s}:{d}: invalid binding spec for '{s}': {s}", .{ path, line_no, action_name, spec_str });
-                continue;
-            };
-            if (keysymFromName(spec.keyName()) == null) {
-                recordConfigError("config {s}:{d}: unknown key name '{s}' in binding for '{s}'", .{ path, line_no, spec.keyName(), action_name });
-                continue;
-            }
-            // Reject duplicate mod+key used by a different action (keep previous/default for this entry).
-            var conflict: ?logic.Action = null;
-            for (g_config.bindings[0..g_config.bindings_len]) |b| {
-                if (b.action.eql(action)) continue;
-                if (logic.config.bindingConflicts(b.spec.mods, b.spec.keyName(), spec.mods, spec.keyName(), logic.mod_relevant)) {
-                    conflict = b.action;
-                    break;
-                }
-            }
-            if (conflict) |cact| {
-                recordConfigError("config {s}:{d}: duplicate binding '{s}' conflicts with action '{s}'; keeping previous binding for '{s}'", .{ path, line_no, spec_str, logic.actionName(cact.kind), action_name });
-                continue;
-            }
-            g_config.setBinding(action, spec);
-        } else {
-            recordConfigError("config {s}:{d}: unknown key: {s}", .{ path, line_no, l });
+            if (!parseTomlFileInto(out, inc_path, depth + 1, seen_paths, seen_lens, seen_count)) return false;
         }
+    }
+
+    return true;
+}
+
+fn applyParsedToConfig(out: *Config, parsed: *const logic.config.ParsedConfig) bool {
+    out.* = .{};
+
+    // commands
+    if (parsed.terminal.len > 0) {
+        @memcpy(out.terminal[0..parsed.terminal.len], parsed.terminal.slice());
+        out.terminal_len = parsed.terminal.len;
+    } else {
+        const def = "xterm -fa Monospace -fs 10";
+        @memcpy(out.terminal[0..def.len], def);
+        out.terminal_len = def.len;
+    }
+    if (parsed.launcher.len > 0) {
+        @memcpy(out.launcher_cmd[0..parsed.launcher.len], parsed.launcher.slice());
+        out.launcher_cmd_len = parsed.launcher.len;
+    } else {
+        const def = "allinwm-menu";
+        @memcpy(out.launcher_cmd[0..def.len], def);
+        out.launcher_cmd_len = def.len;
+    }
+    if (parsed.volume_up.len > 0) { @memcpy(out.volume_up_cmd[0..parsed.volume_up.len], parsed.volume_up.slice()); out.volume_up_cmd_len = parsed.volume_up.len; }
+    if (parsed.volume_down.len > 0) { @memcpy(out.volume_down_cmd[0..parsed.volume_down.len], parsed.volume_down.slice()); out.volume_down_cmd_len = parsed.volume_down.len; }
+    if (parsed.volume_mute.len > 0) { @memcpy(out.volume_mute_cmd[0..parsed.volume_mute.len], parsed.volume_mute.slice()); out.volume_mute_cmd_len = parsed.volume_mute.len; }
+    if (parsed.brightness_up.len > 0) { @memcpy(out.brightness_up_cmd[0..parsed.brightness_up.len], parsed.brightness_up.slice()); out.brightness_up_cmd_len = parsed.brightness_up.len; }
+    if (parsed.brightness_down.len > 0) { @memcpy(out.brightness_down_cmd[0..parsed.brightness_down.len], parsed.brightness_down.slice()); out.brightness_down_cmd_len = parsed.brightness_down.len; }
+
+    out.desktops = parsed.desktops;
+    out.focus_color = parsed.focus_color;
+    out.normal_color = parsed.normal_color;
+    out.focus_follows_mouse = parsed.focus_follows_mouse;
+    out.mouse_wheel_desktop_switch = parsed.mouse_wheel_desktop_switch;
+    out.border_width = parsed.border_width;
+    out.gap = parsed.gap;
+    out.inner_gap = parsed.gap;
+    out.outer_gap = parsed.outer_gap;
+    out.snap_gap = parsed.snap_gap;
+    out.default_layout = switch (parsed.default_layout) {
+        .dwindle => .dwindle,
+        .monocle => .monocle,
+        .floating => .floating,
+    };
+    out.dwindle_ratio = parsed.dwindle_ratio;
+    out.dwindle_smart_split = parsed.dwindle_smart_split;
+    out.monocle_gaps = parsed.monocle_gaps;
+    out.monocle_borders = parsed.monocle_borders;
+
+    // rules
+    out.rules_len = 0;
+    for (parsed.rules[0..parsed.rule_count]) |r| {
+        out.rules[out.rules_len] = r;
+        out.rules_len += 1;
+    }
+
+    // bindings from default mode (or keep defaults if no explicit binds)
+    const maybe_mode = parsed.findModeConst("default");
+    const mode = maybe_mode orelse return true;
+    if (mode.binding_count == 0) {
+        // No explicit [binds] section: keep built-in defaults.
+        return true;
+    }
+    // start from empty and apply explicit binds
+    out.bindings_len = 0;
+    for (mode.bindings[0..mode.binding_count]) |bd| {
+        const action_name = bd.actionSlice();
+        // mode:<target> actions not supported in runtime yet (Step 3)
+        if (std.mem.startsWith(u8, action_name, "mode:")) {
+            std.log.err("config: mode-switch bind not supported yet: {s}", .{action_name});
+            return false;
+        }
+        const action = logic.actionFromName(action_name) orelse {
+            std.log.err("config: unknown action in binds: {s}", .{action_name});
+            return false;
+        };
+        const spec = logic.parseBindingSpec(bd.specSlice()) orelse {
+            std.log.err("config: invalid bind spec for '{s}': {s}", .{ action_name, bd.specSlice() });
+            return false;
+        };
+        out.bindings[out.bindings_len] = .{ .action = action, .spec = spec };
+        out.bindings_len += 1;
+    }
+    return true;
+}
+
+fn loadConfigInto(out: *Config) bool {
+    out.* = .{};
+    // defaults
+    const def_term = "xterm -fa Monospace -fs 10";
+    @memcpy(out.terminal[0..def_term.len], def_term);
+    out.terminal_len = def_term.len;
+    const def_launcher = "allinwm-menu";
+    @memcpy(out.launcher_cmd[0..def_launcher.len], def_launcher);
+    out.launcher_cmd_len = def_launcher.len;
+    const def_vu = "pamixer -i 5";
+    @memcpy(out.volume_up_cmd[0..def_vu.len], def_vu); out.volume_up_cmd_len = def_vu.len;
+    const def_vd = "pamixer -d 5";
+    @memcpy(out.volume_down_cmd[0..def_vd.len], def_vd); out.volume_down_cmd_len = def_vd.len;
+    const def_vm = "pamixer -t";
+    @memcpy(out.volume_mute_cmd[0..def_vm.len], def_vm); out.volume_mute_cmd_len = def_vm.len;
+    const def_bu = "brightnessctl set +5%";
+    @memcpy(out.brightness_up_cmd[0..def_bu.len], def_bu); out.brightness_up_cmd_len = def_bu.len;
+    const def_bd = "brightnessctl set 5%-";
+    @memcpy(out.brightness_down_cmd[0..def_bd.len], def_bd); out.brightness_down_cmd_len = def_bd.len;
+    out.loadDefaultBindings();
+
+    var dir_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const dir = configDir(&dir_buf) orelse {
+        setConfigStatus("ok: defaults (no config file)", false);
+        return true;
+    };
+
+    var toml_path_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const toml_path = joinPath(&toml_path_buf, dir, "allinwm.toml") orelse {
+        setConfigStatus("ok: defaults (no config file)", false);
+        return true;
+    };
+    var legacy_path_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const legacy_path = joinPath(&legacy_path_buf, dir, "config") orelse {
+        setConfigStatus("ok: defaults (no config file)", false);
+        return true;
+    };
+
+    const has_toml = fileExists(toml_path);
+    const has_legacy = fileExists(legacy_path);
+
+    if (!has_toml) {
+        if (has_legacy) {
+            std.log.err("config: legacy flat config found at {s} but allinwm.toml is missing; migrate to {s}", .{ legacy_path, toml_path });
+            setConfigStatus("error: legacy config found; migrate to allinwm.toml", true);
+            g_config_error_count = 1;
+            g_config_had_error = true;
+            return false;
+        }
+        setConfigStatus("ok: defaults (no config file)", false);
+        return true;
+    }
+
+    var parsed = logic.config.ParsedConfig.default();
+    var seen_paths: [logic.config.max_includes][std.fs.max_path_bytes]u8 = undefined;
+    var seen_lens: [logic.config.max_includes]usize = [_]usize{0} ** logic.config.max_includes;
+    var seen_count: usize = 0;
+
+    if (!parseTomlFileInto(&parsed, toml_path, 0, &seen_paths, &seen_lens, &seen_count)) {
+        setConfigStatus("error: invalid config (kept defaults/previous)", true);
+        g_config_error_count = @max(g_config_error_count, 1);
+        g_config_had_error = true;
+        return false;
+    }
+
+    var diag: logic.toml.Diagnostic = .{};
+    logic.config.finalizeConfig(&parsed, toml_path, &diag) catch {
+        std.log.err("config: {s}: {s}", .{ diag.file_path, diag.message });
+        setConfigStatus("error: invalid config (kept defaults/previous)", true);
+        g_config_error_count = @max(g_config_error_count, 1);
+        g_config_had_error = true;
+        return false;
+    };
+
+    if (!applyParsedToConfig(out, &parsed)) {
+        setConfigStatus("error: invalid config (apply failed)", true);
+        g_config_error_count = @max(g_config_error_count, 1);
+        g_config_had_error = true;
+        return false;
+    }
+    if (g_config_error_count == 0) {
+        setConfigStatus("ok: config loaded", false);
+    } else {
+        finalizeConfigStatus(true);
     }
     return true;
 }
 
 fn loadConfig() void {
-    g_config.loadDefaultBindings();
     g_config_error_count = 0;
     g_config_had_error = false;
-    setConfigStatus("ok: defaults (no config file)", false);
-    var loaded = false;
-    if (std.c.getenv("XDG_CONFIG_HOME")) |p| {
-        const xdg = std.mem.span(@as([*:0]const u8, @ptrCast(p)));
-        if (xdg.len > 0) {
-            var path: [512]u8 = undefined;
-            if (std.fmt.bufPrint(&path, "{s}/allinwm/config", .{xdg})) |cfg| {
-                loaded = loadConfigFile(cfg);
-            } else |_| {
-                std.log.warn("XDG_CONFIG_HOME config path too long; falling back to HOME", .{});
-            }
-        }
-    }
-    if (!loaded) {
-        if (std.c.getenv("HOME")) |p| {
-            const home = std.mem.span(@as([*:0]const u8, @ptrCast(p)));
-            var path: [512]u8 = undefined;
-            if (std.fmt.bufPrint(&path, "{s}/.config/allinwm/config", .{home})) |cfg| {
-                loaded = loadConfigFile(cfg);
-            } else |_| {
-                std.log.warn("HOME config path too long", .{});
-            }
-        }
-    }
-    finalizeConfigStatus(loaded);
-    if (!g_layouts_initialized) {
-        for (&g_ws_layouts) |*ws| ws.mode = g_config.default_layout;
-        g_layouts_initialized = true;
+    var next: Config = .{};
+    if (loadConfigInto(&next)) {
+        g_config = next;
+    } else {
+        // keep defaults (next was initialized with defaults in loadConfigInto, but may be partial on failure)
+        g_config = .{};
+        g_config.loadDefaultBindings();
+        // restore default command values
+        const def_term = "xterm -fa Monospace -fs 10";
+        @memcpy(g_config.terminal[0..def_term.len], def_term);
+        g_config.terminal_len = def_term.len;
+        const def_launcher = "allinwm-menu";
+        @memcpy(g_config.launcher_cmd[0..def_launcher.len], def_launcher);
+        g_config.launcher_cmd_len = def_launcher.len;
+        const def_vu = "pamixer -i 5";
+        @memcpy(g_config.volume_up_cmd[0..def_vu.len], def_vu); g_config.volume_up_cmd_len = def_vu.len;
+        const def_vd = "pamixer -d 5";
+        @memcpy(g_config.volume_down_cmd[0..def_vd.len], def_vd); g_config.volume_down_cmd_len = def_vd.len;
+        const def_vm = "pamixer -t";
+        @memcpy(g_config.volume_mute_cmd[0..def_vm.len], def_vm); g_config.volume_mute_cmd_len = def_vm.len;
+        const def_bu = "brightnessctl set +5%";
+        @memcpy(g_config.brightness_up_cmd[0..def_bu.len], def_bu); g_config.brightness_up_cmd_len = def_bu.len;
+        const def_bd = "brightnessctl set 5%-";
+        @memcpy(g_config.brightness_down_cmd[0..def_bd.len], def_bd); g_config.brightness_down_cmd_len = def_bd.len;
+        // status was set by loadConfigInto
     }
 }
 
