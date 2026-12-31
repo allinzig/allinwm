@@ -3153,12 +3153,20 @@ fn unmanageWindow(conn: *c.xcb_connection_t, clients: *model.ClientList, win: c.
     if (clients.frameOf(win)) |frame| {
         if (frame != 0) {
             if (!force) {
-                const r = getWindowRect(conn, frame);
-                const fullscreen = if (clients.state(win)) |st| st.fullscreen else false;
-                const y_i32: i32 = @as(i32, r.y) + if (fullscreen) @as(i32, 0) else @as(i32, TITLE_H);
+                const st = clients.state(win) orelse model.StateFlags{};
+                const tiled = isTiledState(st);
+                const r = if (tiled) (clients.savedRect(win) orelse getWindowRect(conn, frame)) else getWindowRect(conn, frame);
+                const y_off: i32 = if (tiled) @as(i32, TITLE_H) else if (st.fullscreen) @as(i32, 0) else @as(i32, TITLE_H);
+                const y_i32: i32 = @as(i32, r.y) + y_off;
                 const y_i16: i16 = @intCast(std.math.clamp(y_i32, std.math.minInt(i16), std.math.maxInt(i16)));
                 const orig_bw = [_]u32{clients.borderWidthOf(win)};
                 _ = c.xcb_configure_window(conn, win, c.XCB_CONFIG_WINDOW_BORDER_WIDTH, &orig_bw);
+                if (tiled) {
+                    const cw: u32 = @intCast(r.w);
+                    const ch: u32 = @intCast(if (r.h > TITLE_H) r.h - TITLE_H else r.h);
+                    const vals = [_]u32{ cw, ch };
+                    _ = c.xcb_configure_window(conn, win, c.XCB_CONFIG_WINDOW_WIDTH | c.XCB_CONFIG_WINDOW_HEIGHT, &vals);
+                }
                 _ = c.xcb_reparent_window(conn, win, root, r.x, y_i16);
                 _ = c.xcb_change_save_set(conn, c.XCB_SET_MODE_DELETE, win);
             }

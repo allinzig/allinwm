@@ -47,7 +47,7 @@ sleep 0.4
 xdotool windowunmap "$W1"
 sleep 0.5
 check_eq "W1 externally unmapped map state" "$(map_of "$W1")" "0"
-check_eq "W1 externally unmapped geometry" "$(geom_at "$W1")" "0,0,1024,600"
+check_eq "W1 externally unmapped geometry restored" "$(geom_at "$W1")" "200,170,300,160"
 check_eq "W1 externally unmapped frame" "$(frame_of "$W1")" ""
 check_eq "W1 externally unmapped active" "$(active_window)" "0x0"
 
