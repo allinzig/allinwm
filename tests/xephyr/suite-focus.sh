@@ -41,12 +41,13 @@ check_eq "pager activation clears demands-attention" "$(state_present "$W2" _NET
 check_eq "W2 focus title color after activation" "$(pixel_at 505 105)" "4a90d9"
 check_eq "W2 X input focus after activation" "$(input_focus)" "$W2"
 
-# Source 1 with a real timestamp is allowed.
+# Source 1 with an arbitrary stale timestamp is denied (focus-stealing prevention).
 "$BASE/bin/xcb_activate" "$W1" 2 0
 sleep 0.3
 "$BASE/bin/xcb_activate" "$W2" 1 12345
 sleep 0.4
-check_eq "user-timestamp activation focuses W2" "$(active_window)" "$W2"
+check_eq "stale-timestamp source 1 activation denied" "$(active_window)" "$W1"
+check_eq "stale-timestamp activation sets demands-attention" "$(state_present "$W2" _NET_WM_STATE_DEMANDS_ATTENTION)" "yes"
 
 # Explicit modal transient blocks activation of its parent.
 "$BASE/bin/xcb_activate" "$W1" 2 0

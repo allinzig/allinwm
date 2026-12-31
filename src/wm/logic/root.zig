@@ -415,14 +415,25 @@ pub fn rescuesRect(bounds: model.Rect, r: model.Rect) model.Rect {
     };
 }
 
+/// X11 CurrentTime (0) means "no timestamp".
+pub const current_time: u32 = 0;
+
+pub fn timestampAfter(a: u32, b: u32) bool {
+    if (a == current_time) return false;
+    if (b == current_time) return true;
+    const diff: i32 = @bitCast(a -% b);
+    return diff > 0;
+}
+
 /// Focus-stealing prevention. `_NET_ACTIVE_WINDOW` source 2 (pager) is
-/// trusted, source 1 (application) needs a user-caused timestamp, and
-/// source 0 (old clients) is accepted only when no window has focus.
-pub fn allowActivate(source: u32, has_focus: bool, timestamp_user_caused: bool) bool {
+/// trusted, source 1 (application) needs a timestamp not older than the last
+/// user-input time, and source 0 (old clients) is accepted only when no window
+/// has focus.
+pub fn allowActivate(source: u32, has_focus: bool, request_time: u32, last_user_time: u32) bool {
     if (!has_focus) return true;
     return switch (source) {
         2 => true,
-        1 => timestamp_user_caused,
+        1 => request_time != current_time and last_user_time != current_time and (request_time == last_user_time or timestampAfter(request_time, last_user_time)),
         else => false,
     };
 }
@@ -595,11 +606,23 @@ test "rescuesRect shifts offscreen and shrinks oversized windows" {
 }
 
 test "allowActivate focus stealing policy" {
-    try std.testing.expect(allowActivate(0, false, false));
-    try std.testing.expect(!allowActivate(0, true, true));
-    try std.testing.expect(allowActivate(2, true, false));
-    try std.testing.expect(allowActivate(1, true, true));
-    try std.testing.expect(!allowActivate(1, true, false));
+    try std.testing.expect(allowActivate(0, false, 0, 0));
+    try std.testing.expect(!allowActivate(0, true, 100, 100));
+    try std.testing.expect(allowActivate(2, true, 0, 0));
+    try std.testing.expect(allowActivate(1, true, 100, 100));
+    try std.testing.expect(allowActivate(1, true, 200, 100));
+    try std.testing.expect(!allowActivate(1, true, 0, 100));
+    try std.testing.expect(!allowActivate(1, true, 12345, 50000));
+    try std.testing.expect(!allowActivate(1, true, 100, 0));
+}
+
+test "timestampAfter is wrap-safe" {
+    try std.testing.expect(timestampAfter(2, 1));
+    try std.testing.expect(!timestampAfter(1, 2));
+    try std.testing.expect(!timestampAfter(0, 1));
+    try std.testing.expect(timestampAfter(1, 0));
+    try std.testing.expect(timestampAfter(1, std.math.maxInt(u32)));
+    try std.testing.expect(!timestampAfter(std.math.maxInt(u32), 1));
 }
 
 test "focusInputMode follows WM_HINTS and WM_TAKE_FOCUS" {

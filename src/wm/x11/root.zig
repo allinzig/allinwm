@@ -905,6 +905,7 @@ fn eventLoop(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, screen_num: c_i
     defer clients.deinit();
     var focused: c.xcb_window_t = 0;
     var current_desktop: u32 = 0;
+    var last_user_time: u32 = 0;
     var desktop_count: u32 = @max(@as(u32, 1), @min(g_config.desktops, 9));
     if (internAtom(conn, shared.atoms.net_current_desktop)) |atom| {
         if (getCardinalProperty(conn, root, atom)) |d| {
@@ -1088,6 +1089,7 @@ fn eventLoop(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, screen_num: c_i
                 if (ge.extension != raw_keys.major_opcode) continue;
                 if (ge.event_type != c.XCB_INPUT_RAW_KEY_PRESS and ge.event_type != c.XCB_INPUT_RAW_KEY_RELEASE) continue;
                 const re: *c.xcb_input_raw_key_press_event_t = @ptrCast(@alignCast(ev));
+                if (re.time != c.XCB_CURRENT_TIME) last_user_time = re.time;
                 if (handleRawKeyEvent(conn, screen, &clients, monitors, &focused, &current_desktop, &desktop_count, &raw_keys, re.detail, ge.event_type == c.XCB_INPUT_RAW_KEY_PRESS)) {
                     clean_quit = true;
                     break :event_loop;
@@ -1096,6 +1098,7 @@ fn eventLoop(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, screen_num: c_i
             c.XCB_KEY_PRESS => {
                 if (raw_keys.active) continue;
                 const e: *c.xcb_key_press_event_t = @ptrCast(@alignCast(ev));
+                if (e.time != c.XCB_CURRENT_TIME) last_user_time = e.time;
                 if (handleKeyAction(conn, screen, &clients, monitors, &focused, &current_desktop, &desktop_count, e.detail, e.state)) {
                     clean_quit = true;
                     break :event_loop;
@@ -1110,7 +1113,7 @@ fn eventLoop(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, screen_num: c_i
             c.XCB_CLIENT_MESSAGE => {
                 const e: *c.xcb_client_message_event_t = @ptrCast(@alignCast(ev));
                 if (!handleAllinwmCtl(conn, screen, &clients, monitors, e, &current_desktop, &desktop_count, &focused)) {
-                    current_desktop = handleClientMessage(conn, screen, &clients, monitors, e, current_desktop, desktop_count, &focused, &drag_win, &drag_frame, &drag_mode, &drag_start_rx, &drag_start_ry, &drag_start_x, &drag_start_y, &drag_start_w, &drag_start_h);
+                    current_desktop = handleClientMessage(conn, screen, &clients, monitors, e, current_desktop, desktop_count, &focused, &drag_win, &drag_frame, &drag_mode, &drag_start_rx, &drag_start_ry, &drag_start_x, &drag_start_y, &drag_start_w, &drag_start_h, last_user_time);
                 }
             },
             c.XCB_PROPERTY_NOTIFY => {
@@ -1136,6 +1139,7 @@ fn eventLoop(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, screen_num: c_i
             },
             c.XCB_BUTTON_PRESS => {
                 const e: *c.xcb_button_press_event_t = @ptrCast(@alignCast(ev));
+                if (e.time != c.XCB_CURRENT_TIME) last_user_time = e.time;
                 if (g_config.mouse_wheel_desktop_switch and (e.event == screen.root) and (e.detail == 4 or e.detail == 5)) {
                     const delta: i32 = if (e.detail == 4) -1 else 1;
                     const max_i: i32 = @intCast(@max(desktop_count, 1));
@@ -1671,7 +1675,7 @@ fn handleAllinwmCtl(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, clients:
     return true;
 }
 
-fn handleClientMessage(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, clients: *model.ClientList, monitors: *const model.MonitorList, e: *c.xcb_client_message_event_t, current_desktop: u32, desktop_count: u32, focused: *c.xcb_window_t, drag_win: *c.xcb_window_t, drag_frame: *c.xcb_window_t, drag_mode: *DragMode, drag_start_rx: *i16, drag_start_ry: *i16, drag_start_x: *i16, drag_start_y: *i16, drag_start_w: *u16, drag_start_h: *u16) u32 {
+fn handleClientMessage(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, clients: *model.ClientList, monitors: *const model.MonitorList, e: *c.xcb_client_message_event_t, current_desktop: u32, desktop_count: u32, focused: *c.xcb_window_t, drag_win: *c.xcb_window_t, drag_frame: *c.xcb_window_t, drag_mode: *DragMode, drag_start_rx: *i16, drag_start_ry: *i16, drag_start_x: *i16, drag_start_y: *i16, drag_start_w: *u16, drag_start_h: *u16, last_user_time: u32) u32 {
     const net_wm_state = internAtom(conn, shared.atoms.net_wm_state) orelse return current_desktop;
     const net_wm_desktop = internAtom(conn, shared.atoms.net_wm_desktop) orelse return current_desktop;
     const net_cur = internAtom(conn, shared.atoms.net_current_desktop) orelse return current_desktop;
@@ -1742,8 +1746,7 @@ fn handleClientMessage(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, clien
         const source = e.data.data32[0];
         const ts = e.data.data32[1];
         const has_focus = focused.* != 0 and focused.* != screen.root;
-        const user_caused = ts != c.XCB_CURRENT_TIME;
-        if (!logic.allowActivate(source, has_focus, user_caused)) {
+        if (!logic.allowActivate(source, has_focus, ts, last_user_time)) {
             var st = clients.state(win) orelse model.StateFlags{};
             st.urgent = true;
             clients.setState(win, st);
