@@ -93,7 +93,7 @@ pub const ClientList = struct {
             alloc.free(self.title_len);
             alloc.free(self.border_widths);
         }
-        self.* = .{};
+        self.* = .{ .allocator = alloc };
     }
 
     fn ensureCapacity(self: *ClientList, needed: usize) !void {
@@ -198,20 +198,26 @@ pub const ClientList = struct {
         var i: usize = 0;
         while (i < self.len) {
             if (self.items[i] == win) {
-                self.items[i] = self.items[self.len - 1];
-                self.frames[i] = self.frames[self.len - 1];
-                self.btn_close[i] = self.btn_close[self.len - 1];
-                self.btn_min[i] = self.btn_min[self.len - 1];
-                self.btn_max[i] = self.btn_max[self.len - 1];
-                self.desktops[i] = self.desktops[self.len - 1];
-                self.saved[i] = self.saved[self.len - 1];
-                self.states[i] = self.states[self.len - 1];
-                self.transients[i] = self.transients[self.len - 1];
-                self.struts[i] = self.struts[self.len - 1];
-                self.title_buf[i] = self.title_buf[self.len - 1];
-                self.title_len[i] = self.title_len[self.len - 1];
-                self.border_widths[i] = self.border_widths[self.len - 1];
+                var j = i;
+                while (j + 1 < self.len) : (j += 1) {
+                    self.items[j] = self.items[j + 1];
+                    self.frames[j] = self.frames[j + 1];
+                    self.btn_close[j] = self.btn_close[j + 1];
+                    self.btn_min[j] = self.btn_min[j + 1];
+                    self.btn_max[j] = self.btn_max[j + 1];
+                    self.desktops[j] = self.desktops[j + 1];
+                    self.saved[j] = self.saved[j + 1];
+                    self.states[j] = self.states[j + 1];
+                    self.transients[j] = self.transients[j + 1];
+                    self.struts[j] = self.struts[j + 1];
+                    self.title_buf[j] = self.title_buf[j + 1];
+                    self.title_len[j] = self.title_len[j + 1];
+                    self.border_widths[j] = self.border_widths[j + 1];
+                }
                 self.len -= 1;
+                for (self.transients[0..self.len]) |*parent| {
+                    if (parent.* == win) parent.* = 0;
+                }
                 return;
             }
             i += 1;
@@ -267,6 +273,18 @@ pub const ClientList = struct {
 
     pub fn setTransientFor(self: *ClientList, win: u32, parent: u32) void {
         const i = self.indexOf(win) orelse return;
+        if (parent == win) return;
+        if (parent != 0) {
+            var cur = parent;
+            var steps: usize = 0;
+            while (steps <= self.len) : (steps += 1) {
+                if (cur == win) return;
+                const idx = self.indexOf(cur) orelse break;
+                cur = self.transients[idx];
+                if (cur == 0) break;
+            }
+            if (cur == win) return;
+        }
         self.transients[i] = parent;
     }
 
@@ -386,7 +404,7 @@ pub const ClientList = struct {
     fn isFocusableCandidate(self: *const ClientList, idx: usize, current_desktop: u32) bool {
         const d = self.desktops[idx];
         const st = self.states[idx];
-        return (d == current_desktop or d == 0xFFFFFFFF) and !st.hidden and !st.skip_focus;
+        return (d == current_desktop or d == 0xFFFFFFFF or st.sticky) and !st.hidden and !st.skip_focus;
     }
 
     pub fn mruNext(self: *const ClientList, focused: u32, current_desktop: u32) ?u32 {
@@ -458,22 +476,32 @@ pub const MonitorList = struct {
         self.primary_index = 0;
     }
 
-    pub fn set(self: *MonitorList, monitors: []const Rect) void {
+    pub fn set(self: *MonitorList, monitors: []const Rect) bool {
         if (monitors.len == 0) {
             if (self.items.len > 0) self.allocator.free(self.items);
             self.items = &.{};
             self.len = 0;
             self.primary_index = 0;
-            return;
+            return true;
         }
+        const old_primary: ?Rect = if (self.len > 0 and self.primary_index < self.len) self.items[self.primary_index] else null;
         if (self.items.len < monitors.len) {
-            const new_items = self.allocator.alloc(Rect, monitors.len) catch return;
+            const new_items = self.allocator.alloc(Rect, monitors.len) catch return false;
             if (self.items.len > 0) self.allocator.free(self.items);
             self.items = new_items;
         }
         @memcpy(self.items[0..monitors.len], monitors);
         self.len = monitors.len;
-        if (self.primary_index >= self.len) self.primary_index = 0;
+        self.primary_index = 0;
+        if (old_primary) |old| {
+            for (monitors[0..monitors.len], 0..) |m, idx| {
+                if (m.x == old.x and m.y == old.y and m.w == old.w and m.h == old.h) {
+                    self.primary_index = idx;
+                    break;
+                }
+            }
+        }
+        return true;
     }
 
     pub fn setPrimary(self: *MonitorList, index: usize) void {
@@ -499,13 +527,13 @@ test "MonitorList.set keeps old monitors when allocation fails" {
     var list = MonitorList{ .allocator = failing.allocator() };
     defer list.deinit();
     const first = [_]Rect{.{ .x = 1, .y = 2, .w = 30, .h = 40 }};
-    list.set(&first);
+    try std.testing.expect(list.set(&first));
     try std.testing.expectEqual(@as(usize, 1), list.len);
     const second = [_]Rect{
         .{ .x = 10, .y = 20, .w = 300, .h = 400 },
         .{ .x = 50, .y = 60, .w = 70, .h = 80 },
     };
-    list.set(&second);
+    try std.testing.expect(!list.set(&second));
     try std.testing.expectEqual(@as(usize, 1), list.len);
     try std.testing.expectEqual(@as(i16, 1), list.items[0].x);
 }
@@ -529,13 +557,28 @@ test "ClientList add/remove/contains" {
 
 test "MonitorList stores rects" {
     var m: MonitorList = .{};
-    m.set(&.{
+    try std.testing.expect(m.set(&.{
         .{ .x = 0, .y = 0, .w = 1920, .h = 1080 },
         .{ .x = 1920, .y = 0, .w = 1280, .h = 1024 },
-    });
+    }));
     try std.testing.expectEqual(@as(usize, 2), m.len);
     try std.testing.expectEqual(@as(i16, 1920), m.items[1].x);
     try std.testing.expect(m.primary() != null);
+    m.setPrimary(1);
+    try std.testing.expectEqual(@as(i16, 1920), m.primary().?.x);
+    // Reordering monitors keeps the same primary monitor rect.
+    try std.testing.expect(m.set(&.{
+        .{ .x = 1920, .y = 0, .w = 1280, .h = 1024 },
+        .{ .x = 0, .y = 0, .w = 1920, .h = 1080 },
+    }));
+    try std.testing.expectEqual(@as(usize, 0), m.primary_index);
+    try std.testing.expectEqual(@as(i16, 1920), m.primary().?.x);
+    // Shrinking away the old primary falls back to the first monitor.
+    try std.testing.expect(m.set(&.{
+        .{ .x = 0, .y = 0, .w = 1920, .h = 1080 },
+    }));
+    try std.testing.expectEqual(@as(usize, 0), m.primary_index);
+    try std.testing.expectEqual(@as(i16, 0), m.primary().?.x);
 }
 
 test "MRU bump and next" {
@@ -608,7 +651,7 @@ test "ClientList preserves transient and strut across remove and mruBump" {
     try std.testing.expectEqual(@as(?u32, 1), c.transientFor(2));
     try std.testing.expectEqual(strut, c.strutOf(2).?);
     c.remove(1);
-    try std.testing.expectEqual(@as(?u32, 1), c.transientFor(2));
+    try std.testing.expectEqual(@as(?u32, null), c.transientFor(2));
     try std.testing.expectEqual(strut, c.strutOf(2).?);
 }
 
@@ -635,7 +678,7 @@ test "ClientList title set/get and clear on add" {
     try std.testing.expectEqualStrings("", cl.titleOf(10));
 }
 
-test "ClientList remove swap-removes titles" {
+test "ClientList remove preserves MRU order and titles" {
     var cl = ClientList{};
     try std.testing.expect(cl.add(1, 10, 0));
     try std.testing.expect(cl.add(2, 20, 0));
@@ -647,6 +690,49 @@ test "ClientList remove swap-removes titles" {
     try std.testing.expectEqualStrings("three", cl.titleOf(3));
     try std.testing.expectEqualStrings("two", cl.titleOf(2));
     try std.testing.expect(!cl.contains(1));
+    try std.testing.expectEqual(@as(usize, 2), cl.len);
+    try std.testing.expectEqual(@as(u32, 2), cl.items[0]);
+    try std.testing.expectEqual(@as(u32, 3), cl.items[1]);
+    cl.remove(3);
+    try std.testing.expectEqual(@as(usize, 1), cl.len);
+    try std.testing.expectEqual(@as(u32, 2), cl.items[0]);
+}
+
+test "ClientList deinit preserves custom allocator" {
+    var failing = std.testing.FailingAllocator.init(std.testing.allocator, .{});
+    var cl = ClientList{ .allocator = failing.allocator() };
+    try std.testing.expect(cl.add(1, 10, 0));
+    cl.deinit();
+    try std.testing.expectEqual(@as(usize, 0), cl.len);
+    try std.testing.expect(cl.allocator.ptr == failing.allocator().ptr);
+}
+
+test "ClientList transient cycles and self-parent are rejected" {
+    var c = ClientList{};
+    _ = c.add(1, 10, 0);
+    _ = c.add(2, 20, 0);
+    _ = c.add(3, 30, 0);
+    c.setTransientFor(2, 1);
+    c.setTransientFor(3, 2);
+    c.setTransientFor(1, 3); // would create 1 -> 3 -> 2 -> 1
+    try std.testing.expectEqual(@as(?u32, null), c.transientFor(1));
+    c.setTransientFor(1, 1); // self-parent
+    try std.testing.expectEqual(@as(?u32, null), c.transientFor(1));
+    c.setTransientFor(1, 2); // direct cycle 1 -> 2 -> 1
+    try std.testing.expectEqual(@as(?u32, null), c.transientFor(1));
+}
+
+test "ClientList sticky window stays focusable on another desktop" {
+    var c = ClientList{};
+    _ = c.add(1, 10, 0);
+    _ = c.add(2, 20, 0);
+    c.setDesktop(1, 2);
+    c.setDesktop(2, 1);
+    var st = c.state(1).?;
+    st.sticky = true;
+    c.setState(1, st);
+    try std.testing.expectEqual(@as(?u32, 1), c.mruTop(0));
+    try std.testing.expectEqual(@as(?u32, 2), c.mruTop(1));
 }
 
 test "ClientList mruBump preserves titles" {
