@@ -197,16 +197,46 @@ fn copyRuleValue(dst: []u8, value: []const u8) RuleParseError!usize {
     return value.len;
 }
 
+fn isValidWindowType(s: []const u8) bool {
+    return std.mem.eql(u8, s, "normal") or
+        std.mem.eql(u8, s, "dock") or
+        std.mem.eql(u8, s, "desktop") or
+        std.mem.eql(u8, s, "notification") or
+        std.mem.eql(u8, s, "splash") or
+        std.mem.eql(u8, s, "dialog");
+}
+
 pub fn parseRuleLine(line: []const u8) RuleParseError!Rule {
     var rule: Rule = .{};
-    var it = std.mem.tokenizeScalar(u8, line, ' ');
+    var i: usize = 0;
     var saw_any = false;
-    while (it.next()) |tok| {
-        saw_any = true;
-        const eq = std.mem.indexOfScalar(u8, tok, '=') orelse return error.InvalidToken;
-        const key = tok[0..eq];
-        const val = tok[eq + 1 ..];
+    while (i < line.len) {
+        while (i < line.len and std.ascii.isWhitespace(line[i])) i += 1;
+        if (i >= line.len) break;
+
+        const key_start = i;
+        while (i < line.len and line[i] != '=' and !std.ascii.isWhitespace(line[i])) i += 1;
+        if (i >= line.len or line[i] != '=') return error.InvalidToken;
+        const key = line[key_start..i];
+        if (key.len == 0) return error.InvalidToken;
+        i += 1; // '='
+
+        const val: []const u8 = if (i < line.len and line[i] == '"') blk: {
+            i += 1;
+            const val_start = i;
+            while (i < line.len and line[i] != '"') i += 1;
+            if (i >= line.len) return error.InvalidValue;
+            const v = line[val_start..i];
+            i += 1; // closing quote
+            break :blk v;
+        } else blk: {
+            const val_start = i;
+            while (i < line.len and !std.ascii.isWhitespace(line[i])) i += 1;
+            break :blk line[val_start..i];
+        };
         if (val.len == 0) return error.InvalidValue;
+        saw_any = true;
+
         if (std.mem.eql(u8, key, "class")) {
             rule.class_len = try copyRuleValue(&rule.class, val);
         } else if (std.mem.eql(u8, key, "instance")) {
@@ -214,6 +244,7 @@ pub fn parseRuleLine(line: []const u8) RuleParseError!Rule {
         } else if (std.mem.eql(u8, key, "name")) {
             rule.name_len = try copyRuleValue(&rule.name, val);
         } else if (std.mem.eql(u8, key, "type")) {
+            if (!isValidWindowType(val)) return error.InvalidValue;
             rule.window_type_len = try copyRuleValue(&rule.window_type, val);
         } else if (std.mem.eql(u8, key, "desktop")) {
             const n = std.fmt.parseInt(u32, val, 10) catch return error.InvalidValue;
@@ -278,4 +309,16 @@ test "ruleMatches requires all specified fields" {
     try std.testing.expect(ruleMatches(&r, "Firefox", "Navigator", "", "dialog"));
     try std.testing.expect(!ruleMatches(&r, "Firefox", "Navigator", "", "normal"));
     try std.testing.expect(!ruleMatches(&r, "Chromium", "Navigator", "", "dialog"));
+}
+
+test "parseRuleLine accepts quoted values with spaces and tab separators" {
+    const r = try parseRuleLine("class=\"Firefox Browser\"\tname=\"My Window\" desktop=2");
+    try std.testing.expectEqualStrings("Firefox Browser", r.classSlice());
+    try std.testing.expectEqualStrings("My Window", r.nameSlice());
+    try std.testing.expectEqual(@as(?u32, 2), r.desktop);
+}
+
+test "parseRuleLine rejects unknown window type" {
+    try std.testing.expectError(error.InvalidValue, parseRuleLine("class=X type=bogus"));
+    try std.testing.expectError(error.InvalidValue, parseRuleLine("type=tooltip"));
 }
