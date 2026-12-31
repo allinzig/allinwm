@@ -116,7 +116,10 @@ const root = args.Command{
 };
 
 pub fn main(init: std.process.Init) !void {
-    const argv = init.minimal.args.toSlice(init.arena.allocator()) catch &.{};
+    const argv = init.minimal.args.toSlice(init.arena.allocator()) catch {
+        std.debug.print("allinwm: out of memory parsing arguments\n", .{});
+        std.process.exit(1);
+    };
     const raw = if (argv.len > 0) argv[1..] else &.{};
     // workaround: climux/args treats -h/--help as bool flag but doesn't trigger help for commands with run().
     const buf = init.arena.allocator().alloc([]const u8, raw.len) catch {
@@ -133,7 +136,7 @@ pub fn main(init: std.process.Init) !void {
     var ctl_n: usize = 0;
     for (raw) |a| {
         const s: []const u8 = a;
-        if (std.mem.eql(u8, s, "--version") or std.mem.eql(u8, s, "-V") or std.mem.eql(u8, s, "version")) {
+        if (cmd == null and (std.mem.eql(u8, s, "--version") or std.mem.eql(u8, s, "-V") or std.mem.eql(u8, s, "version"))) {
             std.debug.print("{s} {s}\n", .{ shared.brand.name, shared.brand.version });
             return;
         }
