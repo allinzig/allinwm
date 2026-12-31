@@ -1036,9 +1036,7 @@ fn parseModifier(name: []const u8) ?u16 {
 
 pub fn bindingConflicts(bindings: []const Binding, candidate: Binding) ?usize {
     for (bindings, 0..) |b, i| {
-        if ((b.spec.mods & mod_relevant) == (candidate.spec.mods & mod_relevant) and
-            std.ascii.eqlIgnoreCase(b.spec.keyName(), candidate.spec.keyName()))
-        {
+        if (config.bindingConflicts(b.spec.mods, b.spec.keyName(), candidate.spec.mods, candidate.spec.keyName(), mod_relevant)) {
             return i;
         }
     }
@@ -1206,6 +1204,15 @@ test "bindingConflicts allows different key same mod" {
     const b = Binding{ .action = .{ .kind = .close }, .spec = parseBindingSpec("Mod4+q").? };
     var list = [_]Binding{a};
     try std.testing.expectEqual(@as(?usize, null), bindingConflicts(&list, b));
+}
+
+test "bindingConflicts normalizes key aliases and case" {
+    const a = Binding{ .action = .{ .kind = .terminal }, .spec = parseBindingSpec("Mod4+Return").? };
+    const b = Binding{ .action = .{ .kind = .close }, .spec = parseBindingSpec("Mod4+Enter").? };
+    var list = [_]Binding{a};
+    try std.testing.expectEqual(@as(?usize, 0), bindingConflicts(&list, b));
+    const c = Binding{ .action = .{ .kind = .close }, .spec = parseBindingSpec("Mod4+return").? };
+    try std.testing.expectEqual(@as(?usize, 0), bindingConflicts(&list, c));
 }
 
 test "default bindings parse and have no conflicts" {
