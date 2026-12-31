@@ -1089,7 +1089,7 @@ fn eventLoop(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, screen_num: c_i
                 if (ge.extension != raw_keys.major_opcode) continue;
                 if (ge.event_type != c.XCB_INPUT_RAW_KEY_PRESS and ge.event_type != c.XCB_INPUT_RAW_KEY_RELEASE) continue;
                 const re: *c.xcb_input_raw_key_press_event_t = @ptrCast(@alignCast(ev));
-                if (re.time != c.XCB_CURRENT_TIME) last_user_time = re.time;
+                if (re.time != c.XCB_CURRENT_TIME) { last_user_time = re.time; g_last_user_time = re.time; }
                 if (handleRawKeyEvent(conn, screen, &clients, monitors, &focused, &current_desktop, &desktop_count, &raw_keys, re.detail, ge.event_type == c.XCB_INPUT_RAW_KEY_PRESS)) {
                     clean_quit = true;
                     break :event_loop;
@@ -1098,7 +1098,7 @@ fn eventLoop(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, screen_num: c_i
             c.XCB_KEY_PRESS => {
                 if (raw_keys.active) continue;
                 const e: *c.xcb_key_press_event_t = @ptrCast(@alignCast(ev));
-                if (e.time != c.XCB_CURRENT_TIME) last_user_time = e.time;
+                if (e.time != c.XCB_CURRENT_TIME) { last_user_time = e.time; g_last_user_time = e.time; }
                 if (handleKeyAction(conn, screen, &clients, monitors, &focused, &current_desktop, &desktop_count, e.detail, e.state)) {
                     clean_quit = true;
                     break :event_loop;
@@ -1139,7 +1139,7 @@ fn eventLoop(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, screen_num: c_i
             },
             c.XCB_BUTTON_PRESS => {
                 const e: *c.xcb_button_press_event_t = @ptrCast(@alignCast(ev));
-                if (e.time != c.XCB_CURRENT_TIME) last_user_time = e.time;
+                if (e.time != c.XCB_CURRENT_TIME) { last_user_time = e.time; g_last_user_time = e.time; }
                 if (g_config.mouse_wheel_desktop_switch and (e.event == screen.root) and (e.detail == 4 or e.detail == 5)) {
                     const delta: i32 = if (e.detail == 4) -1 else 1;
                     const max_i: i32 = @intCast(@max(desktop_count, 1));
@@ -2592,6 +2592,7 @@ var g_config_status: [max_config_status_len]u8 = [_]u8{0} ** max_config_status_l
 var g_config_status_len: usize = 0;
 var g_config_had_error: bool = false;
 var g_config_error_count: u32 = 0;
+var g_last_user_time: u32 = 0;
 
 fn setConfigStatus(msg: []const u8, had_error: bool) void {
     const real_len = @min(msg.len, max_config_status_len);
@@ -3590,10 +3591,11 @@ fn focusWindow(conn: *c.xcb_connection_t, clients: *model.ClientList, current_de
         break :blk supportsProtocol(conn, win, take_focus);
     };
     const mode = logic.focusInputMode(hints.input, take_focus_supported);
+    const focus_ts: c.xcb_timestamp_t = @intCast(g_last_user_time);
     setFrameColor(conn, clients, win, g_config.focus_color);
     switch (mode) {
         .input => {
-            _ = c.xcb_set_input_focus(conn, c.XCB_INPUT_FOCUS_POINTER_ROOT, win, c.XCB_CURRENT_TIME);
+            _ = c.xcb_set_input_focus(conn, c.XCB_INPUT_FOCUS_POINTER_ROOT, win, focus_ts);
             // Locally Active apps may also listen for WM_TAKE_FOCUS.
             if (take_focus_supported) {
                 if (internAtom(conn, shared.atoms.wm_protocols)) |wm_protocols| {
@@ -3604,7 +3606,7 @@ fn focusWindow(conn: *c.xcb_connection_t, clients: *model.ClientList, current_de
                         ev.window = win;
                         ev.type = wm_protocols;
                         ev.data.data32[0] = take_focus;
-                        ev.data.data32[1] = c.XCB_CURRENT_TIME;
+                        ev.data.data32[1] = focus_ts;
                         _ = c.xcb_send_event(conn, 0, win, c.XCB_EVENT_MASK_NO_EVENT, @ptrCast(&ev));
                     }
                 }
@@ -3620,12 +3622,12 @@ fn focusWindow(conn: *c.xcb_connection_t, clients: *model.ClientList, current_de
                     ev.window = win;
                     ev.type = wm_protocols;
                     ev.data.data32[0] = take_focus;
-                    ev.data.data32[1] = c.XCB_CURRENT_TIME;
+                    ev.data.data32[1] = focus_ts;
                     _ = c.xcb_send_event(conn, 0, win, c.XCB_EVENT_MASK_NO_EVENT, @ptrCast(&ev));
                 }
             }
         },
-        .none => _ = c.xcb_set_input_focus(conn, c.XCB_INPUT_FOCUS_NONE, c.XCB_NONE, c.XCB_CURRENT_TIME),
+        .none => _ = c.xcb_set_input_focus(conn, c.XCB_INPUT_FOCUS_NONE, c.XCB_NONE, focus_ts),
     }
     var st = clients.state(win) orelse model.StateFlags{};
     if (st.urgent) {

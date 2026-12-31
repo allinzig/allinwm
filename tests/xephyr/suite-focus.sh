@@ -142,7 +142,14 @@ TF=$LAST_WIN
 sleep 0.5
 check_eq "take-focus dialog active" "$(active_window)" "$TF"
 check_eq "take-focus dialog preserves previous X input focus" "$(input_focus)" "$W1"
-check_contains "take-focus log recorded message" "$(cat "$BASE/F_TF.log" 2>/dev/null)" "take-focus timestamp=0"
+TF_LINE=$(grep -o 'take-focus timestamp=[0-9]*' "$BASE/F_TF.log" 2>/dev/null | head -1 || true)
+TF_TS=${TF_LINE#*=}
+if [ -n "$TF_TS" ] && [ "$TF_TS" != "0" ]; then
+  echo "PASS: take-focus timestamp is real ($TF_TS)"
+else
+  echo "FAIL: take-focus timestamp is real (${TF_TS:-missing})"
+  FAILS=$((FAILS+1))
+fi
 keys q
 sleep 0.4
 check_eq "take-focus dialog closed" "$(frame_of "$TF")" ""
