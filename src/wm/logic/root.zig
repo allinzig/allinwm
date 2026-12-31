@@ -2,7 +2,8 @@ const std = @import("std");
 const model = @import("model");
 
 pub const config = @import("config.zig");
-pub const restart = @import("restart.zig");
+pub const restart = @import("restart.zig");pub const layout = @import("layout.zig");
+
 
 pub fn clampSize(value: u16, min: u16) u16 {
     return if (value < min) min else value;
@@ -1531,4 +1532,8 @@ test "cascadedPlacement offsets and clamps inside workarea" {
 test "shouldCascade detects same-origin overlap" {
     try std.testing.expect(shouldCascade(.{ .x = 40, .y = 40 }, .{ .x = 40, .y = 40 }));
     try std.testing.expect(!shouldCascade(.{ .x = 40, .y = 40 }, .{ .x = 64, .y = 40 }));
+}
+
+test {
+    std.testing.refAllDecls(@import("layout.zig"));
 }
