@@ -3480,7 +3480,14 @@ fn manageWindow(conn: *c.xcb_connection_t, clients: *model.ClientList, win: c.xc
                 ensureFloatRect(conn, screen, clients, monitors, win);
             }
         } else {
-            ensureFloatRect(conn, screen, clients, monitors, win);
+            // Seed float rect from current geometry so floating mode preserves placement.
+            const fr = windowRect(conn, clients, win);
+            if (fr.w > 0 and fr.h > 0) {
+                const wa = workAreaForWindow(conn, screen, clients, monitors, win);
+                clients.setFloatRect(win, clampFloatRectToWorkArea(wa, fr));
+            } else {
+                ensureFloatRect(conn, screen, clients, monitors, win);
+            }
         }
     }
 

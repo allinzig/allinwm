@@ -6,6 +6,11 @@ set -u
 SUITE=scenarios
 source "$(dirname "$0")/common.sh"
 
+cat >"$XDG_CONFIG_HOME/allinwm/config" <<'CFG'
+# explicit scenario config: keep legacy manual/floating placement assumptions stable
+default_layout=floating
+CFG
+
 # --- Scenario: startup ---
 start_wm "$BASE/wm.log"
 start_client SCEN_A 200 150
