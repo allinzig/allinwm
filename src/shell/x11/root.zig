@@ -6,6 +6,7 @@ const c = @cImport({
     @cInclude("xcb/xcb_keysyms.h");
     @cInclude("stdlib.h");
     @cInclude("string.h");
+    @cInclude("time.h");
 });
 
 const Mode = enum { actions, help, switcher };
@@ -131,10 +132,21 @@ pub fn run(mode_arg: ?[]const u8) !void {
     _ = c.xcb_change_property(conn, c.XCB_PROP_MODE_REPLACE, window, atoms.net_wm_name, atoms.utf8_string, 8, @intCast(title.len), title.ptr);
 
     const font = c.xcb_generate_id(conn);
-    _ = c.xcb_open_font(conn, font, 6, "fixed");
+    var font_loaded = false;
+    const font_names = [_][:0]const u8{ "fixed", "cursor" };
+    for (font_names) |font_name| {
+        const font_cookie = c.xcb_open_font_checked(conn, font, @intCast(font_name.len), font_name.ptr);
+        if (c.xcb_request_check(conn, font_cookie)) |err| {
+            c.free(err);
+            continue;
+        }
+        font_loaded = true;
+        break;
+    }
 
     const gc = c.xcb_generate_id(conn);
-    const gc_mask: u32 = c.XCB_GC_FOREGROUND | c.XCB_GC_BACKGROUND | c.XCB_GC_FONT | c.XCB_GC_GRAPHICS_EXPOSURES;
+    const base_gc_mask: u32 = @intCast(c.XCB_GC_FOREGROUND | c.XCB_GC_BACKGROUND | c.XCB_GC_GRAPHICS_EXPOSURES);
+    const gc_mask: u32 = base_gc_mask | (if (font_loaded) @as(u32, @intCast(c.XCB_GC_FONT)) else 0);
     const gc_vals = [_]u32{ 0xe6edf3, 0x1f2328, @intCast(font), 0 };
     _ = c.xcb_create_gc(conn, gc, window, gc_mask, &gc_vals);
 
@@ -173,10 +185,10 @@ pub fn run(mode_arg: ?[]const u8) !void {
             std.log.warn("shell: keyboard grab reply missing", .{});
             break;
         }
-        // brief backoff via a few round-trips
+        // brief backoff via a round-trip and 10ms sleep
         _ = c.xcb_flush(conn);
-        var spin: u32 = 0;
-        while (spin < 2_000_000) : (spin += 1) std.mem.doNotOptimizeAway(spin);
+        const delay = c.struct_timespec{ .tv_sec = 0, .tv_nsec = 10_000_000 };
+        _ = c.nanosleep(&delay, null);
     }
     if (!grabbed) {
         std.log.warn("shell: could not grab keyboard; closing overlay", .{});
@@ -184,7 +196,7 @@ pub fn run(mode_arg: ?[]const u8) !void {
             _ = c.xcb_set_input_focus(conn, restore_revert_to, restore_focus, c.XCB_CURRENT_TIME);
         }
         _ = c.xcb_free_gc(conn, gc);
-        _ = c.xcb_close_font(conn, font);
+        if (font_loaded) _ = c.xcb_close_font(conn, font);
         _ = c.xcb_destroy_window(conn, window);
         _ = c.xcb_flush(conn);
         return;
@@ -238,7 +250,7 @@ pub fn run(mode_arg: ?[]const u8) !void {
             },
             c.XCB_CLIENT_MESSAGE => {
                 const cm: *c.xcb_client_message_event_t = @ptrCast(@alignCast(ev));
-                if (cm.data.data32[0] == atoms.wm_delete_window) break;
+                if (cm.type == atoms.wm_protocols and cm.format == 32 and atoms.wm_delete_window != 0 and cm.data.data32[0] == atoms.wm_delete_window) break;
             },
             c.XCB_PROPERTY_NOTIFY => {
                 if (mode == .switcher) {
@@ -275,7 +287,7 @@ pub fn run(mode_arg: ?[]const u8) !void {
         _ = c.xcb_set_input_focus(conn, restore_revert_to, restore_focus, c.XCB_CURRENT_TIME);
     }
     _ = c.xcb_free_gc(conn, gc);
-    _ = c.xcb_close_font(conn, font);
+    if (font_loaded) _ = c.xcb_close_font(conn, font);
     _ = c.xcb_destroy_window(conn, window);
     _ = c.xcb_flush(conn);
 }
@@ -312,9 +324,26 @@ fn internAtoms(conn: *c.xcb_connection_t) Atoms {
 
 fn keysymOf(keysyms: ?*c.xcb_key_symbols_t, keycode: c.xcb_keycode_t, state: u16) c.xcb_keysym_t {
     const ks = keysyms orelse return 0;
-    const shifted = (state & c.XCB_MOD_MASK_SHIFT) != 0;
-    const col: c_int = if (shifted) 1 else 0;
-    return c.xcb_key_symbols_get_keysym(ks, keycode, col);
+    const group: c_int = @intCast((state >> 13) & 0x3);
+    const base_col: c_int = group * 2;
+    const caps_lock = (state & c.XCB_MOD_MASK_LOCK) != 0;
+    var shifted = (state & c.XCB_MOD_MASK_SHIFT) != 0;
+    if (caps_lock) {
+        const base = c.xcb_key_symbols_get_keysym(ks, keycode, base_col);
+        if ((base >= 'a' and base <= 'z') or (base >= 'A' and base <= 'Z')) {
+            shifted = !shifted;
+        }
+    }
+    var col: c_int = base_col + @as(c_int, if (shifted) 1 else 0);
+    var sym = c.xcb_key_symbols_get_keysym(ks, keycode, col);
+    if (sym == 0 and col != base_col) {
+        col = base_col;
+        sym = c.xcb_key_symbols_get_keysym(ks, keycode, col);
+    }
+    if (sym == 0 and col != 0) {
+        sym = c.xcb_key_symbols_get_keysym(ks, keycode, 0);
+    }
+    return sym;
 }
 
 fn isSwitcherRootProperty(atoms: *const Atoms, atom: c.xcb_atom_t) bool {
@@ -339,8 +368,10 @@ fn readWindowProperty(conn: *c.xcb_connection_t, window: c.xcb_window_t, prop: c
 }
 
 fn readU32Property(conn: *c.xcb_connection_t, window: c.xcb_window_t, prop: c.xcb_atom_t, prop_type: c.xcb_atom_t) ?u32 {
+    if (prop == 0 or prop_type == 0) return null;
     const reply = readWindowProperty(conn, window, prop, prop_type, 1) orelse return null;
     defer c.free(reply);
+    if (reply.*.format != 32) return null;
     const len = c.xcb_get_property_value_length(reply);
     if (len < @sizeOf(u32)) return null;
     const ptr: [*]const u8 = @ptrCast(c.xcb_get_property_value(reply));
@@ -355,33 +386,89 @@ fn readI32Property(conn: *c.xcb_connection_t, window: c.xcb_window_t, prop: c.xc
 }
 
 fn readAtomListContains(conn: *c.xcb_connection_t, window: c.xcb_window_t, prop: c.xcb_atom_t, needle: c.xcb_atom_t) bool {
-    if (needle == 0) return false;
-    const reply = readWindowProperty(conn, window, prop, c.XCB_ATOM_ATOM, 64) orelse return false;
-    defer c.free(reply);
-    const len = c.xcb_get_property_value_length(reply);
-    if (len < @sizeOf(c.xcb_atom_t)) return false;
-    const count: usize = @intCast(@divTrunc(len, @as(c_int, @sizeOf(c.xcb_atom_t))));
-    const ptr: [*]const c.xcb_atom_t = @ptrCast(@alignCast(c.xcb_get_property_value(reply)));
-    for (0..count) |idx| {
-        if (ptr[idx] == needle) return true;
+    if (prop == 0 or needle == 0) return false;
+    var offset: u32 = 0;
+    var pages: usize = 0;
+    while (pages < 16) : (pages += 1) {
+        const cookie = c.xcb_get_property(conn, 0, window, prop, c.XCB_ATOM_ATOM, offset, 64);
+        const reply = c.xcb_get_property_reply(conn, cookie, null) orelse return false;
+        defer c.free(reply);
+        if (reply.*.format != 32) return false;
+        const len = c.xcb_get_property_value_length(reply);
+        if (len >= @sizeOf(c.xcb_atom_t)) {
+            const count: usize = @intCast(@divTrunc(len, @as(c_int, @sizeOf(c.xcb_atom_t))));
+            const ptr: [*]const c.xcb_atom_t = @ptrCast(@alignCast(c.xcb_get_property_value(reply)));
+            for (0..count) |idx| {
+                if (ptr[idx] == needle) return true;
+            }
+        }
+        if (reply.*.bytes_after == 0) return false;
+        const step: u32 = @intCast(@divTrunc(len, @as(c_int, @sizeOf(c.xcb_atom_t))));
+        if (step == 0) return false;
+        offset += step;
     }
     return false;
 }
 
+fn readWindowList(conn: *c.xcb_connection_t, root: c.xcb_window_t, prop: c.xcb_atom_t, out: []c.xcb_window_t) usize {
+    if (prop == 0) return 0;
+    var count: usize = 0;
+    var offset: u32 = 0;
+    var pages: usize = 0;
+    while (pages < 16) : (pages += 1) {
+        const cookie = c.xcb_get_property(conn, 0, root, prop, c.XCB_ATOM_WINDOW, offset, 4096);
+        const reply = c.xcb_get_property_reply(conn, cookie, null) orelse return count;
+        defer c.free(reply);
+        if (reply.*.format != 32) return count;
+        const len = c.xcb_get_property_value_length(reply);
+        if (len >= @sizeOf(c.xcb_window_t)) {
+            const n: usize = @intCast(@divTrunc(len, @as(c_int, @sizeOf(c.xcb_window_t))));
+            const wins: [*]const c.xcb_window_t = @ptrCast(@alignCast(c.xcb_get_property_value(reply)));
+            var idx: usize = 0;
+            while (idx < n and count < out.len) : (idx += 1) {
+                out[count] = wins[idx];
+                count += 1;
+            }
+        }
+        if (reply.*.bytes_after == 0) break;
+        const step: u32 = @intCast(@divTrunc(len, @as(c_int, @sizeOf(c.xcb_window_t))));
+        if (step == 0) break;
+        offset += step;
+    }
+    return count;
+}
+
 fn copyText(out: []u8, bytes: []const u8) usize {
     var n: usize = 0;
-    for (bytes) |b| {
-        if (n >= out.len) break;
+    var i: usize = 0;
+    while (i < bytes.len) {
+        const b = bytes[i];
         if (b == 0) break;
         if (b == '\n' or b == '\r' or b == '\t') {
+            if (n >= out.len) break;
             out[n] = ' ';
-        } else if (b >= 0x20 and b < 0x7f) {
-            out[n] = b;
-        } else {
-            // keep UTF-8 lead/continuation bytes as-is for basic display; fixed font may miss glyphs
-            out[n] = b;
+            n += 1;
+            i += 1;
+            continue;
         }
-        n += 1;
+        if (b < 0x80) {
+            if (n >= out.len) break;
+            out[n] = b;
+            n += 1;
+            i += 1;
+            continue;
+        }
+        const seq_len = std.unicode.utf8ByteSequenceLength(b) catch {
+            if (n >= out.len) break;
+            out[n] = b;
+            n += 1;
+            i += 1;
+            continue;
+        };
+        if (n + seq_len > out.len or i + seq_len > bytes.len) break;
+        @memcpy(out[n .. n + seq_len], bytes[i .. i + seq_len]);
+        n += seq_len;
+        i += seq_len;
     }
     // trim trailing spaces
     while (n > 0 and out[n - 1] == ' ') n -= 1;
@@ -393,6 +480,7 @@ fn readWindowTitle(conn: *c.xcb_connection_t, window: c.xcb_window_t, atoms: *co
     if (atoms.net_wm_name != 0 and atoms.utf8_string != 0) {
         if (readWindowProperty(conn, window, atoms.net_wm_name, atoms.utf8_string, 256)) |reply| {
             defer c.free(reply);
+            if (reply.*.format != 8) return 0;
             const len = c.xcb_get_property_value_length(reply);
             if (len > 0) {
                 const ptr: [*]const u8 = @ptrCast(c.xcb_get_property_value(reply));
@@ -404,6 +492,7 @@ fn readWindowTitle(conn: *c.xcb_connection_t, window: c.xcb_window_t, atoms: *co
     // Fallback WM_NAME
     if (readWindowProperty(conn, window, c.XCB_ATOM_WM_NAME, c.XCB_ATOM_STRING, 256)) |reply| {
         defer c.free(reply);
+        if (reply.*.format != 8) return 0;
         const len = c.xcb_get_property_value_length(reply);
         if (len > 0) {
             const ptr: [*]const u8 = @ptrCast(c.xcb_get_property_value(reply));
@@ -445,6 +534,7 @@ fn readRootDesktopNames(conn: *c.xcb_connection_t, root: c.xcb_window_t, atoms: 
     if (atoms.net_desktop_names == 0 or atoms.utf8_string == 0) return 0;
     const reply = readWindowProperty(conn, root, atoms.net_desktop_names, atoms.utf8_string, 1024) orelse return 0;
     defer c.free(reply);
+    if (reply.*.format != 8) return 0;
     const len = c.xcb_get_property_value_length(reply);
     if (len <= 0) return 0;
     const n: usize = @min(out.len, @as(usize, @intCast(len)));
@@ -458,35 +548,26 @@ fn refreshEntries(conn: *c.xcb_connection_t, root: c.xcb_window_t, atoms: *const
     const active = readU32Property(conn, root, atoms.net_active_window, c.XCB_ATOM_WINDOW) orelse 0;
 
     // Prefer stacking list (top-to-bottom in stacking order; we'll show top first).
-    var list_reply = readWindowProperty(conn, root, atoms.net_client_list_stacking, c.XCB_ATOM_WINDOW, 4096);
-    if (list_reply == null) {
-        list_reply = readWindowProperty(conn, root, atoms.net_client_list, c.XCB_ATOM_WINDOW, 4096);
-    }
-    if (list_reply) |reply| {
-        defer c.free(reply);
-        const value_len = c.xcb_get_property_value_length(reply);
-        if (value_len >= @sizeOf(c.xcb_window_t)) {
-            const n: usize = @intCast(@divTrunc(value_len, @as(c_int, @sizeOf(c.xcb_window_t))));
-            const wins: [*]const c.xcb_window_t = @ptrCast(@alignCast(c.xcb_get_property_value(reply)));
-            // Iterate in reverse so top-most/most-recent stacking appears first.
-            var idx: usize = n;
-            while (idx > 0 and count < max_entries) {
-                idx -= 1;
-                const w = wins[idx];
-                if (w == 0) continue;
-                var e: Entry = .{ .window = w, .desktop = -1, .is_active = (w == active) };
-                if (readI32Property(conn, w, atoms.net_wm_desktop, c.XCB_ATOM_CARDINAL)) |desk| {
-                    e.desktop = desk;
-                } else if (readU32Property(conn, w, atoms.net_wm_desktop, c.XCB_ATOM_CARDINAL)) |desk_u| {
-                    e.desktop = @intCast(desk_u);
-                }
-                e.is_hidden = readAtomListContains(conn, w, atoms.net_wm_state, atoms.net_wm_state_hidden);
-                e.is_urgent = readAtomListContains(conn, w, atoms.net_wm_state, atoms.net_wm_state_demands_attention);
-                e.title_len = readWindowTitle(conn, w, atoms, &e.title);
-                out[count] = e;
-                count += 1;
-            }
+    var wins_buf: [max_entries]c.xcb_window_t = undefined;
+    var wins_len = readWindowList(conn, root, atoms.net_client_list_stacking, &wins_buf);
+    if (wins_len == 0) wins_len = readWindowList(conn, root, atoms.net_client_list, &wins_buf);
+    // Iterate in reverse so top-most/most-recent stacking appears first.
+    var idx: usize = wins_len;
+    while (idx > 0 and count < max_entries) {
+        idx -= 1;
+        const w = wins_buf[idx];
+        if (w == 0) continue;
+        var e: Entry = .{ .window = w, .desktop = -1, .is_active = (w == active) };
+        if (readI32Property(conn, w, atoms.net_wm_desktop, c.XCB_ATOM_CARDINAL)) |desk| {
+            e.desktop = desk;
+        } else if (readU32Property(conn, w, atoms.net_wm_desktop, c.XCB_ATOM_CARDINAL)) |desk_u| {
+            e.desktop = @intCast(desk_u);
         }
+        e.is_hidden = readAtomListContains(conn, w, atoms.net_wm_state, atoms.net_wm_state_hidden);
+        e.is_urgent = readAtomListContains(conn, w, atoms.net_wm_state, atoms.net_wm_state_demands_attention);
+        e.title_len = readWindowTitle(conn, w, atoms, &e.title);
+        out[count] = e;
+        count += 1;
     }
     return count;
 }
@@ -730,7 +811,7 @@ fn draw(
         .help => "allinwm — Keyboard Shortcuts",
         .switcher => "allinwm — Window Switcher / Overview",
     });
-    drawText(conn, window, gc, 18, 56, "Esc close   Enter activate/select   Super+P switcher   Super+A actions   Super+/ help");
+    drawText(conn, window, gc, 18, 56, "Esc close   Enter activate/select   Super+F1 shortcuts   Super+P switcher   Super+A actions");
 
     var y: i16 = 84;
 
@@ -812,12 +893,13 @@ fn drawSwitcher(
 
     // Render rows
     var shown: usize = 0;
-    const max_rows: usize = blk: {
+    const avail_rows: usize = blk: {
         const win_h_i16: i16 = @intCast(@min(win_h, @as(u16, std.math.maxInt(i16))));
         const avail = @as(i32, win_h_i16) - @as(i32, y.*) - 30;
         if (avail <= 0) break :blk 0;
         break :blk @intCast(@divTrunc(avail, 18));
     };
+    const max_rows: usize = if (visible > avail_rows and avail_rows > 0) avail_rows - 1 else avail_rows;
 
     var sel_fi: usize = 0;
     var have_sel_fi = false;
@@ -888,7 +970,9 @@ fn drawSwitcher(
     const footer = std.fmt.bufPrint(&footer_buf, "{d}/{d} windows shown", .{ shown, entry_count }) catch "";
     const win_w_i16: i16 = @intCast(@min(win_w, @as(u16, std.math.maxInt(i16))));
     const win_h_i16: i16 = @intCast(@min(win_h, @as(u16, std.math.maxInt(i16))));
-    drawText(conn, window, gc, win_w_i16 - 190, win_h_i16 - 14, footer);
+    const footer_x: i16 = @max(@as(i16, 18), win_w_i16 - 190);
+    const footer_y: i16 = @max(@as(i16, 18), win_h_i16 - 14);
+    drawText(conn, window, gc, footer_x, footer_y, footer);
 }
 
 fn makeStateString(e: *const Entry, buf: []u8) []const u8 {
@@ -920,45 +1004,47 @@ fn buildLines(mode: Mode, conn: *c.xcb_connection_t, root: c.xcb_window_t, atoms
         .actions => {
             out[n] = "Common actions (configurable in ~/.config/allinwm/config):"; n += 1;
             out[n] = "  Super + Enter         terminal"; n += 1;
-            out[n] = "  Super + D             launcher (launcher_cmd=...)"; n += 1;
+            out[n] = "  Super + D             launcher"; n += 1;
             out[n] = "  Super + A             this actions overlay"; n += 1;
             out[n] = "  Super + P             window switcher / overview"; n += 1;
-            out[n] = "  Super + /             shortcut help overlay"; n += 1;
-            out[n] = "  Super + R             reload config"; n += 1;
+            out[n] = "  Super + F1            shortcut help overlay"; n += 1;
+            out[n] = "  Super + Shift + C     reload config"; n += 1;
             out[n] = "  Super + Q             close focused window"; n += 1;
+            out[n] = "  Super + M             minimize focused window"; n += 1;
+            out[n] = "  Super + Shift + M     maximize toggle"; n += 1;
+            out[n] = "  Super + F             fullscreen"; n += 1;
             out[n] = "  Super + 1..9          switch workspace"; n += 1;
             out[n] = "  Super + Shift + 1..9  move window to workspace"; n += 1;
             out[n] = "  Super + Ctrl + Left/Right  switch workspace (prev/next)"; n += 1;
             out[n] = "  Super + Ctrl + Shift + Left/Right  move window to workspace (prev/next)"; n += 1;
-            out[n] = "  Super + F             fullscreen"; n += 1;
+            out[n] = "  Super + Shift + Q     quit window manager"; n += 1;
             out[n] = ""; n += 1;
             out[n] = "Status:"; n += 1;
             out[n] = readRootStatus(conn, root, atoms, status_buf); n += 1;
             out[n] = ""; n += 1;
             out[n] = "Notes:"; n += 1;
             out[n] = "  - Shell components are optional; the WM keeps running without them."; n += 1;
-            out[n] = "  - Volume/brightness use configured commands (volume_up_cmd=..., brightness_up_cmd=...)."; n += 1;
-            out[n] = "  - If a command is missing, the WM logs an actionable config error."; n += 1;
+            out[n] = "  - Bindings are configurable with bind_<action>=Mod+Key."; n += 1;
         },
         .help => {
             out[n] = "Keyboard shortcuts (WM defaults / common):"; n += 1;
             out[n] = "  Super + Enter              open terminal"; n += 1;
-            out[n] = "  Super + D                  launcher (configured)"; n += 1;
+            out[n] = "  Super + D                  launcher"; n += 1;
             out[n] = "  Super + A                  actions / discoverability overlay"; n += 1;
             out[n] = "  Super + P                  window switcher / overview (workspaces)"; n += 1;
-            out[n] = "  Super + /                  shortcut help"; n += 1;
+            out[n] = "  Super + F1                 shortcut help overlay"; n += 1;
             out[n] = "  Super + Q                  close focused window"; n += 1;
-            out[n] = "  Super + Left/Right         focus window"; n += 1;
-            out[n] = "  Super + Shift + Left/Right move window"; n += 1;
+            out[n] = "  Super + M                  minimize focused window"; n += 1;
+            out[n] = "  Super + Shift + M          maximize toggle"; n += 1;
             out[n] = "  Super + F                  fullscreen"; n += 1;
-            out[n] = "  Super + M                  maximize toggle"; n += 1;
-            out[n] = "  Super + N                  minimize"; n += 1;
+            out[n] = "  Super + Tab                cycle windows (MRU)"; n += 1;
+            out[n] = "  Super + Shift + Tab        cycle windows backward (MRU)"; n += 1;
             out[n] = "  Super + 1..9               switch workspace"; n += 1;
             out[n] = "  Super + Shift + 1..9       move window to workspace"; n += 1;
             out[n] = "  Super + Ctrl + Left/Right  switch workspace (prev/next)"; n += 1;
             out[n] = "  Super + Ctrl + Shift + Left/Right  move window to workspace (prev/next)"; n += 1;
-            out[n] = "  Super + R                  reload config"; n += 1;
-            out[n] = "  Super + Shift + Backspace  quit WM"; n += 1;
+            out[n] = "  Super + Shift + C          reload config"; n += 1;
+            out[n] = "  Super + Shift + Q          quit window manager"; n += 1;
             out[n] = ""; n += 1;
             out[n] = "Tip: hold Super and left/right-drag to move/resize floating windows."; n += 1;
         },
@@ -974,11 +1060,17 @@ fn readRootStatus(conn: *c.xcb_connection_t, root: c.xcb_window_t, atoms: *const
 
     var cfg_buf: [96]u8 = undefined;
     var cfg_len: usize = 0;
-    // Config status is an optional _ALLINWM_* root property (UTF8_STRING). Intern on demand.
-    const cfg_atom = internAtom(conn, shared.atoms.allinwm_config_status);
-    if (cfg_atom != 0 and atoms.utf8_string != 0) {
-        if (readWindowProperty(conn, root, cfg_atom, atoms.utf8_string, 96)) |reply| {
+    // Config status is an optional _ALLINWM_* root property (UTF8_STRING).
+    if (atoms.allinwm_config_status != 0 and atoms.utf8_string != 0) {
+        if (readWindowProperty(conn, root, atoms.allinwm_config_status, atoms.utf8_string, 96)) |reply| {
             defer c.free(reply);
+            if (reply.*.format != 8) {
+                const cfg_none = "(no WM config status)";
+                if (desktop_count) |dc| {
+                    return std.fmt.bufPrint(out, "desktops={d}  config={s}", .{ dc, cfg_none }) catch cfg_none;
+                }
+                return std.fmt.bufPrint(out, "desktops=?  config={s}", .{cfg_none}) catch cfg_none;
+            }
             const len = c.xcb_get_property_value_length(reply);
             if (len > 0) {
                 const ptr: [*]const u8 = @ptrCast(c.xcb_get_property_value(reply));
