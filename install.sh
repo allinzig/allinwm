@@ -152,9 +152,7 @@ curl -fsSL --retry 3 --connect-timeout 15 -o "$tmpdir/$checksum_asset" "$checksu
 
 expected_checksum="$(awk 'NF >= 1 { print $1; exit }' "$tmpdir/$checksum_asset" | tr 'A-F' 'a-f')"
 case "$expected_checksum" in
-    [0-9a-fA-F]*)
-        ;;
-    *)
+    ''|*[!0-9a-f]*)
         echo "error: invalid checksum file: $checksum_url" >&2
         exit 1
         ;;
@@ -222,17 +220,24 @@ if [ -n "${DISPLAY:-}" ] && [ -n "${XAUTHORITY:-}" ] && [ "${XAUTHORITY}" != "${
     tmp=$(mktemp "${TMPDIR:-/tmp}/allinwm-xauth.XXXXXX" 2>/dev/null) || tmp=""
     merged=$(mktemp "${HOME}/.Xauthority.allinwm.XXXXXX" 2>/dev/null) || merged=""
     if [ -n "$tmp" ] && [ -n "$merged" ] && xauth -f "$XAUTHORITY" nextract - "$DISPLAY" >"$tmp" 2>/dev/null && [ -s "$tmp" ]; then
+        merge_ready=1
         if [ -f "$HOME/.Xauthority" ]; then
-            cp "$HOME/.Xauthority" "$merged" 2>/dev/null || :
+            if ! cp "$HOME/.Xauthority" "$merged" 2>/dev/null; then
+                merge_ready=0
+            fi
         else
-            : >"$merged"
+            if ! : >"$merged" 2>/dev/null; then
+                merge_ready=0
+            fi
         fi
-        chmod 600 "$merged" 2>/dev/null || true
-        if xauth -f "$merged" nmerge - <"$tmp" 2>/dev/null; then
+        if [ "$merge_ready" -eq 1 ]; then
             chmod 600 "$merged" 2>/dev/null || true
-            if mv -f "$merged" "$HOME/.Xauthority" 2>/dev/null; then
-                export XAUTHORITY="$HOME/.Xauthority"
-                merged=""
+            if xauth -f "$merged" nmerge - <"$tmp" 2>/dev/null; then
+                chmod 600 "$merged" 2>/dev/null || true
+                if mv -f "$merged" "$HOME/.Xauthority" 2>/dev/null; then
+                    export XAUTHORITY="$HOME/.Xauthority"
+                    merged=""
+                fi
             fi
         fi
     fi
@@ -241,32 +246,54 @@ if [ -n "${DISPLAY:-}" ] && [ -n "${XAUTHORITY:-}" ] && [ "${XAUTHORITY}" != "${
 fi
 export XDG_SESSION_TYPE="${XDG_SESSION_TYPE:-x11}"
 
-start_comp=0
+start_comp=1
 case "${ALLINWM_START_COMP:-1}" in
-    0|false|no)
+    0|false|no|off)
         start_comp=0
         ;;
-    *)
-        start_comp=1
-        if [ "$#" -gt 0 ]; then
-            case "$1" in
-                comp|ctl|shell|help|version|--help|-h|--version|-V)
-                    start_comp=0
-                    ;;
-            esac
-        fi
-        ;;
 esac
+comp_extra=""
+for arg in "$@"; do
+    if [ "$arg" = "--" ]; then
+        break
+    fi
+    case "$arg" in
+        comp|ctl|shell|help|version|--help|-h|--version|-V)
+            start_comp=0
+            ;;
+        --replace)
+            comp_extra="--replace"
+            ;;
+    esac
+done
 
 comp_pid=""
+wm_pid=""
 cleanup() {
+    if [ -n "$wm_pid" ]; then
+        kill "$wm_pid" 2>/dev/null || true
+    fi
     if [ -n "$comp_pid" ]; then
         kill "$comp_pid" 2>/dev/null || true
+    fi
+    if [ -n "$wm_pid" ]; then
+        wait "$wm_pid" 2>/dev/null || true
+        wm_pid=""
+    fi
+    if [ -n "$comp_pid" ]; then
         wait "$comp_pid" 2>/dev/null || true
         comp_pid=""
     fi
 }
-trap cleanup EXIT INT TERM HUP
+on_signal() {
+    trap - EXIT INT TERM HUP
+    cleanup
+    exit "$1"
+}
+trap cleanup EXIT
+trap 'on_signal 130' INT
+trap 'on_signal 143' TERM
+trap 'on_signal 129' HUP
 
 if [ "$start_comp" -eq 1 ]; then
     log_dir="${XDG_STATE_HOME:-$HOME/.local/state}/allinwm"
@@ -276,12 +303,21 @@ if [ "$start_comp" -eq 1 ]; then
     else
         comp_log="/dev/null"
     fi
-    "$allinwm_bin" comp >"$comp_log" 2>&1 &
+    if [ -n "$comp_extra" ]; then
+        "$allinwm_bin" comp "$comp_extra" >"$comp_log" 2>&1 &
+    else
+        "$allinwm_bin" comp >"$comp_log" 2>&1 &
+    fi
     comp_pid=$!
 fi
 
-"$allinwm_bin" "$@"
+"$allinwm_bin" "$@" &
+wm_pid=$!
+wait "$wm_pid"
 status=$?
+wm_pid=""
+cleanup
+trap - EXIT
 exit "$status"
 WRAP
 chmod 0755 "$session_wrapper_tmp"
@@ -315,8 +351,9 @@ EOF
 install_session_file() {
     _dest="$1"
     _dir=$(dirname "$_dest")
-    mkdir -p "$_dir" 2>/dev/null || true
-    cp "$session_tmp" "$_dest" && chmod 0644 "$_dest" 2>/dev/null || true
+    mkdir -p "$_dir" 2>/dev/null || return 1
+    cp "$session_tmp" "$_dest" 2>/dev/null || return 1
+    chmod 0644 "$_dest" 2>/dev/null || return 1
 }
 
 installed_system_session=""
@@ -347,14 +384,14 @@ else
             fi
         elif command -v sudo >/dev/null 2>&1; then
             echo "Installing SDDM session entry to $session_dir/allinwm.desktop (sudo password may be required)..."
-            if [ -r /dev/tty ]; then
+            if (: </dev/tty) 2>/dev/null; then
                 if sudo mkdir -p "$session_dir" </dev/tty && sudo cp "$session_tmp" "$session_dir/allinwm.desktop" </dev/tty && sudo chmod 0644 "$session_dir/allinwm.desktop" </dev/tty; then
                     installed_system_session="$session_dir/allinwm.desktop"
                     echo "Installed X11 session entry to $installed_system_session"
                     break
                 fi
             else
-                if sudo mkdir -p "$session_dir" && sudo cp "$session_tmp" "$session_dir/allinwm.desktop" && sudo chmod 0644 "$session_dir/allinwm.desktop"; then
+                if sudo -n mkdir -p "$session_dir" && sudo -n cp "$session_tmp" "$session_dir/allinwm.desktop" && sudo -n chmod 0644 "$session_dir/allinwm.desktop"; then
                     installed_system_session="$session_dir/allinwm.desktop"
                     echo "Installed X11 session entry to $installed_system_session"
                     break
