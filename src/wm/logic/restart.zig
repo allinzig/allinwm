@@ -2,8 +2,12 @@ const std = @import("std");
 const model = @import("model");
 
 pub const magic = [8]u8{ 'A', 'W', 'R', 'S', 'T', '0', '0', '1' };
-pub const schema: u32 = 1;
+pub const schema: u32 = 2;
+pub const schema_v1: u32 = 1;
 pub const max_payload_bytes: usize = 1024 * 1024;
+pub const max_monitors: u32 = 64;
+pub const max_clients: u32 = 4096;
+pub const max_desktops: u32 = 32;
 
 pub const ClientState = struct {
     win: u32 = 0,
@@ -13,6 +17,9 @@ pub const ClientState = struct {
     border_width: u16 = 0,
     saved: model.Rect = .{},
     geom: model.Rect = .{},
+    is_floating: bool = false,
+    float_rect: model.Rect = .{},
+    strut: model.PartialStrut = .{},
 };
 
 pub const Snapshot = struct {
@@ -109,7 +116,34 @@ pub fn unpackFlags(f: u32) model.StateFlags {
     };
 }
 
+fn putU8(buf: *std.array_list.Managed(u8), v: u8) !void {
+    try buf.appendSlice(&[_]u8{v});
+}
+fn putPartialStrut(buf: *std.array_list.Managed(u8), s: model.PartialStrut) !void {
+    try putU32(buf, s.left);
+    try putU32(buf, s.right);
+    try putU32(buf, s.top);
+    try putU32(buf, s.bottom);
+    try putU32(buf, s.left_start_y);
+    try putU32(buf, s.left_end_y);
+    try putU32(buf, s.right_start_y);
+    try putU32(buf, s.right_end_y);
+    try putU32(buf, s.top_start_x);
+    try putU32(buf, s.top_end_x);
+    try putU32(buf, s.bottom_start_x);
+    try putU32(buf, s.bottom_end_x);
+    try putU8(buf, if (s.partial) 1 else 0);
+    try putU8(buf, 0);
+    try putU16(buf, 0); // reserved
+}
+
 pub fn encode(alloc: std.mem.Allocator, snap: Snapshot) ![]u8 {
+    if (snap.monitors.len > max_monitors) return error.Invalid;
+    if (snap.clients.len > max_clients) return error.Invalid;
+    if (snap.desktop_count == 0 or snap.desktop_count > max_desktops) return error.Invalid;
+    if (snap.current_desktop >= snap.desktop_count) return error.Invalid;
+    if (snap.monitors.len > 0 and snap.primary_monitor >= snap.monitors.len) return error.Invalid;
+
     var buf = std.array_list.Managed(u8).init(alloc);
     errdefer buf.deinit();
     try buf.appendSlice(&magic);
@@ -130,6 +164,11 @@ pub fn encode(alloc: std.mem.Allocator, snap: Snapshot) ![]u8 {
         try putU16(&buf, 0); // reserved
         try putRect(&buf, cl.saved);
         try putRect(&buf, cl.geom);
+        try putU8(&buf, if (cl.is_floating) 1 else 0);
+        try putU8(&buf, 0);
+        try putU16(&buf, 0); // reserved
+        try putRect(&buf, cl.float_rect);
+        try putPartialStrut(&buf, cl.strut);
     }
     return buf.toOwnedSlice();
 }
@@ -150,20 +189,59 @@ pub const Decoded = struct {
     }
 };
 
+fn getU8(bytes: []const u8, off: *usize) DecodeError!u8 {
+    if (off.* + 1 > bytes.len) return error.Truncated;
+    const v = bytes[off.*];
+    off.* += 1;
+    return v;
+}
+
+fn getPartialStrut(bytes: []const u8, off: *usize) DecodeError!model.PartialStrut {
+    const s = model.PartialStrut{
+        .left = try getU32(bytes, off),
+        .right = try getU32(bytes, off),
+        .top = try getU32(bytes, off),
+        .bottom = try getU32(bytes, off),
+        .left_start_y = try getU32(bytes, off),
+        .left_end_y = try getU32(bytes, off),
+        .right_start_y = try getU32(bytes, off),
+        .right_end_y = try getU32(bytes, off),
+        .top_start_x = try getU32(bytes, off),
+        .top_end_x = try getU32(bytes, off),
+        .bottom_start_x = try getU32(bytes, off),
+        .bottom_end_x = try getU32(bytes, off),
+        .partial = (try getU8(bytes, off)) != 0,
+    };
+    _ = try getU8(bytes, off);
+    _ = try getU16(bytes, off);
+    return s;
+}
+
 pub fn decode(alloc: std.mem.Allocator, bytes: []const u8) DecodeError!Decoded {
     if (bytes.len > max_payload_bytes) return error.TooLarge;
     if (bytes.len < magic.len + 4 * 7) return error.Truncated;
     if (!std.mem.eql(u8, bytes[0..magic.len], &magic)) return error.BadMagic;
     var off: usize = magic.len;
     const sch = try getU32(bytes, &off);
-    if (sch != schema) return error.BadSchema;
+    if (sch != schema and sch != schema_v1) return error.BadSchema;
     const desktop_count = try getU32(bytes, &off);
     const current_desktop = try getU32(bytes, &off);
     const focused_window = try getU32(bytes, &off);
     const primary_monitor = try getU32(bytes, &off);
     const monitor_count = try getU32(bytes, &off);
     const client_count = try getU32(bytes, &off);
-    if (monitor_count > 64 or client_count > 4096) return error.Invalid;
+    if (monitor_count > max_monitors or client_count > max_clients) return error.Invalid;
+    if (desktop_count == 0 or desktop_count > max_desktops) return error.Invalid;
+    if (current_desktop >= desktop_count) return error.Invalid;
+    if (monitor_count > 0 and primary_monitor >= monitor_count) return error.Invalid;
+
+    const header_size: usize = magic.len + 4 * 7;
+    const monitors_size: usize = @as(usize, monitor_count) * @sizeOf(model.Rect);
+    const client_v1_size: usize = @as(usize, client_count) * (4 * 4 + 2 * 2 + @sizeOf(model.Rect) * 2);
+    const client_v2_extra: usize = @as(usize, client_count) * (1 + 1 + 2 + @sizeOf(model.Rect) + (12 * 4 + 1 + 1 + 2));
+    const min_size: usize = header_size + monitors_size + client_v1_size + (if (sch >= schema) client_v2_extra else 0);
+    if (bytes.len < min_size) return error.Truncated;
+
     const monitors = alloc.alloc(model.Rect, monitor_count) catch return error.Invalid;
     errdefer alloc.free(monitors);
     for (monitors) |*m| m.* = try getRect(bytes, &off);
@@ -178,13 +256,22 @@ pub fn decode(alloc: std.mem.Allocator, bytes: []const u8) DecodeError!Decoded {
             .border_width = try getU16(bytes, &off),
             .saved = .{},
             .geom = .{},
+            .is_floating = false,
+            .float_rect = .{},
+            .strut = .{},
         };
         _ = try getU16(bytes, &off); // reserved
         cl.saved = try getRect(bytes, &off);
         cl.geom = try getRect(bytes, &off);
+        if (sch >= schema) {
+            cl.is_floating = (try getU8(bytes, &off)) != 0;
+            _ = try getU8(bytes, &off);
+            _ = try getU16(bytes, &off);
+            cl.float_rect = try getRect(bytes, &off);
+            cl.strut = try getPartialStrut(bytes, &off);
+        }
     }
-    // Tolerate unknown trailing fields (future schema extensions use schema bump;
-    // unknown optional fields inside same schema can be appended and ignored by old readers).
+    // Tolerate unknown trailing fields.
     return .{
         .desktop_count = desktop_count,
         .current_desktop = current_desktop,
@@ -202,7 +289,7 @@ test "restart payload round-trips snapshot" {
         .{ .x = 1920, .y = 0, .w = 1280, .h = 1024 },
     };
     const clients = [_]ClientState{
-        .{ .win = 10, .desktop = 1, .flags = packFlags(.{ .maximized_h = true, .maximized_v = true }), .saved = .{ .x = 1, .y = 2, .w = 3, .h = 4 }, .geom = .{ .x = 5, .y = 6, .w = 7, .h = 8 } },
+        .{ .win = 10, .desktop = 1, .flags = packFlags(.{ .maximized_h = true, .maximized_v = true }), .saved = .{ .x = 1, .y = 2, .w = 3, .h = 4 }, .geom = .{ .x = 5, .y = 6, .w = 7, .h = 8 }, .is_floating = true, .float_rect = .{ .x = 100, .y = 110, .w = 300, .h = 200 }, .strut = .{ .left = 0, .top = 24, .partial = true, .top_start_x = 0, .top_end_x = 1919 } },
         .{ .win = 20, .desktop = 0xFFFFFFFF, .transient_for = 10, .flags = packFlags(.{ .sticky = true, .urgent = true, .skip_focus = true }), .saved = .{ .x = 9, .y = 10, .w = 11, .h = 12 }, .geom = .{ .x = 13, .y = 14, .w = 15, .h = 16 }, .border_width = 2 },
     };
     const bytes = try encode(std.testing.allocator, .{
@@ -224,6 +311,11 @@ test "restart payload round-trips snapshot" {
     try std.testing.expectEqual(@as(i16, 1920), decoded.monitors[1].x);
     try std.testing.expectEqual(@as(usize, 2), decoded.clients.len);
     try std.testing.expectEqual(@as(u32, 10), decoded.clients[0].win);
+    try std.testing.expect(decoded.clients[0].is_floating);
+    try std.testing.expectEqual(@as(i16, 100), decoded.clients[0].float_rect.x);
+    try std.testing.expectEqual(@as(u16, 300), decoded.clients[0].float_rect.w);
+    try std.testing.expectEqual(@as(u32, 24), decoded.clients[0].strut.top);
+    try std.testing.expect(decoded.clients[0].strut.partial);
     try std.testing.expectEqual(@as(u32, 20), decoded.clients[1].win);
     try std.testing.expectEqual(@as(u32, 10), decoded.clients[1].transient_for);
     const st = unpackFlags(decoded.clients[1].flags);

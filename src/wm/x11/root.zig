@@ -2896,6 +2896,9 @@ fn applyRestartSnapshot(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, clie
         clients.setSavedRect(cs.win, cs.saved);
         const st = logic.restart.unpackFlags(cs.flags);
         clients.setState(cs.win, st);
+        clients.setFloating(cs.win, cs.is_floating);
+        clients.setFloatRect(cs.win, cs.float_rect);
+        clients.setStrut(cs.win, cs.strut);
         setWindowDesktop(conn, cs.win, cs.desktop);
         publishWindowState(conn, cs.win, st);
     }
@@ -2992,6 +2995,9 @@ fn performRestart(conn: *c.xcb_connection_t, screen: *c.xcb_screen_t, clients: *
             .border_width = clients.border_widths[i],
             .saved = clients.saved[i],
             .geom = geom,
+            .is_floating = clients.is_floating[i],
+            .float_rect = clients.float_rects[i],
+            .strut = clients.struts[i],
         };
     }
     const snap = logic.restart.Snapshot{
