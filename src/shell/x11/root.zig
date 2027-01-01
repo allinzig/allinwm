@@ -133,7 +133,14 @@ pub fn run(mode_arg: ?[]const u8) !void {
 
     const font = c.xcb_generate_id(conn);
     var font_loaded = false;
-    const font_names = [_][:0]const u8{ "fixed", "cursor" };
+    const font_names = [_][:0]const u8{
+        "-misc-fixed-medium-r-normal--13-120-75-75-c-70-iso10646-1",
+        "-*-fixed-medium-r-normal-*-13-*-*-*-*-*-iso10646-1",
+        "6x13",
+        "7x13",
+        "9x15",
+        "fixed",
+    };
     for (font_names) |font_name| {
         const font_cookie = c.xcb_open_font_checked(conn, font, @intCast(font_name.len), font_name.ptr);
         if (c.xcb_request_check(conn, font_cookie)) |err| {
@@ -143,14 +150,38 @@ pub fn run(mode_arg: ?[]const u8) !void {
         font_loaded = true;
         break;
     }
+    if (!font_loaded) {
+        _ = c.xcb_destroy_window(conn, window);
+        _ = c.xcb_flush(conn);
+        std.log.err("shell: no usable text font found", .{});
+        return error.NoFont;
+    }
 
     const gc = c.xcb_generate_id(conn);
-    const base_gc_mask: u32 = @intCast(c.XCB_GC_FOREGROUND | c.XCB_GC_BACKGROUND | c.XCB_GC_GRAPHICS_EXPOSURES);
-    const gc_mask: u32 = base_gc_mask | (if (font_loaded) @as(u32, @intCast(c.XCB_GC_FONT)) else 0);
-    const gc_vals = [_]u32{ 0xe6edf3, 0x1f2328, @intCast(font), 0 };
+    var gc_vals: [4]u32 = undefined;
+    var gc_n: usize = 0;
+    gc_vals[gc_n] = 0xe6edf3; gc_n += 1; // FOREGROUND
+    gc_vals[gc_n] = 0x1f2328; gc_n += 1; // BACKGROUND
+    gc_vals[gc_n] = @intCast(font); gc_n += 1; // FONT
+    gc_vals[gc_n] = 0; gc_n += 1; // GRAPHICS_EXPOSURES
+    const gc_mask: u32 = @intCast(c.XCB_GC_FOREGROUND | c.XCB_GC_BACKGROUND | c.XCB_GC_FONT | c.XCB_GC_GRAPHICS_EXPOSURES);
     _ = c.xcb_create_gc(conn, gc, window, gc_mask, &gc_vals);
 
     _ = c.xcb_map_window(conn, window);
+    _ = c.xcb_flush(conn);
+    // Wait briefly for the overlay to become viewable before grabbing focus.
+    var map_tries: usize = 0;
+    while (map_tries < 20) : (map_tries += 1) {
+        const ac = c.xcb_get_window_attributes(conn, window);
+        if (c.xcb_get_window_attributes_reply(conn, ac, null)) |ar| {
+            const viewable = ar.*.map_state == c.XCB_MAP_STATE_VIEWABLE;
+            c.free(ar);
+            if (viewable) break;
+        }
+        const delay = c.struct_timespec{ .tv_sec = 0, .tv_nsec = 10_000_000 };
+        _ = c.nanosleep(&delay, null);
+    }
+
     var restore_focus: c.xcb_window_t = 0;
     var restore_revert_to: u8 = c.XCB_INPUT_FOCUS_POINTER_ROOT;
     {
@@ -161,7 +192,10 @@ pub fn run(mode_arg: ?[]const u8) !void {
             c.free(focus_reply);
         }
     }
-    _ = c.xcb_set_input_focus(conn, c.XCB_INPUT_FOCUS_POINTER_ROOT, window, c.XCB_CURRENT_TIME);
+    {
+        const focus_cookie = c.xcb_set_input_focus_checked(conn, c.XCB_INPUT_FOCUS_POINTER_ROOT, window, c.XCB_CURRENT_TIME);
+        if (c.xcb_request_check(conn, focus_cookie)) |err| c.free(err);
+    }
     _ = c.xcb_configure_window(conn, window, c.XCB_CONFIG_WINDOW_STACK_MODE, &[_]u32{c.XCB_STACK_MODE_ABOVE});
     _ = c.xcb_flush(conn);
 
@@ -192,14 +226,15 @@ pub fn run(mode_arg: ?[]const u8) !void {
     }
     if (!grabbed) {
         std.log.warn("shell: could not grab keyboard; closing overlay", .{});
-        if (restore_focus != 0 and restore_focus != window) {
-            _ = c.xcb_set_input_focus(conn, restore_revert_to, restore_focus, c.XCB_CURRENT_TIME);
+        if (restore_focus != 0 and restore_focus != window and restore_focus != c.XCB_INPUT_FOCUS_POINTER_ROOT) {
+            const focus_cookie = c.xcb_set_input_focus_checked(conn, restore_revert_to, restore_focus, c.XCB_CURRENT_TIME);
+            if (c.xcb_request_check(conn, focus_cookie)) |err| c.free(err);
         }
         _ = c.xcb_free_gc(conn, gc);
         if (font_loaded) _ = c.xcb_close_font(conn, font);
         _ = c.xcb_destroy_window(conn, window);
         _ = c.xcb_flush(conn);
-        return;
+        return error.KeyboardGrabFailed;
     }
 
     const keysyms = c.xcb_key_symbols_alloc(conn);
@@ -213,6 +248,7 @@ pub fn run(mode_arg: ?[]const u8) !void {
 
     if (mode == .switcher) {
         entry_count = refreshEntries(conn, screen.*.root, &atoms, &entries);
+        subscribeClientProperties(conn, &entries, entry_count);
         selected = initialSelection(&entries, entry_count);
     }
 
@@ -255,10 +291,13 @@ pub fn run(mode_arg: ?[]const u8) !void {
             c.XCB_PROPERTY_NOTIFY => {
                 if (mode == .switcher) {
                     const pn: *c.xcb_property_notify_event_t = @ptrCast(@alignCast(ev));
-                    if (pn.window == screen.*.root and isSwitcherRootProperty(&atoms, pn.atom)) {
+                    const is_root = pn.window == screen.*.root and isSwitcherRootProperty(&atoms, pn.atom);
+                    const is_client = pn.window != screen.*.root and isSwitcherClientProperty(&atoms, pn.atom);
+                    if (is_root or is_client) {
                         const prev_window = if (selected < entry_count) entries[selected].window else 0;
                         const prev_selected = selected;
                         entry_count = refreshEntries(conn, screen.*.root, &atoms, &entries);
+                        if (is_root) subscribeClientProperties(conn, &entries, entry_count);
                         if (prev_window != 0) {
                             if (indexOfWindow(&entries, entry_count, prev_window)) |idx| {
                                 selected = idx;
@@ -283,8 +322,9 @@ pub fn run(mode_arg: ?[]const u8) !void {
     }
 
     _ = c.xcb_ungrab_keyboard(conn, c.XCB_CURRENT_TIME);
-    if (!activated and restore_focus != 0 and restore_focus != window) {
-        _ = c.xcb_set_input_focus(conn, restore_revert_to, restore_focus, c.XCB_CURRENT_TIME);
+    if (!activated and restore_focus != 0 and restore_focus != window and restore_focus != c.XCB_INPUT_FOCUS_POINTER_ROOT) {
+        const focus_cookie = c.xcb_set_input_focus_checked(conn, restore_revert_to, restore_focus, c.XCB_CURRENT_TIME);
+        if (c.xcb_request_check(conn, focus_cookie)) |err| c.free(err);
     }
     _ = c.xcb_free_gc(conn, gc);
     if (font_loaded) _ = c.xcb_close_font(conn, font);
@@ -356,6 +396,22 @@ fn isSwitcherRootProperty(atoms: *const Atoms, atom: c.xcb_atom_t) bool {
         atom == atoms.allinwm_config_status;
 }
 
+fn isSwitcherClientProperty(atoms: *const Atoms, atom: c.xcb_atom_t) bool {
+    return atom == atoms.net_wm_name or
+        atom == c.XCB_ATOM_WM_NAME or
+        atom == atoms.net_wm_state or
+        atom == atoms.net_wm_desktop or
+        atom == c.XCB_ATOM_WM_HINTS;
+}
+
+fn subscribeClientProperties(conn: *c.xcb_connection_t, entries: []const Entry, count: usize) void {
+    for (entries[0..count]) |e| {
+        const mask = [_]u32{c.XCB_EVENT_MASK_PROPERTY_CHANGE};
+        const cookie = c.xcb_change_window_attributes_checked(conn, e.window, c.XCB_CW_EVENT_MASK, &mask);
+        if (c.xcb_request_check(conn, cookie)) |err| c.free(err);
+    }
+}
+
 fn readWindowProperty(conn: *c.xcb_connection_t, window: c.xcb_window_t, prop: c.xcb_atom_t, prop_type: c.xcb_atom_t, long_len: u32) ?*c.xcb_get_property_reply_t {
     const cookie = c.xcb_get_property(conn, 0, window, prop, prop_type, 0, long_len);
     const reply = c.xcb_get_property_reply(conn, cookie, null);
@@ -415,7 +471,7 @@ fn readWindowList(conn: *c.xcb_connection_t, root: c.xcb_window_t, prop: c.xcb_a
     var count: usize = 0;
     var offset: u32 = 0;
     var pages: usize = 0;
-    while (pages < 16) : (pages += 1) {
+    while (pages < 16 and count < out.len) : (pages += 1) {
         const cookie = c.xcb_get_property(conn, 0, root, prop, c.XCB_ATOM_WINDOW, offset, 4096);
         const reply = c.xcb_get_property_reply(conn, cookie, null) orelse return count;
         defer c.free(reply);
@@ -431,6 +487,7 @@ fn readWindowList(conn: *c.xcb_connection_t, root: c.xcb_window_t, prop: c.xcb_a
             }
         }
         if (reply.*.bytes_after == 0) break;
+        if (count >= out.len) break;
         const step: u32 = @intCast(@divTrunc(len, @as(c_int, @sizeOf(c.xcb_window_t))));
         if (step == 0) break;
         offset += step;
@@ -480,27 +537,32 @@ fn readWindowTitle(conn: *c.xcb_connection_t, window: c.xcb_window_t, atoms: *co
     if (atoms.net_wm_name != 0 and atoms.utf8_string != 0) {
         if (readWindowProperty(conn, window, atoms.net_wm_name, atoms.utf8_string, 256)) |reply| {
             defer c.free(reply);
-            if (reply.*.format != 8) return 0;
-            const len = c.xcb_get_property_value_length(reply);
-            if (len > 0) {
-                const ptr: [*]const u8 = @ptrCast(c.xcb_get_property_value(reply));
-                const n: usize = @intCast(len);
-                return copyText(out, ptr[0..n]);
+            if (reply.*.format == 8) {
+                const len = c.xcb_get_property_value_length(reply);
+                if (len > 0) {
+                    const ptr: [*]const u8 = @ptrCast(c.xcb_get_property_value(reply));
+                    const n: usize = @intCast(len);
+                    const copied = copyText(out, ptr[0..n]);
+                    if (copied > 0) return copied;
+                }
             }
+            // malformed/empty: fall through to WM_NAME
         }
     }
-    // Fallback WM_NAME
-    if (readWindowProperty(conn, window, c.XCB_ATOM_WM_NAME, c.XCB_ATOM_STRING, 256)) |reply| {
-        defer c.free(reply);
-        if (reply.*.format != 8) return 0;
-        const len = c.xcb_get_property_value_length(reply);
-        if (len > 0) {
-            const ptr: [*]const u8 = @ptrCast(c.xcb_get_property_value(reply));
-            const n: usize = @intCast(len);
-            return copyText(out, ptr[0..n]);
-        }
-    }
-    return 0;
+    // Fallback WM_NAME (accept UTF8_STRING or STRING; ignore COMPOUND_TEXT)
+    const wm_name_cookie = c.xcb_get_property(conn, 0, window, c.XCB_ATOM_WM_NAME, c.XCB_GET_PROPERTY_TYPE_ANY, 0, 256);
+    const reply = c.xcb_get_property_reply(conn, wm_name_cookie, null) orelse return 0;
+    defer c.free(reply);
+    if (reply.*.format != 8) return 0;
+    const rtype = reply.*.type;
+    const is_utf8 = (atoms.utf8_string != 0 and rtype == atoms.utf8_string);
+    const is_string = (rtype == c.XCB_ATOM_STRING);
+    if (!is_utf8 and !is_string) return 0;
+    const len = c.xcb_get_property_value_length(reply);
+    if (len <= 0) return 0;
+    const ptr: [*]const u8 = @ptrCast(c.xcb_get_property_value(reply));
+    const n: usize = @intCast(len);
+    return copyText(out, ptr[0..n]);
 }
 
 fn desktopLabel(desktop: i64, current: i64, names: []const u8, buf: []u8) []const u8 {
@@ -547,13 +609,15 @@ fn refreshEntries(conn: *c.xcb_connection_t, root: c.xcb_window_t, atoms: *const
     var count: usize = 0;
     const active = readU32Property(conn, root, atoms.net_active_window, c.XCB_ATOM_WINDOW) orelse 0;
 
-    // Prefer stacking list (top-to-bottom in stacking order; we'll show top first).
-    var wins_buf: [max_entries]c.xcb_window_t = undefined;
+    // Prefer stacking list (bottom-to-top); keep the top-most slice.
+    var wins_buf: [4096]c.xcb_window_t = undefined;
     var wins_len = readWindowList(conn, root, atoms.net_client_list_stacking, &wins_buf);
     if (wins_len == 0) wins_len = readWindowList(conn, root, atoms.net_client_list, &wins_buf);
+    const keep = @min(wins_len, max_entries);
+    const start = wins_len - keep;
     // Iterate in reverse so top-most/most-recent stacking appears first.
     var idx: usize = wins_len;
-    while (idx > 0 and count < max_entries) {
+    while (idx > start and count < max_entries) {
         idx -= 1;
         const w = wins_buf[idx];
         if (w == 0) continue;
@@ -807,9 +871,9 @@ fn draw(
 
     setFg(conn, gc, 0xe6edf3);
     drawText(conn, window, gc, 18, 26, switch (mode) {
-        .actions => "allinwm — Quick Actions / Discoverability",
-        .help => "allinwm — Keyboard Shortcuts",
-        .switcher => "allinwm — Window Switcher / Overview",
+        .actions => "allinwm -- Quick Actions / Discoverability",
+        .help => "allinwm -- Keyboard Shortcuts",
+        .switcher => "allinwm -- Window Switcher / Overview",
     });
     drawText(conn, window, gc, 18, 56, "Esc close   Enter activate/select   Super+F1 shortcuts   Super+P switcher   Super+A actions");
 
@@ -1088,7 +1152,7 @@ fn readRootStatus(conn: *c.xcb_connection_t, root: c.xcb_window_t, atoms: *const
 }
 
 fn drawText(conn: *c.xcb_connection_t, drawable: c.xcb_drawable_t, gc: c.xcb_gc_t, x: i16, y: i16, text: []const u8) void {
-    var buf: [255]u8 = undefined;
+    var buf: [256]c.xcb_char2b_t = undefined;
     var out_len: usize = 0;
     var i: usize = 0;
     while (i < text.len and out_len < buf.len) {
@@ -1097,17 +1161,25 @@ fn drawText(conn: *c.xcb_connection_t, drawable: c.xcb_drawable_t, gc: c.xcb_gc_
             i += 1;
             continue;
         }
+        var cp: u21 = b;
+        var seq_len: usize = 1;
         if (b < 0x80) {
-            buf[out_len] = b;
-            out_len += 1;
-            i += 1;
-            continue;
+            cp = b;
+            seq_len = 1;
+        } else {
+            seq_len = std.unicode.utf8ByteSequenceLength(b) catch 1;
+            if (i + seq_len > text.len) {
+                cp = '?';
+                seq_len = 1;
+            } else {
+                cp = std.unicode.utf8Decode(text[i .. i + seq_len]) catch '?';
+            }
         }
-        const seq_len = std.unicode.utf8ByteSequenceLength(b) catch 1;
-        buf[out_len] = '?';
+        const code: u16 = if (cp <= 0xFFFF) @intCast(cp) else '?';
+        buf[out_len] = .{ .byte1 = @intCast((code >> 8) & 0xff), .byte2 = @intCast(code & 0xff) };
         out_len += 1;
-        i += @min(seq_len, text.len - i);
+        i += seq_len;
     }
     if (out_len == 0) return;
-    _ = c.xcb_image_text_8(conn, @intCast(out_len), drawable, gc, x, y, &buf);
+    _ = c.xcb_image_text_16(conn, @intCast(out_len), drawable, gc, x, y, &buf);
 }

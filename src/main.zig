@@ -57,6 +57,8 @@ fn runShellMode(mode: ?[]const u8) !u8 {
             error.ConnectFailed => "cannot reach the X server; check DISPLAY and that the X server is running",
             error.NoScreen => "the X display has no usable screen",
             error.WindowCreationFailed => "could not create the shell overlay window",
+            error.NoFont => "no usable text font found; install a core X font (e.g. misc-fixed / 6x13)",
+            error.KeyboardGrabFailed => "could not grab keyboard for the overlay; try again after focus settles",
         };
         std.log.err("shell exiting: {s}: {s}", .{ @errorName(err), hint });
         return 1;
