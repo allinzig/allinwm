@@ -352,60 +352,33 @@ fn splitRect(rect: model.Rect, axis: SplitAxis, ratio: f32, inner_gap: u32) stru
 }
 
 /// Compute the outer rect for a specific leaf within `area` (area should already include outer-gap policy).
-pub fn leafRect(self: *const Tree, leaf: NodeIdx, area: model.Rect) model.Rect {
-    // Walk up to root collecting path, then walk down.
-    var path: [128]NodeIdx = undefined;
-    var n: usize = 0;
-    var cur: ?NodeIdx = leaf;
-    while (cur) |idx| {
-        if (n < path.len) {
-            path[n] = idx;
-            n += 1;
-        }
-        if (idx >= self.len or !self.slots[idx].used) break;
-        cur = self.slots[idx].node.parent;
-        if (n >= path.len) break;
-    }
-    // Walk down from root (end of path) to leaf.
-    var r = area;
-    var i: usize = n;
-    while (i > 0) {
-        i -= 1;
-        const idx = path[i];
-        if (!self.isUsed(idx)) break;
-        switch (self.slots[idx].node.kind) {
-            .leaf => return r,
-            .split => |s| {
-                // determine which child is next on path
-                const child = if (i > 0) path[i - 1] else leaf;
-                const sr = splitRect(r, s.axis, s.ratio, 0); // inner gap unknown here
-                if (child == s.first) r = sr.first else r = sr.second;
-            },
-        }
-    }
-    return r;
+pub fn leafRect(self: *const Tree, leaf: NodeIdx, area: model.Rect, inner_gap: u32) model.Rect {
+    return self.leafRectWithGaps(leaf, area, inner_gap);
 }
 
 /// Compute leaf rect with inner gap knowledge.
-fn leafRectWithGaps(self: *const Tree, leaf: NodeIdx, area: model.Rect, inner_gap: u32) model.Rect {
+pub fn leafRectWithGaps(self: *const Tree, leaf: NodeIdx, area: model.Rect, inner_gap: u32) model.Rect {
     var path: [128]NodeIdx = undefined;
     var n: usize = 0;
     var cur: ?NodeIdx = leaf;
+    var truncated = false;
     while (cur) |idx| {
-        if (n < path.len) {
-            path[n] = idx;
-            n += 1;
+        if (n >= path.len) {
+            truncated = true;
+            break;
         }
+        path[n] = idx;
+        n += 1;
         if (!self.isUsed(idx)) break;
         cur = self.slots[idx].node.parent;
-        if (n >= path.len) break;
     }
+    if (truncated) return .{ .x = area.x, .y = area.y, .w = 0, .h = 0 };
     var r = area;
     var i: usize = n;
     while (i > 0) {
         i -= 1;
         const idx = path[i];
-        if (!self.isUsed(idx)) break;
+        if (!self.isUsed(idx)) return .{ .x = area.x, .y = area.y, .w = 0, .h = 0 };
         switch (self.slots[idx].node.kind) {
             .leaf => return r,
             .split => |s| {
@@ -625,11 +598,16 @@ pub fn applyOuterGap(area: model.Rect, outer_gap: u32) model.Rect {
 /// Split one span into [first, second] with an inner gap, no 1px drift.
 pub fn splitSpan(span: u16, ratio: f32, inner_gap: u32) struct { first: u16, second: u16, gap: u16 } {
     const s: u32 = span;
-    const gap: u32 = if (s > inner_gap + 2) inner_gap else 0;
-    const avail: u32 = if (s > gap) s - gap else s;
+    if (s == 0) return .{ .first = 0, .second = 0, .gap = 0 };
+    var gap: u32 = if (s > inner_gap + 2) inner_gap else 0;
+    if (gap >= s) gap = 0;
+    var avail: u32 = s - gap;
     if (avail < 2) {
-        const a: u16 = @intCast(@max(@as(u32, 1), avail));
-        return .{ .first = a, .second = a, .gap = @intCast(gap) };
+        gap = 0;
+        avail = s;
+    }
+    if (avail < 2) {
+        return .{ .first = @intCast(s), .second = 0, .gap = 0 };
     }
     const avail_i: i32 = @intCast(avail);
     const raw = @as(f32, @floatFromInt(avail_i)) * clampRatio(ratio);
@@ -637,8 +615,8 @@ pub fn splitSpan(span: u16, ratio: f32, inner_gap: u32) struct { first: u16, sec
     const first_i: i32 = std.math.clamp(rounded, 1, avail_i - 1);
     const second_i: i32 = avail_i - first_i;
     return .{
-        .first = @intCast(@max(1, first_i)),
-        .second = @intCast(@max(1, second_i)),
+        .first = @intCast(first_i),
+        .second = @intCast(second_i),
         .gap = @intCast(gap),
     };
 }
@@ -754,10 +732,11 @@ test "splitSpan has no 1px drift and clamps tiny areas" {
     const b = splitSpan(7, 0.5, 7); // gap would consume span
     try std.testing.expect(b.first >= 1);
     try std.testing.expect(b.second >= 1);
+    try std.testing.expectEqual(@as(u16, 7), @as(u16, b.first) + b.gap + b.second);
 
     const c = splitSpan(1, 0.5, 0);
     try std.testing.expectEqual(@as(u16, 1), c.first);
-    try std.testing.expectEqual(@as(u16, 1), c.second);
+    try std.testing.expectEqual(@as(u16, 0), c.second);
 }
 
 test "applyOuterGap skips when area too small" {

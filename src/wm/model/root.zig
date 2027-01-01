@@ -324,8 +324,16 @@ pub const ClientList = struct {
 
     pub fn setTitle(self: *ClientList, win: u32, title: []const u8) void {
         const i = self.indexOf(win) orelse return;
-        const n: usize = @min(title.len, max_title_len);
-        if (n > 0) @memcpy(self.title_buf[i][0..n], title[0..n]);
+        var n: usize = 0;
+        var it: usize = 0;
+        while (it < title.len) {
+            const seq_len = std.unicode.utf8ByteSequenceLength(title[it]) catch 1;
+            if (it + seq_len > title.len) break;
+            if (n + seq_len > max_title_len) break;
+            @memcpy(self.title_buf[i][n .. n + seq_len], title[it .. it + seq_len]);
+            n += seq_len;
+            it += seq_len;
+        }
         self.title_len[i] = @intCast(n);
     }
 
