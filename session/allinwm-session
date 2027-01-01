@@ -9,32 +9,49 @@ fi
 # Merge only this display cookie into ~/.Xauthority atomically so other sessions'
 # cookies are preserved.
 if [ -n "${DISPLAY:-}" ] && [ -n "${XAUTHORITY:-}" ] && [ "${XAUTHORITY}" != "${HOME:-}/.Xauthority" ] && command -v xauth >/dev/null 2>&1; then
-    tmp=$(mktemp "${TMPDIR:-/tmp}/allinwm-xauth.XXXXXX" 2>/dev/null) || tmp=""
-    merged=$(mktemp "${HOME}/.Xauthority.allinwm.XXXXXX" 2>/dev/null) || merged=""
-    if [ -n "$tmp" ] && [ -n "$merged" ] && xauth -f "$XAUTHORITY" nextract - "$DISPLAY" >"$tmp" 2>/dev/null && [ -s "$tmp" ]; then
-        merge_ready=1
-        if [ -f "$HOME/.Xauthority" ]; then
-            if ! cp "$HOME/.Xauthority" "$merged" 2>/dev/null; then
-                merge_ready=0
-            fi
-        else
-            if ! : >"$merged" 2>/dev/null; then
-                merge_ready=0
-            fi
-        fi
-        if [ "$merge_ready" -eq 1 ]; then
-            chmod 600 "$merged" 2>/dev/null || true
-            if xauth -f "$merged" nmerge - <"$tmp" 2>/dev/null; then
-                chmod 600 "$merged" 2>/dev/null || true
-                if mv -f "$merged" "$HOME/.Xauthority" 2>/dev/null; then
-                    export XAUTHORITY="$HOME/.Xauthority"
-                    merged=""
-                fi
+    lock="${HOME}/.Xauthority.allinwm.lock"
+    locked=0
+    if mkdir "$lock" 2>/dev/null; then
+        locked=1
+    else
+        now=$(date +%s 2>/dev/null || echo 0)
+        mtime=$(stat -c %Y "$lock" 2>/dev/null || stat -f %m "$lock" 2>/dev/null || echo 0)
+        if [ "$now" -gt 0 ] && [ "$mtime" -gt 0 ] && [ $((now - mtime)) -gt 60 ]; then
+            rmdir "$lock" 2>/dev/null || true
+            if mkdir "$lock" 2>/dev/null; then
+                locked=1
             fi
         fi
     fi
-    [ -z "$tmp" ] || rm -f "$tmp" 2>/dev/null || true
-    [ -z "$merged" ] || rm -f "$merged" 2>/dev/null || true
+    if [ "$locked" -eq 1 ]; then
+        tmp=$(mktemp "${TMPDIR:-/tmp}/allinwm-xauth.XXXXXX" 2>/dev/null) || tmp=""
+        merged=$(mktemp "${HOME}/.Xauthority.allinwm.XXXXXX" 2>/dev/null) || merged=""
+        if [ -n "$tmp" ] && [ -n "$merged" ] && xauth -f "$XAUTHORITY" nextract - "$DISPLAY" >"$tmp" 2>/dev/null && [ -s "$tmp" ]; then
+            merge_ready=1
+            if [ -f "$HOME/.Xauthority" ]; then
+                if ! cp "$HOME/.Xauthority" "$merged" 2>/dev/null; then
+                    merge_ready=0
+                fi
+            else
+                if ! : >"$merged" 2>/dev/null; then
+                    merge_ready=0
+                fi
+            fi
+            if [ "$merge_ready" -eq 1 ]; then
+                chmod 600 "$merged" 2>/dev/null || true
+                if xauth -f "$merged" nmerge - <"$tmp" 2>/dev/null; then
+                    chmod 600 "$merged" 2>/dev/null || true
+                    if mv -f "$merged" "$HOME/.Xauthority" 2>/dev/null; then
+                        export XAUTHORITY="$HOME/.Xauthority"
+                        merged=""
+                    fi
+                fi
+            fi
+        fi
+        [ -z "$tmp" ] || rm -f "$tmp" 2>/dev/null || true
+        [ -z "$merged" ] || rm -f "$merged" 2>/dev/null || true
+        rmdir "$lock" 2>/dev/null || true
+    fi
 fi
 export XDG_SESSION_TYPE="${XDG_SESSION_TYPE:-x11}"
 
@@ -61,6 +78,20 @@ done
 
 comp_pid=""
 wm_pid=""
+wait_pid_timeout() {
+    _wpid="$1"
+    _timeout="$2"
+    _i=0
+    while kill -0 "$_wpid" 2>/dev/null; do
+        if [ "$_i" -ge "$_timeout" ]; then
+            kill -KILL "$_wpid" 2>/dev/null || true
+            break
+        fi
+        sleep 1
+        _i=$((_i + 1))
+    done
+    wait "$_wpid" 2>/dev/null || true
+}
 cleanup() {
     if [ -n "$wm_pid" ]; then
         kill "$wm_pid" 2>/dev/null || true
@@ -69,11 +100,11 @@ cleanup() {
         kill "$comp_pid" 2>/dev/null || true
     fi
     if [ -n "$wm_pid" ]; then
-        wait "$wm_pid" 2>/dev/null || true
+        wait_pid_timeout "$wm_pid" 5
         wm_pid=""
     fi
     if [ -n "$comp_pid" ]; then
-        wait "$comp_pid" 2>/dev/null || true
+        wait_pid_timeout "$comp_pid" 5
         comp_pid=""
     fi
 }
