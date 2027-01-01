@@ -435,11 +435,13 @@ const Parser = struct {
     }
 
     fn resolveTablePath(self: *Parser, base: *Table, path: []const []const u8, allow_aot_traverse: bool, line: u32, col: u32) ParseError!*Table {
+        _ = allow_aot_traverse;
         var cur = base;
         for (path, 0..) |segment, idx| {
             if (idx >= max_nesting_depth) return self.failAt(line, col, "table nesting exceeds max depth");
             const gop = try cur.entries.getOrPut(self.a, segment);
             if (!gop.found_existing) {
+                if (cur.entries.count() >= max_table_entries) return self.failAt(line, col, "table exceeds max entries");
                 const t = try self.a.create(Table);
                 t.* = .{};
                 gop.value_ptr.* = .{ .table = t };
@@ -451,7 +453,6 @@ const Parser = struct {
                     cur = t;
                 },
                 .array => |arr| {
-                    if (!allow_aot_traverse) return self.failAt(line, col, "table path conflicts with existing array");
                     if (arr.items.len == 0) return self.failAt(line, col, "array-of-tables path has no elements");
                     const last = arr.items[arr.items.len - 1];
                     switch (last) {
@@ -521,6 +522,7 @@ const Parser = struct {
             if (idx >= max_nesting_depth) return self.failAt(line, col, "key nesting exceeds max depth");
             const gop = try cur.entries.getOrPut(self.a, segment);
             if (!gop.found_existing) {
+                if (cur.entries.count() >= max_table_entries) return self.failAt(line, col, "table exceeds max entries");
                 const t = try self.a.create(Table);
                 t.* = .{};
                 gop.value_ptr.* = .{ .table = t };
