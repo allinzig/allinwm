@@ -59,6 +59,7 @@ fn runShellMode(mode: ?[]const u8) !u8 {
             error.WindowCreationFailed => "could not create the shell overlay window",
             error.NoFont => "no usable text font found; install a core X font (e.g. misc-fixed / 6x13)",
             error.KeyboardGrabFailed => "could not grab keyboard for the overlay; try again after focus settles",
+            error.ConnectionLost => "the X connection was lost; check the X server and rerun allinwm shell",
         };
         std.log.err("shell exiting: {s}: {s}", .{ @errorName(err), hint });
         return 1;
@@ -153,11 +154,24 @@ pub fn main(init: std.process.Init) !void {
         const s: []const u8 = a;
         if (!end_of_options and std.mem.eql(u8, s, "--")) {
             end_of_options = true;
+            buf[n] = s;
+            n += 1;
             continue;
         }
         if (!end_of_options and cmd == null and (std.mem.eql(u8, s, "--version") or std.mem.eql(u8, s, "-V") or std.mem.eql(u8, s, "version"))) {
             if (unknown_top_flag) |f| {
                 std.debug.print("allinwm: unknown option before version: {s}\n", .{f});
+                std.process.exit(1);
+            }
+            // ensure no trailing args
+            var seen_self = false;
+            for (raw) |r2| {
+                const ss: []const u8 = r2;
+                if (!seen_self) {
+                    if (std.mem.eql(u8, ss, s)) { seen_self = true; continue; }
+                    continue;
+                }
+                std.debug.print("allinwm: unexpected argument after version: {s}\n", .{ss});
                 std.process.exit(1);
             }
             std.debug.print("{s} {s}\n", .{ shared.brand.name, shared.brand.version });
@@ -192,6 +206,10 @@ pub fn main(init: std.process.Init) !void {
         }
         if (!end_of_options and cmd == null and std.mem.eql(u8, s, "comp")) {
             cmd = "comp";
+            if (saw_replace) {
+                std.debug.print("allinwm: use 'allinwm comp --replace' (not '--replace comp')\n", .{});
+                std.process.exit(1);
+            }
         } else if (!end_of_options and cmd == null and std.mem.eql(u8, s, "ctl")) {
             cmd = "ctl";
             saw_ctl = true;
@@ -263,8 +281,18 @@ pub fn main(init: std.process.Init) !void {
                         break;
                     }
                 }
+                if (topic == null) {
+                    for (buf[0..n]) |x| {
+                        if (std.mem.eql(u8, x, "help") or std.mem.eql(u8, x, "--help") or std.mem.eql(u8, x, "-h") or std.mem.eql(u8, x, "--")) continue;
+                        std.debug.print("allinwm: unknown help topic: {s}\n", .{x});
+                        std.process.exit(1);
+                    }
+                }
             }
         }
+        // debug
+        // std.debug.print("DBG topic={any} cmd={any} n={d}\n", .{topic, cmd, n});
+
         if (topic) |t| {
             if (std.mem.eql(u8, t, "ctl")) {
                 std.debug.print(

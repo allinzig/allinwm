@@ -259,7 +259,10 @@ pub fn run(mode_arg: ?[]const u8) !void {
             draw(conn, window, gc, win_w, win_h, mode, &atoms, screen.*.root, &entries, entry_count, selected, filter[0..filter_len]);
             dirty = false;
         }
-        const ev = c.xcb_wait_for_event(conn) orelse break;
+        const ev = c.xcb_wait_for_event(conn) orelse {
+            if (c.xcb_connection_has_error(conn) != 0) return error.ConnectionLost;
+            break;
+        };
         defer c.free(ev);
         const etype = ev.*.response_type & 0x7f;
         switch (etype) {
@@ -297,7 +300,9 @@ pub fn run(mode_arg: ?[]const u8) !void {
                         const prev_window = if (selected < entry_count) entries[selected].window else 0;
                         const prev_selected = selected;
                         entry_count = refreshEntries(conn, screen.*.root, &atoms, &entries);
-                        if (is_root) subscribeClientProperties(conn, &entries, entry_count);
+                        if (is_root and (pn.atom == atoms.net_client_list or pn.atom == atoms.net_client_list_stacking)) {
+                            subscribeClientProperties(conn, &entries, entry_count);
+                        }
                         if (prev_window != 0) {
                             if (indexOfWindow(&entries, entry_count, prev_window)) |idx| {
                                 selected = idx;
@@ -407,8 +412,8 @@ fn isSwitcherClientProperty(atoms: *const Atoms, atom: c.xcb_atom_t) bool {
 fn subscribeClientProperties(conn: *c.xcb_connection_t, entries: []const Entry, count: usize) void {
     for (entries[0..count]) |e| {
         const mask = [_]u32{c.XCB_EVENT_MASK_PROPERTY_CHANGE};
-        const cookie = c.xcb_change_window_attributes_checked(conn, e.window, c.XCB_CW_EVENT_MASK, &mask);
-        if (c.xcb_request_check(conn, cookie)) |err| c.free(err);
+        // unchecked: BadWindow races are harmless here and avoid per-window round-trips
+        _ = c.xcb_change_window_attributes(conn, e.window, c.XCB_CW_EVENT_MASK, &mask);
     }
 }
 
@@ -516,7 +521,13 @@ fn copyText(out: []u8, bytes: []const u8) usize {
             continue;
         }
         const seq_len = std.unicode.utf8ByteSequenceLength(b) catch 1;
-        if (i + seq_len > bytes.len) break;
+        if (i + seq_len > bytes.len) {
+            if (n >= out.len) break;
+            out[n] = '?';
+            n += 1;
+            i += 1;
+            continue;
+        }
         if (std.unicode.utf8Decode(bytes[i .. i + seq_len])) |_| {
             if (n + seq_len > out.len) break;
             @memcpy(out[n .. n + seq_len], bytes[i .. i + seq_len]);
@@ -630,6 +641,11 @@ fn refreshEntries(conn: *c.xcb_connection_t, root: c.xcb_window_t, atoms: *const
         }
         e.is_hidden = readAtomListContains(conn, w, atoms.net_wm_state, atoms.net_wm_state_hidden);
         e.is_urgent = readAtomListContains(conn, w, atoms.net_wm_state, atoms.net_wm_state_demands_attention);
+        if (!e.is_urgent) {
+            if (readU32Property(conn, w, c.XCB_ATOM_WM_HINTS, c.XCB_ATOM_WM_HINTS)) |hints_flags| {
+                e.is_urgent = (hints_flags & 0x100) != 0; // XUrgencyHint
+            }
+        }
         e.title_len = readWindowTitle(conn, w, atoms, &e.title);
         out[count] = e;
         count += 1;
@@ -782,7 +798,7 @@ fn handleSwitcherKey(
     filter_len: *usize,
 ) bool {
     const ctrl_or_alt = (state & (c.XCB_MOD_MASK_CONTROL | c.XCB_MOD_MASK_1 | c.XCB_MOD_MASK_4)) != 0;
-    if (ctrl_or_alt) return true;
+    if (ctrl_or_alt) return false;
     switch (keysym) {
         0xff0d, 0xff8d => { // Return / KP_Enter
             if (nthFiltered(entries[0..entry_count.*], entry_count.*, filter[0..filter_len.*], 0) == null) return false;
@@ -830,8 +846,6 @@ fn handleSwitcherKey(
         else => {},
     }
 
-    if (ctrl_or_alt) return false;
-
     // Printable ASCII (basic latin). Keysym is already shift-resolved by keysymOf().
     // Non-ASCII keysyms are ignored to avoid corrupting the byte buffer/rendering.
     if (keysym >= 0x20 and keysym <= 0x7e) {
@@ -872,12 +886,16 @@ fn draw(
     _ = c.xcb_poly_fill_rectangle(conn, window, gc, 1, &bar);
 
     setFg(conn, gc, 0xe6edf3);
-    drawText(conn, window, gc, 18, 26, switch (mode) {
+    const bg_hdr = [_]u32{0x30363d};
+    _ = c.xcb_change_gc(conn, gc, c.XCB_GC_BACKGROUND, &bg_hdr);
+    drawText(conn, window, gc, win_w, 18, 26, switch (mode) {
         .actions => "allinwm -- Quick Actions / Discoverability",
         .help => "allinwm -- Keyboard Shortcuts",
         .switcher => "allinwm -- Window Switcher / Overview",
     });
-    drawText(conn, window, gc, 18, 56, "Esc close   Enter activate/select   Super+F1 shortcuts   Super+P switcher   Super+A actions");
+    drawText(conn, window, gc, win_w, 18, 56, "Esc close   Enter activate/select   Super+F1 shortcuts   Super+P switcher   Super+A actions");
+    const bg_body = [_]u32{0x1f2328};
+    _ = c.xcb_change_gc(conn, gc, c.XCB_GC_BACKGROUND, &bg_body);
 
     var y: i16 = 84;
 
@@ -892,7 +910,7 @@ fn draw(
                 y += 10;
                 continue;
             }
-            drawText(conn, window, gc, 22, y, line);
+            drawText(conn, window, gc, win_w, 22, y, line);
             y += 18;
             const win_h_i16: i16 = @intCast(@min(win_h, @as(u16, std.math.maxInt(i16))));
             if (y > win_h_i16 - 20) break;
@@ -930,31 +948,31 @@ fn drawSwitcher(
     var filter_buf: [160]u8 = undefined;
     const filter_line = std.fmt.bufPrint(&filter_buf, "Filter: {s}_", .{filter}) catch "Filter:";
     setFg(conn, gc, 0x9cdcfe);
-    drawText(conn, window, gc, 22, y.*, filter_line);
+    drawText(conn, window, gc, win_w, 22, y.*, filter_line);
     y.* += 22;
 
     setFg(conn, gc, 0x8b949e);
-    drawText(conn, window, gc, 22, y.*, status);
+    drawText(conn, window, gc, win_w, 22, y.*, status);
     y.* += 20;
 
     // Column header
     setFg(conn, gc, 0xd2a8ff);
-    drawText(conn, window, gc, 22, y.*, "  Ws  State  Title");
+    drawText(conn, window, gc, win_w, 22, y.*, "  Ws  State  Title");
     y.* += 18;
 
     const visible = filteredCount(entries[0..entry_count], entry_count, filter);
     if (visible == 0) {
         setFg(conn, gc, 0xffa657);
         if (entry_count == 0) {
-            drawText(conn, window, gc, 22, y.*, "No managed windows reported by the WM (_NET_CLIENT_LIST is empty).");
+            drawText(conn, window, gc, win_w, 22, y.*, "No managed windows reported by the WM (_NET_CLIENT_LIST is empty).");
         } else {
-            drawText(conn, window, gc, 22, y.*, "No windows match this filter.");
+            drawText(conn, window, gc, win_w, 22, y.*, "No windows match this filter.");
         }
         y.* += 18;
         setFg(conn, gc, 0x8b949e);
         const win_h_i16: i16 = @intCast(@min(win_h, @as(u16, std.math.maxInt(i16))));
         const tip_y: i16 = @intCast(@max(@as(i32, y.*) + 8, @as(i32, win_h_i16) - 24));
-        drawText(conn, window, gc, 22, tip_y, "Tip: open windows in the WM, then press Super+P. Up/Down select, Enter activates, Esc closes.");
+        drawText(conn, window, gc, win_w, 22, tip_y, "Tip: open windows in the WM, then press Super+P. Up/Down select, Enter activates, Esc closes.");
         return;
     }
 
@@ -1019,7 +1037,7 @@ fn drawSwitcher(
         } else {
             setFg(conn, gc, 0xc9d1d9);
         }
-        drawText(conn, window, gc, 22, y.*, line);
+        drawText(conn, window, gc, win_w, 22, y.*, line);
         y.* += 18;
         shown += 1;
     }
@@ -1028,7 +1046,7 @@ fn drawSwitcher(
         var more_buf: [64]u8 = undefined;
         const more = std.fmt.bufPrint(&more_buf, "  ... {d} more (type to filter)", .{visible - shown}) catch "  ... more";
         setFg(conn, gc, 0x8b949e);
-        drawText(conn, window, gc, 22, y.*, more);
+        drawText(conn, window, gc, win_w, 22, y.*, more);
     }
 
     // Footer
@@ -1039,7 +1057,7 @@ fn drawSwitcher(
     const win_h_i16: i16 = @intCast(@min(win_h, @as(u16, std.math.maxInt(i16))));
     const footer_x: i16 = @max(@as(i16, 18), win_w_i16 - 190);
     const footer_y: i16 = @max(@as(i16, 18), win_h_i16 - 14);
-    drawText(conn, window, gc, footer_x, footer_y, footer);
+    drawText(conn, window, gc, win_w, footer_x, footer_y, footer);
 }
 
 fn makeStateString(e: *const Entry, buf: []u8) []const u8 {
@@ -1154,9 +1172,9 @@ fn readRootStatus(conn: *c.xcb_connection_t, root: c.xcb_window_t, atoms: *const
     return std.fmt.bufPrint(out, "desktops=?  config={s}", .{cfg}) catch cfg;
 }
 
-fn drawText(conn: *c.xcb_connection_t, drawable: c.xcb_drawable_t, gc: c.xcb_gc_t, x: i16, y: i16, text: []const u8) void {
-    // Clip to a safe fixed-column budget (overlay width is fixed/min 960px).
-    const max_chars: usize = 140;
+fn drawText(conn: *c.xcb_connection_t, drawable: c.xcb_drawable_t, gc: c.xcb_gc_t, win_w: u16, x: i16, y: i16, text: []const u8) void {
+    const avail_px: i32 = @as(i32, @intCast(win_w)) - @as(i32, x) - 12;
+    const max_chars: usize = @intCast(@max(@as(i32, 8), @divTrunc(@max(avail_px, 56), 7)));
     var buf: [256]c.xcb_char2b_t = undefined;
     var out_len: usize = 0;
     var i: usize = 0;
