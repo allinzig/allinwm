@@ -142,37 +142,62 @@ pub fn main(init: std.process.Init) !void {
     var shell_mode: ?[]const u8 = null;
     var saw_shell = false;
     var saw_ctl = false;
+    var saw_replace = false;
+    var end_of_options = false;
     var ctl_args: [8][]const u8 = undefined;
     var ctl_n: usize = 0;
     for (raw) |a| {
         const s: []const u8 = a;
-        if (cmd == null and (std.mem.eql(u8, s, "--version") or std.mem.eql(u8, s, "-V") or std.mem.eql(u8, s, "version"))) {
+        if (!end_of_options and std.mem.eql(u8, s, "--")) {
+            end_of_options = true;
+            continue;
+        }
+        if (!end_of_options and cmd == null and (std.mem.eql(u8, s, "--version") or std.mem.eql(u8, s, "-V") or std.mem.eql(u8, s, "version"))) {
             std.debug.print("{s} {s}\n", .{ shared.brand.name, shared.brand.version });
             return;
         }
-        if (std.mem.eql(u8, s, "--help") or std.mem.eql(u8, s, "-h")) {
+        if (!end_of_options and (std.mem.eql(u8, s, "--help") or std.mem.eql(u8, s, "-h"))) {
             help = true;
             continue;
         }
-        if (cmd != null and (std.mem.eql(u8, s, "comp") or std.mem.eql(u8, s, "ctl") or std.mem.eql(u8, s, "shell"))) {
+        if (!end_of_options and cmd == null and std.mem.eql(u8, s, "--replace")) {
+            saw_replace = true;
+            buf[n] = s;
+            n += 1;
+            continue;
+        }
+        if (!end_of_options and cmd == null and std.mem.eql(u8, s, "help")) {
+            cmd = "help";
+            continue;
+        }
+        if (!end_of_options and cmd != null and !std.mem.eql(u8, cmd.?, "help") and (std.mem.eql(u8, s, "comp") or std.mem.eql(u8, s, "ctl") or std.mem.eql(u8, s, "shell"))) {
             std.debug.print("allinwm: multiple modes specified: {s}\n", .{s});
             std.process.exit(1);
         }
-        if (cmd == null and std.mem.eql(u8, s, "comp")) cmd = s;
-        if (cmd == null and std.mem.eql(u8, s, "ctl")) {
-            cmd = s;
+        if (!end_of_options and cmd == null and std.mem.eql(u8, s, "comp")) {
+            cmd = "comp";
+        } else if (!end_of_options and cmd == null and std.mem.eql(u8, s, "ctl")) {
+            cmd = "ctl";
             saw_ctl = true;
+            if (saw_replace) {
+                std.debug.print("allinwm: --replace is not valid with ctl\n", .{});
+                std.process.exit(1);
+            }
             buf[n] = s;
             n += 1;
             continue;
-        }
-        if (cmd == null and std.mem.eql(u8, s, "shell")) {
-            cmd = s;
+        } else if (!end_of_options and cmd == null and std.mem.eql(u8, s, "shell")) {
+            cmd = "shell";
             saw_shell = true;
+            if (saw_replace) {
+                std.debug.print("allinwm: --replace is not valid with shell\n", .{});
+                std.process.exit(1);
+            }
             buf[n] = s;
             n += 1;
             continue;
         }
+
         if (saw_ctl) {
             if (ctl_n >= ctl_args.len) {
                 std.debug.print("allinwm: too many ctl arguments\n", .{});
@@ -180,8 +205,7 @@ pub fn main(init: std.process.Init) !void {
             }
             ctl_args[ctl_n] = s;
             ctl_n += 1;
-        }
-        if (saw_shell) {
+        } else if (saw_shell) {
             const is_shell_mode = std.mem.eql(u8, s, "--actions") or std.mem.eql(u8, s, "actions") or
                 std.mem.eql(u8, s, "--help-overlay") or std.mem.eql(u8, s, "help") or
                 std.mem.eql(u8, s, "--switcher") or std.mem.eql(u8, s, "switcher") or
@@ -199,47 +223,72 @@ pub fn main(init: std.process.Init) !void {
         buf[n] = s;
         n += 1;
     }
-    if (help) {
+    if (help or (cmd != null and std.mem.eql(u8, cmd.?, "help"))) {
+        var topic: ?[]const u8 = null;
         if (saw_ctl) {
-            std.debug.print(
-                \\{s} ctl - control/query a running allinwm instance
-                \\
-                \\Usage:
-                \\  allinwm ctl status
-                \\  allinwm ctl reload
-                \\  allinwm ctl close
-                \\  allinwm ctl switch-desktop <n>
-                \\  allinwm ctl ws-next
-                \\  allinwm ctl ws-prev
-                \\  allinwm ctl toggle-fullscreen
-                \\  allinwm ctl focus <window-id>
-                \\
-            , .{shared.brand.name});
-            return;
+            topic = "ctl";
+        } else if (saw_shell) {
+            topic = "shell";
+        } else if (cmd) |cname| {
+            if (std.mem.eql(u8, cname, "comp")) {
+                topic = "comp";
+            } else if (std.mem.eql(u8, cname, "help")) {
+                for (buf[0..n]) |x| {
+                    if (std.mem.eql(u8, x, "ctl") or std.mem.eql(u8, x, "shell") or std.mem.eql(u8, x, "comp")) {
+                        topic = x;
+                        break;
+                    }
+                }
+            }
         }
-        if (saw_shell) {
-            std.debug.print(
-                \\{s} shell - discoverable shell overlay (independent process)
-                \\
-                \\Usage:
-                \\  allinwm shell [--actions|--help-overlay|--switcher]
-                \\
-                \\Options:
-                \\  --actions      Show common actions overlay
-                \\  --help-overlay Show shortcuts/help overlay
-                \\  --switcher     Show window switcher / overview (workspaces)
-                \\  --help, -h     Show this CLI help
-                \\
-            , .{shared.brand.name});
-            return;
+        if (topic) |t| {
+            if (std.mem.eql(u8, t, "ctl")) {
+                std.debug.print(
+                    \\{s} ctl - control/query a running allinwm instance
+                    \\
+                    \\Usage:
+                    \\  allinwm ctl status
+                    \\  allinwm ctl reload
+                    \\  allinwm ctl close
+                    \\  allinwm ctl switch-desktop <n>
+                    \\  allinwm ctl ws-next
+                    \\  allinwm ctl ws-prev
+                    \\  allinwm ctl toggle-fullscreen
+                    \\  allinwm ctl focus <window-id>
+                    \\
+                , .{shared.brand.name});
+                return;
+            }
+            if (std.mem.eql(u8, t, "shell")) {
+                std.debug.print(
+                    \\{s} shell - discoverable shell overlay (independent process)
+                    \\
+                    \\Usage:
+                    \\  allinwm shell [--actions|--help-overlay|--switcher]
+                    \\
+                    \\Options:
+                    \\  --actions      Show common actions overlay
+                    \\  --help-overlay Show shortcuts/help overlay
+                    \\  --switcher     Show window switcher / overview (workspaces)
+                    \\  --help, -h     Show this CLI help
+                    \\
+                , .{shared.brand.name});
+                return;
+            }
+            if (std.mem.eql(u8, t, "comp")) {
+                const h = [_][]const u8{ "help", "comp" };
+                _ = root.execute(init.arena.allocator(), &h) catch |err| {
+                    std.log.err("{s}", .{@errorName(err)});
+                    std.process.exit(1);
+                };
+                return;
+            }
         }
-        if (cmd) |cname| {
-            const h = [_][]const u8{ "help", cname };
-            _ = root.execute(init.arena.allocator(), &h) catch {};
-        } else {
-            const h = [_][]const u8{"help"};
-            _ = root.execute(init.arena.allocator(), &h) catch {};
-        }
+        const h = [_][]const u8{"help"};
+        _ = root.execute(init.arena.allocator(), &h) catch |err| {
+            std.log.err("{s}", .{@errorName(err)});
+            std.process.exit(1);
+        };
         return;
     }
     if (saw_ctl) {
