@@ -37,6 +37,9 @@ check_eq "moved window current desktop" "$(current_desktop)" "3"
 check_eq "moved window desktop" "$(win_desktop "$W")" "3"
 check_eq "moved window mapped" "$(map_of "$W")" "2"
 
+log_start() { LOG_START_LINE=$(wc -l < "$BASE/allinwm.log"); }
+log_since() { tail -n "+$((LOG_START_LINE + 1))" "$BASE/allinwm.log"; }
+
 # Valid reload: shrink desktops and update colors/borders.
 cat >"$CONFIG" <<'CFG'
 [general]
@@ -46,6 +49,7 @@ normal_color = "0x123456"
 border_width = 2
 focus_follows_mouse = false
 CFG
+log_start
 reload
 check_eq "valid reload desktop count" "$(num_desktops)" "2"
 check_eq "valid reload current desktop" "$(current_desktop)" "1"
@@ -54,7 +58,7 @@ check_eq "valid reload window mapped" "$(map_of "$W")" "2"
 check_eq "valid reload active window" "$(active_window)" "$W"
 check_eq "valid reload frame border width" "$(border_bw "$FRAME")" "2"
 check_eq "valid reload client border width" "$(border_bw "$W")" "0"
-check_contains "valid reload summary" "$(cat "$BASE/allinwm.log")" \
+check_contains "valid reload summary" "$(log_since)" \
   "config reloaded (terminal=xterm -fa Monospace -fs 10, desktops=2, gap=0, status=ok: config loaded)"
 FX=$(win_geom_part "$FRAME" 3)
 FY=$(win_geom_part "$FRAME" 4)
@@ -66,8 +70,9 @@ cat >"$CONFIG" <<'CFG'
 desktops = 99
 focus_color = "not-a-color"
 CFG
+log_start
 reload
-LOG=$(cat "$BASE/allinwm.log")
+LOG=$(log_since)
 check_contains "invalid reload rejected" "$LOG" "config reload failed; keeping previous config"
 check_eq "invalid reload desktop count unchanged" "$(num_desktops)" "2"
 check_eq "invalid reload current desktop unchanged" "$(current_desktop)" "1"
@@ -90,8 +95,9 @@ focus_follows_mouse = false
 minimize = "Mod4+Shift+n"
 quit = "Mod4+Shift+n"
 CFG
+log_start
 reload
-LOG=$(cat "$BASE/allinwm.log")
+LOG=$(log_since)
 check_contains "invalid bind reload rejected" "$LOG" "config reload failed; keeping previous config"
 check_eq "invalid bind reload desktop count unchanged" "$(num_desktops)" "2"
 check_eq "invalid bind reload active window unchanged" "$(active_window)" "$W"
@@ -142,8 +148,9 @@ move_to_ws_7 = "Mod4+Shift+7"
 move_to_ws_8 = "Mod4+Shift+8"
 move_to_ws_9 = "Mod4+Shift+9"
 CFG
+log_start
 reload
-check_contains "rebind reload summary" "$(cat "$BASE/allinwm.log")" \
+check_contains "rebind reload summary" "$(log_since)" \
   "config reloaded (terminal=xterm -fa Monospace -fs 10, desktops=2, gap=0, status=ok: config loaded)"
 
 keys m
@@ -173,8 +180,9 @@ normal_color = "0x123456"
 border_width = 2
 focus_follows_mouse = false
 CFG
+log_start
 reload
-check_contains "default-restore reload summary" "$(cat "$BASE/allinwm.log")" \
+check_contains "default-restore reload summary" "$(log_since)" \
   "config reloaded (terminal=xterm -fa Monospace -fs 10, desktops=2, gap=0, status=ok: config loaded)"
 keys m
 sleep 0.45
