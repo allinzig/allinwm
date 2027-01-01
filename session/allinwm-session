@@ -8,7 +8,7 @@ fi
 # SDDM often sets XAUTHORITY to a temp file; some apps expect ~/.Xauthority.
 # Merge only this display cookie into ~/.Xauthority atomically so other sessions'
 # cookies are preserved.
-if [ -n "${DISPLAY:-}" ] && [ -n "${XAUTHORITY:-}" ] && [ "${XAUTHORITY}" != "${HOME:-}/.Xauthority" ] && command -v xauth >/dev/null 2>&1; then
+if [ -n "${HOME:-}" ] && [ -n "${DISPLAY:-}" ] && [ -n "${XAUTHORITY:-}" ] && [ "${XAUTHORITY}" != "${HOME}/.Xauthority" ] && command -v xauth >/dev/null 2>&1; then
     lock="${HOME}/.Xauthority.allinwm.lock"
     locked=0
     if mkdir "$lock" 2>/dev/null; then
@@ -24,12 +24,17 @@ if [ -n "${DISPLAY:-}" ] && [ -n "${XAUTHORITY:-}" ] && [ "${XAUTHORITY}" != "${
         fi
     fi
     if [ "$locked" -eq 1 ]; then
+        target="${HOME}/.Xauthority"
+        if command -v readlink >/dev/null 2>&1; then
+            resolved=$(readlink -f "$target" 2>/dev/null || true)
+            if [ -n "$resolved" ]; then target="$resolved"; fi
+        fi
         tmp=$(mktemp "${TMPDIR:-/tmp}/allinwm-xauth.XXXXXX" 2>/dev/null) || tmp=""
         merged=$(mktemp "${HOME}/.Xauthority.allinwm.XXXXXX" 2>/dev/null) || merged=""
         if [ -n "$tmp" ] && [ -n "$merged" ] && xauth -f "$XAUTHORITY" nextract - "$DISPLAY" >"$tmp" 2>/dev/null && [ -s "$tmp" ]; then
             merge_ready=1
-            if [ -f "$HOME/.Xauthority" ]; then
-                if ! cp "$HOME/.Xauthority" "$merged" 2>/dev/null; then
+            if [ -f "$target" ]; then
+                if ! cp "$target" "$merged" 2>/dev/null; then
                     merge_ready=0
                 fi
             else
@@ -41,8 +46,8 @@ if [ -n "${DISPLAY:-}" ] && [ -n "${XAUTHORITY:-}" ] && [ "${XAUTHORITY}" != "${
                 chmod 600 "$merged" 2>/dev/null || true
                 if xauth -f "$merged" nmerge - <"$tmp" 2>/dev/null; then
                     chmod 600 "$merged" 2>/dev/null || true
-                    if mv -f "$merged" "$HOME/.Xauthority" 2>/dev/null; then
-                        export XAUTHORITY="$HOME/.Xauthority"
+                    if mv -f "$merged" "$target" 2>/dev/null; then
+                        export XAUTHORITY="$target"
                         merged=""
                     fi
                 fi

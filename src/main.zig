@@ -146,6 +146,7 @@ pub fn main(init: std.process.Init) !void {
     var saw_ctl = false;
     var saw_replace = false;
     var end_of_options = false;
+    var unknown_top_flag: ?[]const u8 = null;
     var ctl_args: [8][]const u8 = undefined;
     var ctl_n: usize = 0;
     for (raw) |a| {
@@ -155,6 +156,10 @@ pub fn main(init: std.process.Init) !void {
             continue;
         }
         if (!end_of_options and cmd == null and (std.mem.eql(u8, s, "--version") or std.mem.eql(u8, s, "-V") or std.mem.eql(u8, s, "version"))) {
+            if (unknown_top_flag) |f| {
+                std.debug.print("allinwm: unknown option before version: {s}\n", .{f});
+                std.process.exit(1);
+            }
             std.debug.print("{s} {s}\n", .{ shared.brand.name, shared.brand.version });
             return;
         }
@@ -164,6 +169,15 @@ pub fn main(init: std.process.Init) !void {
         }
         if (!end_of_options and cmd == null and std.mem.eql(u8, s, "--replace")) {
             saw_replace = true;
+            buf[n] = s;
+            n += 1;
+            continue;
+        }
+        if (!end_of_options and cmd == null and s.len > 0 and s[0] == '-' and
+            !std.mem.eql(u8, s, "--help") and !std.mem.eql(u8, s, "-h") and
+            !std.mem.eql(u8, s, "--version") and !std.mem.eql(u8, s, "-V"))
+        {
+            unknown_top_flag = s;
             buf[n] = s;
             n += 1;
             continue;
@@ -185,6 +199,10 @@ pub fn main(init: std.process.Init) !void {
                 std.debug.print("allinwm: --replace is not valid with ctl\n", .{});
                 std.process.exit(1);
             }
+            if (unknown_top_flag) |f| {
+                std.debug.print("allinwm: unknown option before ctl: {s}\n", .{f});
+                std.process.exit(1);
+            }
             buf[n] = s;
             n += 1;
             continue;
@@ -193,6 +211,10 @@ pub fn main(init: std.process.Init) !void {
             saw_shell = true;
             if (saw_replace) {
                 std.debug.print("allinwm: --replace is not valid with shell\n", .{});
+                std.process.exit(1);
+            }
+            if (unknown_top_flag) |f| {
+                std.debug.print("allinwm: unknown option before shell: {s}\n", .{f});
                 std.process.exit(1);
             }
             buf[n] = s;
@@ -251,12 +273,18 @@ pub fn main(init: std.process.Init) !void {
                     \\Usage:
                     \\  allinwm ctl status
                     \\  allinwm ctl reload
+                    \\  allinwm ctl restart
                     \\  allinwm ctl close
                     \\  allinwm ctl switch-desktop <n>
                     \\  allinwm ctl ws-next
                     \\  allinwm ctl ws-prev
                     \\  allinwm ctl toggle-fullscreen
                     \\  allinwm ctl focus <window-id>
+                    \\  allinwm ctl layout <dwindle|monocle|floating|next>
+                    \\  allinwm ctl toggle-floating
+                    \\  allinwm ctl toggle-split
+                    \\  allinwm ctl swap <left|right|up|down>
+                    \\  allinwm ctl resize-split <left|right|up|down>
                     \\
                 , .{shared.brand.name});
                 return;
@@ -266,13 +294,14 @@ pub fn main(init: std.process.Init) !void {
                     \\{s} shell - discoverable shell overlay (independent process)
                     \\
                     \\Usage:
-                    \\  allinwm shell [--actions|--help-overlay|--switcher]
+                    \\  allinwm shell [actions|help|switcher|overview]
                     \\
                     \\Options:
-                    \\  --actions      Show common actions overlay
-                    \\  --help-overlay Show shortcuts/help overlay
-                    \\  --switcher     Show window switcher / overview (workspaces)
-                    \\  --help, -h     Show this CLI help
+                    \\  --actions, actions        Show common actions overlay
+                    \\  --help-overlay, help      Show shortcuts/help overlay
+                    \\  --switcher, switcher      Show window switcher
+                    \\  --overview, overview      Alias for switcher
+                    \\  --help, -h                Show this CLI help
                     \\
                 , .{shared.brand.name});
                 return;

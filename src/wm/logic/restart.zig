@@ -31,7 +31,7 @@ pub const Snapshot = struct {
     clients: []const ClientState = &.{},
 };
 
-pub const DecodeError = error{ BadMagic, BadSchema, Truncated, TooLarge, Invalid };
+pub const DecodeError = error{ BadMagic, BadSchema, Truncated, TooLarge, Invalid, OutOfMemory };
 
 fn putU32(buf: *std.array_list.Managed(u8), v: u32) !void {
     try buf.appendSlice(std.mem.asBytes(&v));
@@ -242,10 +242,10 @@ pub fn decode(alloc: std.mem.Allocator, bytes: []const u8) DecodeError!Decoded {
     const min_size: usize = header_size + monitors_size + client_v1_size + (if (sch >= schema) client_v2_extra else 0);
     if (bytes.len < min_size) return error.Truncated;
 
-    const monitors = alloc.alloc(model.Rect, monitor_count) catch return error.Invalid;
+    const monitors = alloc.alloc(model.Rect, monitor_count) catch return error.OutOfMemory;
     errdefer alloc.free(monitors);
     for (monitors) |*m| m.* = try getRect(bytes, &off);
-    const clients = alloc.alloc(ClientState, client_count) catch return error.Invalid;
+    const clients = alloc.alloc(ClientState, client_count) catch return error.OutOfMemory;
     errdefer alloc.free(clients);
     for (clients) |*cl| {
         cl.* = .{

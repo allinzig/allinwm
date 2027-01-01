@@ -17,7 +17,7 @@ const max_entries = 256;
 
 const Entry = struct {
     window: c.xcb_window_t = 0,
-    desktop: i64 = -1,
+    desktop: i64 = -2, // -2 missing, -1 sticky (0xFFFFFFFF)
     is_active: bool = false,
     is_hidden: bool = false,
     is_urgent: bool = false,
@@ -515,17 +515,19 @@ fn copyText(out: []u8, bytes: []const u8) usize {
             i += 1;
             continue;
         }
-        const seq_len = std.unicode.utf8ByteSequenceLength(b) catch {
+        const seq_len = std.unicode.utf8ByteSequenceLength(b) catch 1;
+        if (i + seq_len > bytes.len) break;
+        if (std.unicode.utf8Decode(bytes[i .. i + seq_len])) |_| {
+            if (n + seq_len > out.len) break;
+            @memcpy(out[n .. n + seq_len], bytes[i .. i + seq_len]);
+            n += seq_len;
+            i += seq_len;
+        } else |_| {
             if (n >= out.len) break;
-            out[n] = b;
+            out[n] = '?';
             n += 1;
             i += 1;
-            continue;
-        };
-        if (n + seq_len > out.len or i + seq_len > bytes.len) break;
-        @memcpy(out[n .. n + seq_len], bytes[i .. i + seq_len]);
-        n += seq_len;
-        i += seq_len;
+        }
     }
     // trim trailing spaces
     while (n > 0 and out[n - 1] == ' ') n -= 1;
@@ -567,6 +569,7 @@ fn readWindowTitle(conn: *c.xcb_connection_t, window: c.xcb_window_t, atoms: *co
 
 fn desktopLabel(desktop: i64, current: i64, names: []const u8, buf: []u8) []const u8 {
     if (desktop == -1) return "*";
+    if (desktop == -2) return "?";
     if (desktop < 0) return "?";
     const idx: usize = @intCast(desktop);
     // names is a NUL-separated list
@@ -621,11 +624,9 @@ fn refreshEntries(conn: *c.xcb_connection_t, root: c.xcb_window_t, atoms: *const
         idx -= 1;
         const w = wins_buf[idx];
         if (w == 0) continue;
-        var e: Entry = .{ .window = w, .desktop = -1, .is_active = (w == active) };
+        var e: Entry = .{ .window = w, .desktop = -2, .is_active = (w == active) };
         if (readI32Property(conn, w, atoms.net_wm_desktop, c.XCB_ATOM_CARDINAL)) |desk| {
             e.desktop = desk;
-        } else if (readU32Property(conn, w, atoms.net_wm_desktop, c.XCB_ATOM_CARDINAL)) |desk_u| {
-            e.desktop = @intCast(desk_u);
         }
         e.is_hidden = readAtomListContains(conn, w, atoms.net_wm_state, atoms.net_wm_state_hidden);
         e.is_urgent = readAtomListContains(conn, w, atoms.net_wm_state, atoms.net_wm_state_demands_attention);
@@ -781,6 +782,7 @@ fn handleSwitcherKey(
     filter_len: *usize,
 ) bool {
     const ctrl_or_alt = (state & (c.XCB_MOD_MASK_CONTROL | c.XCB_MOD_MASK_1 | c.XCB_MOD_MASK_4)) != 0;
+    if (ctrl_or_alt) return true;
     switch (keysym) {
         0xff0d, 0xff8d => { // Return / KP_Enter
             if (nthFiltered(entries[0..entry_count.*], entry_count.*, filter[0..filter_len.*], 0) == null) return false;
@@ -917,7 +919,7 @@ fn drawSwitcher(
     var status_buf: [128]u8 = undefined;
     const status = readRootStatus(conn, root, atoms, &status_buf);
 
-    var names_buf: [512]u8 = undefined;
+    var names_buf: [4096]u8 = undefined;
     const names_len = readRootDesktopNames(conn, root, atoms, &names_buf);
     const names = names_buf[0..names_len];
 
@@ -951,7 +953,8 @@ fn drawSwitcher(
         y.* += 18;
         setFg(conn, gc, 0x8b949e);
         const win_h_i16: i16 = @intCast(@min(win_h, @as(u16, std.math.maxInt(i16))));
-        drawText(conn, window, gc, 22, win_h_i16 - 24, "Tip: open windows in the WM, then press Super+P. Up/Down select, Enter activates, Esc closes.");
+        const tip_y: i16 = @intCast(@max(@as(i32, y.*) + 8, @as(i32, win_h_i16) - 24));
+        drawText(conn, window, gc, 22, tip_y, "Tip: open windows in the WM, then press Super+P. Up/Down select, Enter activates, Esc closes.");
         return;
     }
 
@@ -1066,7 +1069,7 @@ fn buildLines(mode: Mode, conn: *c.xcb_connection_t, root: c.xcb_window_t, atoms
     var n: usize = 0;
     switch (mode) {
         .actions => {
-            out[n] = "Common actions (configurable in ~/.config/allinwm/config):"; n += 1;
+            out[n] = "Common actions (configurable in ~/.config/allinwm/allinwm.toml):"; n += 1;
             out[n] = "  Super + Enter         terminal"; n += 1;
             out[n] = "  Super + D             launcher"; n += 1;
             out[n] = "  Super + A             this actions overlay"; n += 1;
@@ -1088,7 +1091,7 @@ fn buildLines(mode: Mode, conn: *c.xcb_connection_t, root: c.xcb_window_t, atoms
             out[n] = ""; n += 1;
             out[n] = "Notes:"; n += 1;
             out[n] = "  - Shell components are optional; the WM keeps running without them."; n += 1;
-            out[n] = "  - Bindings are configurable with bind_<action>=Mod+Key."; n += 1;
+            out[n] = "  - Bindings are configurable under [binds] (e.g. terminal = \"Mod+Return\")."; n += 1;
         },
         .help => {
             out[n] = "Keyboard shortcuts (WM defaults / common):"; n += 1;
@@ -1152,10 +1155,12 @@ fn readRootStatus(conn: *c.xcb_connection_t, root: c.xcb_window_t, atoms: *const
 }
 
 fn drawText(conn: *c.xcb_connection_t, drawable: c.xcb_drawable_t, gc: c.xcb_gc_t, x: i16, y: i16, text: []const u8) void {
+    // Clip to a safe fixed-column budget (overlay width is fixed/min 960px).
+    const max_chars: usize = 140;
     var buf: [256]c.xcb_char2b_t = undefined;
     var out_len: usize = 0;
     var i: usize = 0;
-    while (i < text.len and out_len < buf.len) {
+    while (i < text.len and out_len < buf.len and out_len < max_chars) {
         const b = text[i];
         if (b < 0x20 or b == 0x7f) {
             i += 1;

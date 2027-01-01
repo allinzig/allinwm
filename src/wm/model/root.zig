@@ -542,7 +542,7 @@ pub const MonitorList = struct {
             if (self.items.len > 0) self.allocator.free(self.items);
             self.items = new_items;
         }
-        @memcpy(self.items[0..monitors.len], monitors);
+        std.mem.copyForwards(Rect, self.items[0..monitors.len], monitors);
         self.len = monitors.len;
         self.primary_index = 0;
         if (old_primary) |old| {
@@ -821,4 +821,19 @@ test "ClientList mruBump preserves titles" {
     try std.testing.expectEqual(@as(u32, 2), cl.items[0]);
     try std.testing.expectEqual(@as(u32, 3), cl.items[1]);
     try std.testing.expectEqual(@as(u32, 1), cl.items[2]);
+}
+
+test "ClientList.setTitle truncates on UTF-8 boundary" {
+    var cl: ClientList = .{};
+    defer cl.deinit();
+    try std.testing.expect(cl.add(1, 0, 0));
+    // Fill with ASCII then a multibyte char that would cross max_title_len.
+    var title: [ClientList.max_title_len + 4]u8 = [_]u8{'a'} ** (ClientList.max_title_len + 4);
+    // Place a 2-byte UTF-8 sequence at the boundary (0xC3 0xA9 = é)
+    title[ClientList.max_title_len - 1] = 0xC3;
+    title[ClientList.max_title_len] = 0xA9;
+    cl.setTitle(1, &title);
+    const got = cl.titleOf(1);
+    try std.testing.expect(got.len <= ClientList.max_title_len);
+    try std.testing.expect(std.unicode.utf8ValidateSlice(got));
 }

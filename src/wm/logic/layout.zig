@@ -468,6 +468,7 @@ pub fn toggleSplit(self: *Tree, win: u32) bool {
 /// If focused leaf is in the `second` branch of that split, sign is flipped so
 /// "grow right/down" feels natural from the user's perspective.
 pub fn resizeSplit(self: *Tree, win: u32, dir: Dir, delta: f32) bool {
+    if (!std.math.isFinite(delta)) return false;
     const leaf = self.findLeaf(win) orelse return false;
     const axis = axisForDir(dir);
     const step = delta * signForDir(dir);
@@ -899,4 +900,14 @@ test "swapWindows swaps payloads only" {
     try std.testing.expectEqual(root_before, t.root);
     try std.testing.expect(t.containsWindow(1));
     try std.testing.expect(t.containsWindow(2));
+}
+
+test "resizeSplit ignores NaN/inf delta" {
+    var t: Tree = .{};
+    defer t.deinit();
+    const wa: model.Rect = .{ .x = 0, .y = 0, .w = 1000, .h = 800 };
+    try t.insertWindow(1, null, wa, 0, 0.5, true);
+    try t.insertWindow(2, 1, wa, 0, 0.5, true);
+    try std.testing.expect(!t.resizeSplit(1, .right, std.math.nan(f32)));
+    try std.testing.expect(!t.resizeSplit(1, .right, std.math.inf(f32)));
 }
